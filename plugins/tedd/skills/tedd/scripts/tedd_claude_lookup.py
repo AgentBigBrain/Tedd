@@ -15,9 +15,9 @@ from pathlib import Path
 
 import tedd_setup as setup
 from tedd_knowledge_graph.source_contracts import SourceArchiveError
-from tedd_knowledge_graph.source_lookup import LookupRequest
 from tedd_knowledge_graph.source_mcp import TOOLS as SOURCE_TOOLS
 from tedd_knowledge_graph.source_mcp import SourceTurn, command_arguments
+from tedd_knowledge_graph.source_read_requests import LookupRequest
 from tedd_knowledge_graph.v4_application_contracts import JsonObject, JsonValue
 from tedd_knowledge_graph.v4_mcp_contracts import (
     INTERNAL_ERROR,

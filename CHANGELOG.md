@@ -9,6 +9,9 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Read an exact saved source with named parameters in the source MCP `inspect` tool.
+  The existing `argv` form uses the same scope checks and character budget.
+
 - Add an optional read-only source lookup for Claude Code. It returns metadata
   for the current project's approved scope and checks access again before delivery.
 

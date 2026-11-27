@@ -33,8 +33,12 @@ from tedd_knowledge_graph.source_credentials import CredentialStore
 from tedd_knowledge_graph.source_google import GoogleSourceSession
 from tedd_knowledge_graph.source_host import SourceHost
 from tedd_knowledge_graph.source_intake import IntakeFileRequest, IntakeHelpers
-from tedd_knowledge_graph.source_lookup import LookupRequest
 from tedd_knowledge_graph.source_mcp import SOURCE_COMMANDS, SourceMcpServer, SourceTurn
+from tedd_knowledge_graph.source_read_requests import (
+    InspectRequest,
+    LookupRequest,
+    SourceReadRequest,
+)
 from tedd_knowledge_graph.source_reader_cold import load_mac_cold_entitlement
 from tedd_knowledge_graph.source_reader_contracts import SourceReader
 from tedd_knowledge_graph.source_reader_host import ReaderCoordinator
@@ -333,7 +337,7 @@ class SourceOperations:
     def _build_host(
         self,
         command: str,
-        args: argparse.Namespace | IntakeFileRequest | LookupRequest,
+        args: argparse.Namespace | IntakeFileRequest | SourceReadRequest,
         turn: SourceTurn,
         collecting: Callable[[GraphReadSession, SourceScope], AbstractContextManager[None]],
     ) -> Iterator[SourceHost]:
@@ -404,9 +408,13 @@ class SourceOperations:
 
     def _request(
         self, command: str, arguments: list[str] | JsonObject, turn: SourceTurn
-    ) -> argparse.Namespace | IntakeFileRequest | LookupRequest:
+    ) -> argparse.Namespace | IntakeFileRequest | SourceReadRequest:
         if command == "lookup":
             return self.lookup_request(arguments)
+        if command == "inspect":
+            if isinstance(arguments, dict):
+                return InspectRequest.from_named(self._config, arguments)
+            return InspectRequest.from_cli(self._parse(command, arguments))
         if isinstance(arguments, dict):
             raise SourceArchiveError("invalid_request")
         args = self._parse(command, arguments)
@@ -489,10 +497,10 @@ class _GoogleAccess:
 
 def _collection_guard(
     command: str,
-    args: argparse.Namespace | IntakeFileRequest | LookupRequest,
+    args: argparse.Namespace | IntakeFileRequest | SourceReadRequest,
     turn: SourceTurn,
 ) -> Callable[[GraphReadSession, SourceScope], AbstractContextManager[None]]:
-    if isinstance(args, (LookupRequest, IntakeFileRequest)):
+    if isinstance(args, (SourceReadRequest, IntakeFileRequest)):
         expected_session, subjects = args.session, args.subject_ids
     else:
         expected_session = GraphReadSession(
@@ -608,7 +616,7 @@ def _run_bind_memory(
 
 
 def _run_command(
-    request: argparse.Namespace | IntakeFileRequest | LookupRequest, host: SourceHost
+    request: argparse.Namespace | IntakeFileRequest | SourceReadRequest, host: SourceHost
 ) -> dict[str, object]:
     import tedd_sources
 

@@ -67,9 +67,14 @@ from tedd_knowledge_graph.source_documents import DocumentReading, read_document
 from tedd_knowledge_graph.source_host import SourceHost
 from tedd_knowledge_graph.source_images import ImageReading
 from tedd_knowledge_graph.source_intake import IntakeFileRequest, IntakeHelpers
-from tedd_knowledge_graph.source_lookup import LookupRequest
 from tedd_knowledge_graph.source_macos_host import MacOSWorkerUnavailable, require_worker_boundary
 from tedd_knowledge_graph.source_preview_recovery import IS_LINUX, PreviewRecovery, recovery_report
+from tedd_knowledge_graph.source_read_requests import (
+    DEFAULT_INSPECT_CHARS,
+    InspectRequest,
+    LookupRequest,
+    SourceReadRequest,
+)
 from tedd_knowledge_graph.source_reader_contracts import ReaderRequest
 from tedd_knowledge_graph.source_review import ReviewRendering, SourceProgress
 from tedd_knowledge_graph.source_svg_host import SvgRenderer
@@ -270,7 +275,7 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--reader-python", required=True)
             command.add_argument("--renderer", required=True)
         if name in ("inspect", "owner-view"):
-            command.add_argument("--max-chars", type=int, default=12_000)
+            command.add_argument("--max-chars", type=int, default=DEFAULT_INSPECT_CHARS)
         if name == "owner-view":
             command.add_argument(
                 "--private-viewer",
@@ -1205,7 +1210,7 @@ def _render_pdf_png(
 
 
 def _execute(
-    args: argparse.Namespace | IntakeFileRequest | LookupRequest,
+    args: argparse.Namespace | IntakeFileRequest | SourceReadRequest,
     *,
     provider_check: ProviderCheck | None = None,
     host: SourceHost | None = None,
@@ -1238,7 +1243,7 @@ def _execute(
             cleanup_result = _cleanup_owner_preview_files(changed, config_path=config_path)
         return {"status": "disabled", "history_deleted": False, "preview_cleanup": cleanup_result}
     if (
-        not isinstance(args, LookupRequest)
+        not isinstance(args, SourceReadRequest)
         and (args.command.startswith("capture-") or args.command == "intake-file")
         and run_if_collecting(lambda: True, state=args.workflow_state, enabled=enabled) is None
     ):
@@ -1246,7 +1251,7 @@ def _execute(
     store_path = graph.secure_state_path(config.get("store_path"), "Canonical store")
     session = (
         args.session
-        if isinstance(args, (LookupRequest, IntakeFileRequest))
+        if isinstance(args, (SourceReadRequest, IntakeFileRequest))
         else GraphReadSession(
             args.producer_agent_id, args.task_id, args.producer_run_id, args.consumer_id
         )
@@ -1255,7 +1260,7 @@ def _execute(
     with v4.open_store(store_path, readonly=True) as store:
         subjects = (
             args.subject_ids
-            if isinstance(args, (LookupRequest, IntakeFileRequest))
+            if isinstance(args, (SourceReadRequest, IntakeFileRequest))
             else tuple(args.subject_id)
         )
         scope = authorized_scope(store, session, graph_scope, subjects)
@@ -1304,9 +1309,7 @@ def _execute(
             )
             if isinstance(args, LookupRequest):
                 return {"basis": "fresh_source_discovery", **asdict(args.discover(archive))}
-            if isinstance(args, IntakeFileRequest) or args.command.startswith("capture-"):
-                return capture(archive, args, scope, session, host=host)
-            if args.command == "inspect":
+            if isinstance(args, InspectRequest):
                 excerpt = archive.read(parse_source_uri(args.source_uri), max_chars=args.max_chars)
                 inspection = {
                     "basis": "fresh_source_check",
@@ -1316,6 +1319,8 @@ def _execute(
                 if len(encode(inspection).decode("utf-8")) + 1 > args.max_chars:
                     raise SourceArchiveError("limit_exceeded")
                 return inspection
+            if isinstance(args, IntakeFileRequest) or args.command.startswith("capture-"):
+                return capture(archive, args, scope, session, host=host)
             if args.command == "render-page":
                 return render_page(archive, args, host)
             if args.command == "render-image":
@@ -1377,10 +1382,12 @@ def _read_reservation(
 
 
 def execute(
-    args: argparse.Namespace | IntakeFileRequest | LookupRequest, *, host: SourceHost | None = None
+    args: argparse.Namespace | IntakeFileRequest | SourceReadRequest,
+    *,
+    host: SourceHost | None = None,
 ) -> dict[str, object]:
     """Fresh release-boundary checks for all source-discovery/read routes."""
-    if isinstance(args, LookupRequest):
+    if isinstance(args, SourceReadRequest):
         return _read_source(args, host)
     if isinstance(args, IntakeFileRequest):
         return _execute(args, host=host)
@@ -1414,18 +1421,20 @@ def execute(
         return preview_command(args)
     if args.command == "lookup":
         return _read_source(LookupRequest.from_cli(args), host)
-    if args.command in ("inspect", "render-page", "render-image", "render-document"):
+    if args.command == "inspect":
+        return _read_source(InspectRequest.from_cli(args), host)
+    if args.command in ("render-page", "render-image", "render-document"):
         return _read_source(args, host)
     return _execute(args, host=host)
 
 
 def _read_source(
-    args: argparse.Namespace | LookupRequest, host: SourceHost | None
+    args: argparse.Namespace | SourceReadRequest, host: SourceHost | None
 ) -> dict[str, object]:
     config_path = Path(args.config)
     config_bytes, config = load_config(config_path)
     store_path = graph.secure_state_path(config.get("store_path"), "Canonical store")
-    if isinstance(args, LookupRequest):
+    if isinstance(args, SourceReadRequest):
         session, subjects = args.session, args.subject_ids
     else:
         session = GraphReadSession(
