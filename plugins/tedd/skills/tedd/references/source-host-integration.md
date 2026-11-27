@@ -119,8 +119,8 @@ or preservation receipt.
 ## Source MCP operations
 
 Source command tools accept one `argv`<!-- mcp:source.intake_file,import_exports,list_google,capture_google,inspect,render_image,render_document,lookup,owner_view,bind_memory,check_memory --> array of subcommand flags.
-Omit the command name and `--config`. When the endpoint advertises named inputs for
-`lookup`<!-- mcp:source -->, prefer those. Pass the registered consumer, producer agent,
+Omit the command name and `--config`. Prefer named inputs whenever the loaded tool
+advertises them. Pass the registered consumer, producer agent,
 task, run and subscription IDs as strings, and the subject IDs as an array. Use
 `query`<!-- mcp:source.lookup --> to search metadata. A caller using the older flag array
 sends it alone. In either form the host supplies the active turn through call metadata.

@@ -19,6 +19,8 @@ from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 from .source_contracts import (
+    DEFAULT_INSPECT_CHARS,
+    MAX_INSPECT_CHARS,
     SourceArchiveError,
     SourceMetadata,
     decoded_png,
@@ -27,7 +29,7 @@ from .source_contracts import (
     identifier,
 )
 from .source_macos_host import MacOSWorkerUnavailable
-from .source_read_requests import DEFAULT_INSPECT_CHARS, MAX_TEXT, OPTIONAL_TEXT, REQUIRED_TEXT
+from .source_read_requests import MAX_TEXT, OPTIONAL_TEXT, REQUIRED_TEXT
 from .source_review import ReviewBook, SourceProgress
 from .v4_application_contracts import JsonObject, JsonValue
 from .v4_mcp_contracts import (
@@ -471,6 +473,8 @@ _READ_SCHEMAS = {
             "max_chars": {
                 "type": "integer",
                 "default": DEFAULT_INSPECT_CHARS,
+                "minimum": 1,
+                "maximum": MAX_INSPECT_CHARS,
                 "description": "Character budget for the inspection reply (1 to 48,000).",
             },
         },
@@ -521,9 +525,14 @@ TOOLS: tuple[JsonObject, ...] = tuple(
             else "Read the exact saved source in the authorized scope. Use named inputs or the older argv array."
             if name == "inspect"
             else "Explicit scoped source operation. argv contains this tedd_sources subcommand's "
-            "flags, never --config or a command name. Google access may open browser consent: "
-            "the host discloses either selected-file drive.file access or an explicitly configured "
-            "reusable drive.readonly connection. Folder access requires a direct user link."
+            "flags, never --config or a command name."
+        )
+        + (
+            " Google access may open browser consent: the host discloses either selected-file "
+            "drive.file access or an explicitly configured reusable drive.readonly connection. "
+            "Folder access requires a direct user link."
+            if name in _COMMANDS and name != "lookup"
+            else ""
         )
         + (
             _IMAGE_SELECTOR_DESCRIPTION

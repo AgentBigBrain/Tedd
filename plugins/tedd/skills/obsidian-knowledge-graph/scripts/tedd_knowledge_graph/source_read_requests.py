@@ -7,7 +7,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Literal, TypedDict
 
-from .source_contracts import SourceArchiveError, SourceDiscovery
+from .source_contracts import (
+    DEFAULT_INSPECT_CHARS,
+    MAX_INSPECT_CHARS,
+    SourceArchiveError,
+    SourceDiscovery,
+    SourceRef,
+    parse_source_uri,
+    positive,
+)
 from .v4_application_contracts import GraphReadSession, JsonObject
 
 if TYPE_CHECKING:
@@ -23,7 +31,6 @@ REQUIRED_TEXT = (
 )
 OPTIONAL_TEXT = ("source_id", "source_version", "query", "snapshot_sha256")
 MAX_TEXT = 8192
-DEFAULT_INSPECT_CHARS = 12_000
 
 
 def _string(value: object) -> str:
@@ -129,22 +136,30 @@ class LookupRequest(_ScopedRequest):
 @dataclass(frozen=True, kw_only=True)
 class InspectRequest(_ScopedRequest):
     command: ClassVar[Literal["inspect"]] = "inspect"
-    source_uri: str
+    source_ref: SourceRef
     max_chars: int
 
     @classmethod
+    def _from_fields(cls, scope: _ScopeFields, uri: str, budget: object) -> InspectRequest:
+        try:
+            ref = parse_source_uri(uri)
+            max_chars = positive(budget, maximum=MAX_INSPECT_CHARS)
+        except SourceArchiveError as error:
+            raise SourceArchiveError("invalid_request") from error
+        return cls(**scope, source_ref=ref, max_chars=max_chars)
+
+    @classmethod
     def from_cli(cls, args: Namespace) -> InspectRequest:
-        return cls(**_cli_scope(args), source_uri=args.source_uri, max_chars=args.max_chars)
+        return cls._from_fields(_cli_scope(args), args.source_uri, args.max_chars)
 
     @classmethod
     def from_named(cls, config: Path, values: JsonObject) -> InspectRequest:
         scope = _named_scope(
             config, values, extra_required=("source_uri",), optional=("max_chars",)
         )
-        max_chars = values.get("max_chars", DEFAULT_INSPECT_CHARS)
-        if type(max_chars) is not int:
-            raise SourceArchiveError("invalid_request")
-        return cls(**scope, source_uri=_string(values["source_uri"]), max_chars=max_chars)
+        return cls._from_fields(
+            scope, _string(values["source_uri"]), values.get("max_chars", DEFAULT_INSPECT_CHARS)
+        )
 
 
 SourceReadRequest = LookupRequest | InspectRequest

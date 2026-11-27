@@ -41,6 +41,7 @@ from tedd_knowledge_graph.source_capture import (
     validate_document_capture,
 )
 from tedd_knowledge_graph.source_contracts import (
+    DEFAULT_INSPECT_CHARS,
     MANIFEST_BYTES,
     OFFICE_IMAGE_READERS,
     READING_BYTES,
@@ -70,7 +71,6 @@ from tedd_knowledge_graph.source_intake import IntakeFileRequest, IntakeHelpers
 from tedd_knowledge_graph.source_macos_host import MacOSWorkerUnavailable, require_worker_boundary
 from tedd_knowledge_graph.source_preview_recovery import IS_LINUX, PreviewRecovery, recovery_report
 from tedd_knowledge_graph.source_read_requests import (
-    DEFAULT_INSPECT_CHARS,
     InspectRequest,
     LookupRequest,
     SourceReadRequest,
@@ -1310,7 +1310,7 @@ def _execute(
             if isinstance(args, LookupRequest):
                 return {"basis": "fresh_source_discovery", **asdict(args.discover(archive))}
             if isinstance(args, InspectRequest):
-                excerpt = archive.read(parse_source_uri(args.source_uri), max_chars=args.max_chars)
+                excerpt = archive.read(args.source_ref, max_chars=args.max_chars)
                 inspection = {
                     "basis": "fresh_source_check",
                     "untrusted_source_content": True,
@@ -1467,7 +1467,11 @@ def _read_source(
             result = {"basis": "fresh_source_discovery", **asdict(latest)}
             refs = tuple(parse_source_uri(item.source_uri) for item in latest.sources)
         else:
-            ref = parse_source_uri(args.source_uri)
+            ref = (
+                args.source_ref
+                if isinstance(args, InspectRequest)
+                else parse_source_uri(args.source_uri)
+            )
             refs = (ref,)
             if args.command == "inspect":
                 related = result.get("later_versions")

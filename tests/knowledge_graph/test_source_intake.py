@@ -727,6 +727,47 @@ class SourceIntakeCommandTests(unittest.TestCase):
             self._source_call("inspect", named)["structuredContent"], {"status": "scope_denied"}
         )
 
+    def test_inspect_reports_bad_caller_inputs_in_all_three_forms(self) -> None:
+        fixture = self.fixture
+        fixture._capture_chat_fixture()
+        self._start_source_endpoint()
+        sources = fixture.invoke("lookup", *fixture.session)["sources"]
+        assert isinstance(sources, list)
+        uri = sources[0]["source_uri"]
+        assert isinstance(uri, str)
+        named: JsonObject = {
+            "consumer_id": "consumer",
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+            "subscription_id": "subscription",
+            "subject_id": ["entity_task"],
+            "source_uri": uri,
+        }
+        for field, value in (
+            ("max_chars", 0),
+            ("max_chars", -1),
+            ("max_chars", 48001),
+            ("source_uri", "bad-uri"),
+        ):
+            with self.subTest(field=field, value=value):
+                argv = [
+                    *fixture.session,
+                    "--source-uri",
+                    str(value) if field == "source_uri" else uri,
+                ]
+                if field == "max_chars":
+                    argv.extend(["--max-chars", str(value)])
+                self.assertEqual(
+                    fixture.invoke("inspect", *argv, success=False)["status"], "invalid_request"
+                )
+                forms: tuple[JsonObject, JsonObject] = ({"argv": [*argv]}, {**named, field: value})
+                for arguments in forms:
+                    self.assertEqual(
+                        self._source_call("inspect", arguments)["structuredContent"],
+                        {"status": "invalid_request"},
+                    )
+
     def _tool_schema(self, name: str) -> JsonObject:
         response = self._source_server.dispatch_line(
             b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
@@ -750,7 +791,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
             "producer_run_id": "run",
             "subscription_id": "subscription",
             "subject_id": ["entity_task"],
-            "source_uri": "unused",
+            "source_uri": f"tedd-source://{'a' * 32}/{'b' * 64}/{'c' * 64}#u1",
         }
         props = schema["properties"]
         assert isinstance(props, dict)
@@ -759,6 +800,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
         assert isinstance(budget, dict) and isinstance(argv, dict)
         self.assertEqual(budget["type"], "integer")
         self.assertEqual(budget["default"], 12000)
+        self.assertEqual((budget["minimum"], budget["maximum"]), (1, 48000))
         self.assertIs(argv["deprecated"], True)
         alternatives = schema["oneOf"]
         assert isinstance(alternatives, list)
