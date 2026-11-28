@@ -435,6 +435,7 @@ class SourceOperations:
 
     def __call__(self, command: str, argv: list[str] | JsonObject, turn: SourceTurn) -> JsonObject:
         turn.local_delivery_hold = None
+        _require_active(turn)
         args = self._request(command, argv, turn)
         collecting = _collection_guard(command, args, turn)
         _require_active(turn)
