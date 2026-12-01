@@ -73,6 +73,7 @@ from tedd_knowledge_graph.source_preview_recovery import IS_LINUX, PreviewRecove
 from tedd_knowledge_graph.source_read_requests import (
     CheckMemoryRequest,
     InspectRequest,
+    ListGoogleRequest,
     LookupRequest,
     SourceReadRequest,
 )
@@ -1383,11 +1384,13 @@ def _read_reservation(
 
 
 def execute(
-    args: argparse.Namespace | IntakeFileRequest | SourceReadRequest,
+    args: argparse.Namespace | IntakeFileRequest | SourceReadRequest | ListGoogleRequest,
     *,
     host: SourceHost | None = None,
 ) -> dict[str, object]:
     """Fresh release-boundary checks for all source-discovery/read routes."""
+    if isinstance(args, ListGoogleRequest):
+        return list_google_command(args, host)
     if isinstance(args, SourceReadRequest):
         return _read_source(args, host)
     if isinstance(args, IntakeFileRequest):
@@ -1401,7 +1404,7 @@ def execute(
     if args.command == "import-exports":
         return import_exports_command(args, host)
     if args.command == "list-google":
-        return list_google_command(args, host)
+        return list_google_command(ListGoogleRequest.from_cli(args), host)
     if args.command == "forget":
         return forget_command(args)
     if args.command == "restrict":
@@ -1522,32 +1525,27 @@ def _read_source(
         return result
 
 
-def list_google_command(args: argparse.Namespace, host: SourceHost | None) -> dict[str, object]:
+def list_google_command(request: ListGoogleRequest, host: SourceHost | None) -> dict[str, object]:
     """Read one task-authorized folder page without creating source observations."""
     if host is None or host.list_google is None or host.collecting is None:
         raise SourceArchiveError("capability_unavailable")
-    config_path = Path(args.config)
-    snapshot, config = load_config(config_path)
+    snapshot, config = load_config(request.config)
     if config.get("source_capture_enabled") is not True:
         raise SourceArchiveError("scope_denied")
     store_path = graph.secure_state_path(config.get("store_path"), "Canonical store")
-    session = GraphReadSession(
-        args.producer_agent_id, args.task_id, args.producer_run_id, args.consumer_id
-    )
-    graph_scope = GraphReadScope(ReadScopeKind.SUBSCRIPTION, args.subscription_id)
-    subjects = tuple(args.subject_id)
+    graph_scope = GraphReadScope(ReadScopeKind.SUBSCRIPTION, request.subscription_id)
     with v4.open_store(store_path, readonly=True) as store:
         with store.read_snapshot():
-            scope = authorized_scope(store, session, graph_scope, subjects)
+            scope = authorized_scope(store, request.session, graph_scope, request.subject_ids)
             state = dict(store.state())
-        with host.collecting(session, scope):
+        with host.collecting(request.session, scope):
             pass
-        result = host.list_google(scope, args.folder_id, args.page_token)
-        with host.collecting(session, scope), store.read_snapshot():
+        result = host.list_google(scope, request.folder_id, request.page_token)
+        with host.collecting(request.session, scope), store.read_snapshot():
             if (
-                authorized_scope(store, session, graph_scope, subjects) != scope
+                authorized_scope(store, request.session, graph_scope, request.subject_ids) != scope
                 or dict(store.state()) != state
-                or load_config(config_path)[0] != snapshot
+                or load_config(request.config)[0] != snapshot
             ):
                 raise SourceArchiveError("scope_denied")
         return result

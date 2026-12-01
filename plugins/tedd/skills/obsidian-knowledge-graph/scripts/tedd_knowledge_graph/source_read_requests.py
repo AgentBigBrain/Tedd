@@ -162,6 +162,28 @@ class InspectRequest(ScopedSourceRequest):
         )
 
 
+@dataclass(frozen=True, kw_only=True)
+class ListGoogleRequest(ScopedSourceRequest):
+    command: ClassVar[Literal["list-google"]] = "list-google"
+    folder_id: str
+    page_token: str
+
+    @classmethod
+    def from_cli(cls, args: Namespace) -> ListGoogleRequest:
+        return cls(**_cli_scope(args), folder_id=args.folder_id, page_token=args.page_token)
+
+    @classmethod
+    def from_named(cls, config: Path, values: JsonObject) -> ListGoogleRequest:
+        scope = _named_scope(
+            config, values, extra_required=("folder_id",), optional=("page_token",)
+        )
+        return cls(
+            **scope,
+            folder_id=_string(values["folder_id"]),
+            page_token=_string(values.get("page_token", "")),
+        )
+
+
 SourceReadRequest = LookupRequest | InspectRequest
 
 

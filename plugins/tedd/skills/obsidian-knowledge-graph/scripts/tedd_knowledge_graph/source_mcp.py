@@ -450,6 +450,20 @@ def _read_schema(fields: JsonObject, *, required: tuple[str, ...] = ()) -> JsonO
 
 
 _READ_SCHEMAS = {
+    "list_google": _read_schema(
+        {
+            "folder_id": {
+                **_TEXT,
+                "description": "The linked Google Drive folder ID or an in-scope descendant folder ID.",
+            },
+            "page_token": {
+                **_TEXT,
+                "default": "",
+                "description": "Omit for the first page. For the next page, use the previous reply's next_page.",
+            },
+        },
+        required=("folder_id",),
+    ),
     "lookup": _read_schema(
         {
             **{key: _TEXT for key in OPTIONAL_TEXT},
@@ -544,6 +558,7 @@ _IMAGE_SELECTOR_DESCRIPTION = (
     "at most 2048 pixels. An overview does not establish readable inspection of small text."
 )
 _COMMAND_DESCRIPTIONS = {
+    "list_google": "List one page of linked Google Drive folder metadata. Use named inputs or the older argv array.",
     "lookup": "Search saved source metadata in the authorized scope. Use the named inputs. "
     "Older callers may still send the CLI flags in argv.",
     "inspect": "Read the exact saved source in the authorized scope. Use named inputs or the older argv array.",

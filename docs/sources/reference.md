@@ -191,6 +191,15 @@ up to five source versions. To check fewer, set
 A malformed memory ID or revision returns `invalid_request`. Values outside
 the character or source-version budgets return `limit_exceeded`.
 
+To list a Google Drive folder, call `list_google`<!-- mcp:source --> on a
+Codex endpoint configured for a reusable read-only Google connection. The user
+must have linked the folder in this task. When the tool advertises named inputs,
+pass the same six task and scope fields and the `folder_id`<!-- mcp:source.list_google -->
+of the linked folder or one of its descendants. Omit `page_token`<!-- mcp:source.list_google -->
+for the first page. If the response has a nonempty `next_page`, pass that value
+as the page token for the same folder. Each page contains metadata for up to
+100 entries. Listing creates no archived copy. The host may open browser consent.
+
 Configuration and helper executables are fixed
 by the host. `acknowledge_review`<!-- mcp:source --> instead takes a
 `review_id`<!-- mcp:source.acknowledge_review -->; `disconnect_google`<!-- mcp:source --> and `reconnect_google`<!-- mcp:source --> take empty objects and

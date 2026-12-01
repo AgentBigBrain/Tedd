@@ -2683,7 +2683,20 @@ class SourceIntakeCommandTests(unittest.TestCase):
         )
         folder, token = "linked-root", "second-page"
         argv = ["--folder-id", folder, "--page-token", token, *fixture.session]
+        named: JsonObject = {
+            "consumer_id": "consumer",
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+            "subscription_id": "subscription",
+            "subject_id": ["entity_task"],
+            "folder_id": folder,
+        }
         self.assert_unconfigured_host_refusal("list_google", "list-google", argv)
+        self.assertEqual(
+            self._source_call("list_google", named)["structuredContent"],
+            {"status": "capability_unavailable"},
+        )
         self._serve(
             SourceOperations(
                 fixture.config,
@@ -2700,7 +2713,10 @@ class SourceIntakeCommandTests(unittest.TestCase):
             },
             {"threadId": "thread"},
         )
-        page = {"files": [{"id": "selected-document"}], "next_page": "third-page"}
+        page: dict[str, object] = {
+            "files": [{"id": "selected-document"}],
+            "next_page": "third-page",
+        }
         listing = mock.Mock(return_value=page)
         cli = tedd_sources.parser().parse_args(
             ["--config", str(fixture.config), "list-google", *argv]
@@ -2718,10 +2734,113 @@ class SourceIntakeCommandTests(unittest.TestCase):
             mock.patch.object(session, "list_folder", return_value=page) as remote,
         ):
             actual = self._source_content(self._source_call("list_google", {"argv": [*argv]}))
-        remote.assert_called_once_with(folder, token)
+            self.assertEqual(
+                self._source_content(
+                    self._source_call("list_google", {**named, "page_token": token})
+                ),
+                expected,
+            )
+            self.assertEqual(self._source_content(self._source_call("list_google", named)), page)
+            self.assertEqual(
+                self._source_call("list_google", {**named, "subject_id": ["other"]})[
+                    "structuredContent"
+                ],
+                {"status": "scope_denied"},
+            )
+            remote.side_effect = SourceArchiveError("source_unavailable")
+            self.assertEqual(
+                self._source_call("list_google", named)["structuredContent"],
+                {"status": "source_unavailable"},
+            )
+
+            def end_turn_before_reply(_folder: str, _token: str) -> dict[str, object]:
+                self._source_server.lifecycle.end(
+                    {"session_id": "thread", "turn_id": "first"}, {"threadId": "thread"}
+                )
+                return page
+
+            remote.side_effect = end_turn_before_reply
+            refused = self._source_call("list_google", named)
+            self.assertEqual(refused["structuredContent"], {"status": "scope_denied"})
+            self.assertNotIn(b"selected-document", encode(refused))
+            self._begin_source_turn("without-folder-link")
+            self.assertEqual(
+                self._source_call("list_google", named)["structuredContent"],
+                {"status": "scope_denied"},
+            )
+        self.assertEqual(
+            remote.call_args_list, [mock.call(folder, token)] * 2 + [mock.call(folder, "")] * 3
+        )
         self.assertEqual(actual, expected)
         self.assertEqual(actual, page)
         self.assertEqual((fixture.store.read_bytes(), self.archive_bytes()), before)
+
+    def test_list_google_advertises_and_validates_named_fields_before_host_access(self) -> None:
+        import tedd_sources
+        from tedd_knowledge_graph.source_read_requests import ListGoogleRequest
+
+        self._start_source_endpoint()
+        named: JsonObject = {
+            "consumer_id": "consumer",
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+            "subscription_id": "subscription",
+            "subject_id": ["entity_task", "second"],
+            "folder_id": "linked",
+        }
+        schema = self._tool_schema("list_google")
+        properties, forms = schema["properties"], schema["oneOf"]
+        assert isinstance(properties, dict) and isinstance(forms, list)
+        self.assertEqual(set(properties), named.keys() | {"page_token", "argv"})
+        self.assertIs(schema["additionalProperties"], False)
+        named_form = next(form for form in forms if isinstance(form, dict) and "not" in form)
+        required = named_form["required"]
+        assert isinstance(required, list)
+        self.assertCountEqual(required, named)
+        self.assertEqual(named_form["not"], {"required": ["argv"]})
+        self.assertIn({"required": ["argv"], "maxProperties": 1}, forms)
+        for key, field in properties.items():
+            with self.subTest(field=key):
+                assert isinstance(field, dict)
+                if key in {"subject_id", "argv"}:
+                    self.assertEqual(field["type"], "array")
+                    self.assertEqual(field["maxItems"], 64)
+                    self.assertEqual(field["items"], {"type": "string", "maxLength": 8192})
+                    if key == "subject_id":
+                        self.assertEqual(field["minItems"], 1)
+                    else:
+                        self.assertIs(field["deprecated"], True)
+                else:
+                    self.assertEqual((field["type"], field["maxLength"]), ("string", 8192))
+        config = self.fixture.config
+        flags = ["--folder-id", "linked", *self.fixture.session, "--subject-id", "second"]
+        cli = tedd_sources.parser().parse_args(["--config", str(config), "list-google", *flags])
+        request = ListGoogleRequest.from_cli(cli)
+        self.assertEqual(request, ListGoogleRequest.from_named(config, named))
+        self.assertEqual(request.subject_ids, ("entity_task", "second"))
+        token = properties["page_token"]
+        assert isinstance(token, dict)
+        self.assertEqual((request.page_token, token["default"]), ("", ""))
+        cases = [(f"missing {key}", {k: v for k, v in named.items() if k != key}) for key in named]
+        invalid_fields: tuple[tuple[str, JsonValue], ...] = (
+            ("folder_id", 1),
+            ("page_token", None),
+            ("page_token", "x" * 8193),
+            ("subject_id", "first"),
+            ("subject_id", []),
+            ("subject_id", ["first", 2]),
+            ("google_client", "unowned"),
+            ("argv", []),
+        )
+        for key, value in invalid_fields:
+            cases.append((key, {**named, key: value}))
+        for label, arguments in cases:
+            with self.subTest(case=label):
+                self.assertEqual(
+                    self._source_call("list_google", arguments)["structuredContent"],
+                    {"status": "invalid_request"},
+                )
 
     def test_render_document_cli_and_mcp_deliver_the_same_saved_page(self) -> None:
         import json

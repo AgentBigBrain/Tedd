@@ -9,6 +9,10 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- List one page of a linked Google Drive folder with named inputs in the source
+  MCP `list_google` tool. Both named inputs and the existing `argv` form use the
+  host's Google connection and task scope.
+
 - If an explicit `--config` file is missing, the graph CLI returns
   `config_missing` and graph MCP reads return `unavailable_capability`.
   Both stop before opening the default graph. To initialize a graph at a
