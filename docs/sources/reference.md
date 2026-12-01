@@ -184,8 +184,10 @@ returns `limit_exceeded`. A malformed URI or a budget outside that range returns
 To verify a saved memory, call `check_memory`<!-- mcp:source --> with the same
 six scope fields and the memory's `id`<!-- mcp:source.check_memory -->. To check
 an earlier revision, include its positive `revision`<!-- mcp:source.check_memory -->.
-The total reply budget is 201 to 48,000 characters (default 12,000). Set
-`max_versions`<!-- mcp:source.check_memory --> to examine up to five source versions.
+Use `max_chars`<!-- mcp:source.check_memory --> to set the total reply budget
+from 201 to 48,000 characters. The default is 12,000. By default Tedd checks
+up to five source versions. To check fewer, set
+`max_versions`<!-- mcp:source.check_memory --> to a number from one to four.
 A malformed memory ID or revision returns `invalid_request`. Values outside
 the character or source-version budgets return `limit_exceeded`.
 

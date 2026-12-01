@@ -951,6 +951,9 @@ class SourceIntakeCommandTests(unittest.TestCase):
                 self.assertEqual(result["structuredContent"], {"status": "invalid_request"})
 
     def test_check_memory_schema_and_named_argument_errors(self) -> None:
+        import knowledge_graph
+        from tedd_knowledge_graph.source_read_requests import CheckMemoryRequest
+
         self._start_source_endpoint()
         named: JsonObject = {
             "id": "claim",
@@ -964,13 +967,51 @@ class SourceIntakeCommandTests(unittest.TestCase):
         schema = self._tool_schema("check_memory")
         fields = schema["properties"]
         assert isinstance(fields, dict)
-        self.assertEqual(
-            set(fields), named.keys() | {"revision", "max_chars", "max_versions", "argv"}
+        types = dict.fromkeys(named, "string")
+        types.update(
+            subject_id="array",
+            argv="array",
+            revision="integer",
+            max_chars="integer",
+            max_versions="integer",
         )
-        for key, low, high in (("max_chars", 201, 48_000), ("max_versions", 1, 5)):
+        self.assertEqual(set(fields), set(types))
+        for key, expected_type in types.items():
+            with self.subTest(field=key):
+                field = fields[key]
+                assert isinstance(field, dict)
+                self.assertEqual(field["type"], expected_type)
+                if expected_type == "array":
+                    items = field["items"]
+                    assert isinstance(items, dict)
+                    self.assertEqual(items["type"], "string")
+        alternatives = schema["oneOf"]
+        assert isinstance(alternatives, list)
+        self.assertIn({"required": ["argv"], "maxProperties": 1}, alternatives)
+        named_form = next(form for form in alternatives if isinstance(form, dict) and "not" in form)
+        required = named_form["required"]
+        assert isinstance(required, list)
+        self.assertCountEqual(required, named)
+        self.assertEqual(named_form["not"], {"required": ["argv"]})
+
+        config = self.fixture.config
+        cli_args = knowledge_graph.build_parser().parse_args(
+            ["--config", str(config), "source-evidence", "--id", "claim", *self.fixture.session]
+        )
+        request = CheckMemoryRequest.from_cli(cli_args)
+        self.assertEqual(CheckMemoryRequest.from_named(config, named), request)
+        self.assertEqual(
+            (request.revision, request.max_chars, request.max_versions), (None, 12_000, 5)
+        )
+        for key, low, high, default in (
+            ("max_chars", 201, 48_000, request.max_chars),
+            ("max_versions", 1, 5, request.max_versions),
+        ):
             limits = fields[key]
             assert isinstance(limits, dict)
-            self.assertEqual((limits["minimum"], limits["maximum"]), (low, high))
+            self.assertEqual(
+                (limits["minimum"], limits["maximum"], limits["default"]), (low, high, default)
+            )
         for args in (
             {k: v for k, v in named.items() if k != "id"},
             {**named, "revision": True},
@@ -3534,6 +3575,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
         from tedd_knowledge_graph.source_mcp import CodexSourceLifecycle, SourceTurn
 
         from tests.knowledge_graph.test_source_host import SourceHostTests
+        from tests.support.paths import GRAPH_SCRIPTS
 
         fixture = self.fixture
         args = self.arguments()
@@ -3651,8 +3693,28 @@ class SourceIntakeCommandTests(unittest.TestCase):
             claim_id = str(store.current_claims(("approval",))[0]["record_id"])
             ordinary = encode(store.context_pack("subscription"))
         before_read = fixture.store.read_bytes()
-        evidence = operation("source-evidence", ["--id", claim_id, *fixture.session], SourceTurn())
-        self.assertIn(b"Not approved. Only if reviewed", encode(evidence))
+        argv = ["--id", claim_id, *fixture.session]
+        cli_packet = fixture.invoke(
+            "source-evidence", *argv, script=GRAPH_SCRIPTS / "knowledge_graph.py"
+        )
+        self.assertIn(b"Not approved. Only if reviewed", encode(cli_packet))
+        named: JsonObject = {
+            "id": claim_id,
+            "consumer_id": "consumer",
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+            "subscription_id": "subscription",
+            "subject_id": ["entity_task"],
+        }
+        self._start_source_endpoint()
+        forms: tuple[JsonObject, JsonObject] = (named, {"argv": [*argv]})
+        for arguments in forms:
+            with self.subTest(fields=list(arguments)):
+                evidence = self._source_content(self._source_call("check_memory", arguments))
+                self.assertEqual(
+                    cli_packet, {"command": "source-evidence", "status": "ok", **evidence}
+                )
         self.assertEqual(original.read_bytes(), b"Not approved. Only if reviewed.\r\n")
         self.assertEqual(fixture.store.read_bytes(), before_read)
         self.assertEqual(self.archive_bytes(), archived)
