@@ -80,7 +80,7 @@ def _named_scope(
 
 
 @dataclass(frozen=True, kw_only=True)
-class _ScopedRequest:
+class ScopedSourceRequest:
     config: Path
     session: GraphReadSession
     subscription_id: str
@@ -88,7 +88,7 @@ class _ScopedRequest:
 
 
 @dataclass(frozen=True, kw_only=True)
-class LookupRequest(_ScopedRequest):
+class LookupRequest(ScopedSourceRequest):
     command: ClassVar[Literal["lookup"]] = "lookup"
     source_id: str | None
     source_version: str | None
@@ -134,7 +134,7 @@ class LookupRequest(_ScopedRequest):
 
 
 @dataclass(frozen=True, kw_only=True)
-class InspectRequest(_ScopedRequest):
+class InspectRequest(ScopedSourceRequest):
     command: ClassVar[Literal["inspect"]] = "inspect"
     source_ref: SourceRef
     max_chars: int
@@ -163,3 +163,43 @@ class InspectRequest(_ScopedRequest):
 
 
 SourceReadRequest = LookupRequest | InspectRequest
+
+
+@dataclass(frozen=True, kw_only=True)
+class CheckMemoryRequest(ScopedSourceRequest):
+    record_id: str
+    revision: int | None
+    max_chars: int
+    max_versions: int
+
+    @classmethod
+    def from_cli(cls, args: Namespace) -> CheckMemoryRequest:
+        return cls(
+            **_cli_scope(args),
+            record_id=args.id,
+            revision=args.revision,
+            max_chars=args.max_chars,
+            max_versions=args.max_versions,
+        )
+
+    @classmethod
+    def from_named(cls, config: Path, values: JsonObject) -> CheckMemoryRequest:
+        scope = _named_scope(
+            config,
+            values,
+            extra_required=("id",),
+            optional=("revision", "max_chars", "max_versions"),
+        )
+
+        def integer(value: object) -> int:
+            if type(value) is not int:
+                raise SourceArchiveError("invalid_request")
+            return value
+
+        return cls(
+            **scope,
+            record_id=_string(values["id"]),
+            revision=integer(values["revision"]) if "revision" in values else None,
+            max_chars=integer(values.get("max_chars", 12_000)),
+            max_versions=integer(values.get("max_versions", 5)),
+        )

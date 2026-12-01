@@ -240,8 +240,13 @@ plan after verifying the result. Dispose of only the synthetic fixtures you
 created; use the reviewed [maintenance procedure](../../plugins/tedd/skills/tedd/references/source-viewing-and-maintenance.md)
 for an archive that must be retained or contains other sources.
 
-In Codex, `intake_file`<!-- mcp:source -->, `inspect`<!-- mcp:source -->, `bind_memory`<!-- mcp:source --> and `check_memory`<!-- mcp:source --> use these
-operation flags in `argv`<!-- mcp:source.intake_file,inspect,bind_memory,check_memory -->, without the CLI subcommand or `--config`. Their endpoint
-must already be connected with trusted task-selection/turn hooks. Provider-checked
-Google evidence requires that configured source endpoint and its provider session;
-the local CLI walkthrough does not qualify that route.
+In Codex, use the connected source endpoint with trusted task-selection and turn
+hooks. If it offers named inputs for `check_memory`<!-- mcp:source -->, pass
+the six task and scope fields from this example and the claim's
+`id`<!-- mcp:source.check_memory -->. For `inspect`<!-- mcp:source -->, pass those
+fields and the saved `source_uri`<!-- mcp:source.inspect -->.
+Both tools also accept the operation flags in `argv`<!-- mcp:source.inspect,check_memory -->.
+For `intake_file`<!-- mcp:source --> and `bind_memory`<!-- mcp:source -->,
+pass the flags in `argv`<!-- mcp:source.intake_file,bind_memory -->.
+Leave out the CLI subcommand and `--config` in each flag array.
+Provider-checked Google evidence requires the endpoint's provider session.

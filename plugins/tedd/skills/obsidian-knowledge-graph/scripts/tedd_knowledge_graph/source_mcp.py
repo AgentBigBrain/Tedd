@@ -480,6 +480,36 @@ _READ_SCHEMAS = {
         },
         required=("source_uri",),
     ),
+    "check_memory": _read_schema(
+        {
+            "id": {
+                **_TEXT,
+                "maxLength": 128,
+                "description": "The saved memory record ID to check.",
+            },
+            "revision": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": (1 << 63) - 1,
+                "description": "A specific revision of the memory. Defaults to its current revision.",
+            },
+            "max_chars": {
+                "type": "integer",
+                "minimum": 201,
+                "maximum": 48_000,
+                "default": 12_000,
+                "description": "Total character budget for the reply.",
+            },
+            "max_versions": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 5,
+                "default": 5,
+                "description": "Maximum number of source versions to examine.",
+            },
+        },
+        required=("id",),
+    ),
 }
 
 
@@ -513,19 +543,23 @@ _IMAGE_SELECTOR_DESCRIPTION = (
     "coordinates or x/y/width/height; right and bottom are exclusive. Each crop side must be "
     "at most 2048 pixels. An overview does not establish readable inspection of small text."
 )
+_COMMAND_DESCRIPTIONS = {
+    "lookup": "Search saved source metadata in the authorized scope. Use the named inputs. "
+    "Older callers may still send the CLI flags in argv.",
+    "inspect": "Read the exact saved source in the authorized scope. Use named inputs or the older argv array.",
+    "check_memory": "Check a saved memory against its cited source evidence. Use named inputs or the older argv array.",
+}
 TOOLS: tuple[JsonObject, ...] = tuple(
     {
         "name": name,
         "description": (
             "Codex lifecycle hook only; model calls cannot grant or revoke authority."
             if name in _HOOKS
-            else "Search saved source metadata in the authorized scope. Use the named inputs. "
-            "Older callers may still send the CLI flags in argv."
-            if name == "lookup"
-            else "Read the exact saved source in the authorized scope. Use named inputs or the older argv array."
-            if name == "inspect"
-            else "Explicit scoped source operation. argv contains this tedd_sources subcommand's "
-            "flags, never --config or a command name."
+            else _COMMAND_DESCRIPTIONS.get(
+                name,
+                "Explicit scoped source operation. argv contains this tedd_sources subcommand's "
+                "flags, never --config or a command name.",
+            )
         )
         + (
             " Google access may open browser consent: the host discloses either selected-file "

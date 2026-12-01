@@ -181,6 +181,16 @@ The default is 12,000 characters. If the reply exceeds your budget, inspection
 returns `limit_exceeded`. A malformed URI or a budget outside that range returns
 `invalid_request`. The flag-array form also remains available.
 
+To verify a saved memory, call `check_memory`<!-- mcp:source --> with the same
+six scope fields and the memory's `id`<!-- mcp:source.check_memory -->. To check
+an earlier revision, include its positive `revision`<!-- mcp:source.check_memory -->.
+Use `max_chars`<!-- mcp:source.check_memory --> to set the total reply budget
+from 201 to 48,000 characters. The default is 12,000. By default Tedd checks
+up to five source versions. To check fewer, set
+`max_versions`<!-- mcp:source.check_memory --> to a number from one to four.
+A malformed memory ID or revision returns `invalid_request`. Values outside
+the character or source-version budgets return `limit_exceeded`.
+
 Configuration and helper executables are fixed
 by the host. `acknowledge_review`<!-- mcp:source --> instead takes a
 `review_id`<!-- mcp:source.acknowledge_review -->; `disconnect_google`<!-- mcp:source --> and `reconnect_google`<!-- mcp:source --> take empty objects and

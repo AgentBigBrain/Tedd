@@ -71,6 +71,7 @@ from tedd_knowledge_graph.source_intake import IntakeFileRequest, IntakeHelpers
 from tedd_knowledge_graph.source_macos_host import MacOSWorkerUnavailable, require_worker_boundary
 from tedd_knowledge_graph.source_preview_recovery import IS_LINUX, PreviewRecovery, recovery_report
 from tedd_knowledge_graph.source_read_requests import (
+    CheckMemoryRequest,
     InspectRequest,
     LookupRequest,
     SourceReadRequest,
@@ -2828,28 +2829,38 @@ def _restrict_source(
 
 
 def evidence_command(
-    args: argparse.Namespace, store: object, canonical_path: Path, *, host: SourceHost | None = None
+    args: argparse.Namespace | CheckMemoryRequest,
+    store: object,
+    canonical_path: Path,
+    *,
+    host: SourceHost | None = None,
 ) -> dict[str, object]:
-    """CLI-only composition; no operator-full switch or arbitrary archive path."""
+    """Read the cited evidence under the configured store and authorized task scope."""
     from tedd_knowledge_graph.v4_source_evidence import EvidenceRequest, gather
 
     if not isinstance(store, v4.KnowledgeGraphV4) or not store.readonly:
         raise V4CLIError("scope_denied")
     try:
+        if isinstance(args, argparse.Namespace):
+            args = CheckMemoryRequest.from_cli(args)
         maximum = args.max_chars
         if type(maximum) is not int or not 200 < maximum <= 48_000:
             raise SourceArchiveError("limit_exceeded")
-        request = EvidenceRequest(
-            GraphReadSession(
-                args.producer_agent_id, args.task_id, args.producer_run_id, args.consumer_id
-            ),
-            GraphReadScope(ReadScopeKind.SUBSCRIPTION, args.subscription_id),
-            tuple(args.subject_id),
-            args.id,
-            args.revision,
-            maximum - 100,
-            args.max_versions,
-        )
+        try:
+            request = EvidenceRequest(
+                args.session,
+                GraphReadScope(ReadScopeKind.SUBSCRIPTION, args.subscription_id),
+                args.subject_ids,
+                args.record_id,
+                args.revision,
+                maximum - 100,
+                args.max_versions,
+            )
+        except SourceArchiveError as error:
+            # Only caller fields have been examined at this point.
+            if error.code == "source_corrupt":
+                raise SourceArchiveError("invalid_request") from error
+            raise
         config_bytes, config = load_config(Path(args.config))
         if Path(str(config.get("store_path"))).resolve() != canonical_path.resolve():
             raise SourceArchiveError("scope_denied")

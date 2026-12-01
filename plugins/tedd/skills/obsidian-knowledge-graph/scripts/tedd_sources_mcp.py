@@ -35,8 +35,10 @@ from tedd_knowledge_graph.source_host import SourceHost
 from tedd_knowledge_graph.source_intake import IntakeFileRequest, IntakeHelpers
 from tedd_knowledge_graph.source_mcp import SOURCE_COMMANDS, SourceMcpServer, SourceTurn
 from tedd_knowledge_graph.source_read_requests import (
+    CheckMemoryRequest,
     InspectRequest,
     LookupRequest,
+    ScopedSourceRequest,
     SourceReadRequest,
 )
 from tedd_knowledge_graph.source_reader_cold import load_mac_cold_entitlement
@@ -337,7 +339,7 @@ class SourceOperations:
     def _build_host(
         self,
         command: str,
-        args: argparse.Namespace | IntakeFileRequest | SourceReadRequest,
+        args: argparse.Namespace | IntakeFileRequest | ScopedSourceRequest,
         turn: SourceTurn,
         collecting: Callable[[GraphReadSession, SourceScope], AbstractContextManager[None]],
     ) -> Iterator[SourceHost]:
@@ -408,13 +410,17 @@ class SourceOperations:
 
     def _request(
         self, command: str, arguments: list[str] | JsonObject, turn: SourceTurn
-    ) -> argparse.Namespace | IntakeFileRequest | SourceReadRequest:
+    ) -> argparse.Namespace | IntakeFileRequest | SourceReadRequest | CheckMemoryRequest:
         if command == "lookup":
             return self.lookup_request(arguments)
         if command == "inspect":
             if isinstance(arguments, dict):
                 return InspectRequest.from_named(self._config, arguments)
             return InspectRequest.from_cli(self._parse(command, arguments))
+        if command == "source-evidence":
+            if isinstance(arguments, dict):
+                return CheckMemoryRequest.from_named(self._config, arguments)
+            return CheckMemoryRequest.from_cli(self._parse(command, arguments))
         if isinstance(arguments, dict):
             raise SourceArchiveError("invalid_request")
         args = self._parse(command, arguments)
@@ -441,8 +447,8 @@ class SourceOperations:
         _require_active(turn)
         try:
             with self._build_host(command, args, turn, collecting) as host:
-                if isinstance(args, argparse.Namespace) and command == "source-evidence":
-                    result = _run_evidence(args, self._config, host)
+                if isinstance(args, CheckMemoryRequest):
+                    result = _run_evidence(args, host)
                 elif isinstance(args, argparse.Namespace) and command == "capture":
                     result = _run_bind_memory(args, self._config, host, turn)
                 else:
@@ -498,10 +504,10 @@ class _GoogleAccess:
 
 def _collection_guard(
     command: str,
-    args: argparse.Namespace | IntakeFileRequest | SourceReadRequest,
+    args: argparse.Namespace | IntakeFileRequest | ScopedSourceRequest,
     turn: SourceTurn,
 ) -> Callable[[GraphReadSession, SourceScope], AbstractContextManager[None]]:
-    if isinstance(args, (SourceReadRequest, IntakeFileRequest)):
+    if isinstance(args, (ScopedSourceRequest, IntakeFileRequest)):
         expected_session, subjects = args.session, args.subject_ids
     else:
         expected_session = GraphReadSession(
@@ -547,13 +553,11 @@ def _store_path(config_path: Path) -> Path:
     return tedd_sources.graph.secure_state_path(config.get("store_path"), "Canonical store")
 
 
-def _run_evidence(
-    args: argparse.Namespace, config_path: Path, host: SourceHost
-) -> dict[str, object]:
+def _run_evidence(args: CheckMemoryRequest, host: SourceHost) -> dict[str, object]:
     import knowledge_graph_v4 as v4
     import tedd_sources
 
-    store_path = _store_path(config_path)
+    store_path = _store_path(args.config)
     with v4.open_store(store_path, readonly=True) as store:
         return tedd_sources.evidence_command(args, store, store_path, host=host)
 
