@@ -9,9 +9,11 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
-- Graph commands return `config_missing` when an explicit `--config` path
-  points to a missing file. This prevents a mistyped path from reading or
-  writing the default graph. The `configure` command can create a new file.
+- If an explicit `--config` file is missing, the graph CLI returns
+  `config_missing` and graph MCP reads return `unavailable_capability`.
+  Both stop before opening the default graph. To initialize a graph at a
+  new configuration path, run `configure` with that path and the intended
+  store before running `init-v4`. Omitting `--config` keeps default discovery.
 
 - Check a memory against its cited sources with named parameters in the Codex
   `check_memory` tool. Existing flag-array calls keep the same evidence and limits.
