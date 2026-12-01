@@ -23,7 +23,7 @@ from .legacy_dispatch_contracts import (
     LegacyDispatchDependencies,
     V4Bindings,
 )
-from .legacy_store import MissingGraphStore
+from .legacy_store import MissingGraphConfig, MissingGraphStore
 
 _capture_response = _mutation_commands.capture_response
 _mutation_response = _mutation_commands.mutation_response
@@ -153,11 +153,13 @@ def _dispatch(
     parser: argparse.ArgumentParser,
     dependencies: LegacyDispatchDependencies,
     config_path: Path,
+    *,
+    require_config: bool,
 ) -> CommandResponse:
     if args.command == "configure":
         return _configured_response(args, config_path, dependencies)
 
-    config = dependencies.load_config(config_path)
+    config = dependencies.load_config(config_path, require_config)
     store_path = dependencies.resolve_store(args, config)
     privacy_warnings = dependencies.state_privacy_warnings(
         config_path,
@@ -306,13 +308,31 @@ def run_cli(
 
     argument_error = dependencies.argument_error
     try:
-        args = parser.parse_args()
+        # Preserve whether --config was supplied, including the default path itself.
+        args = parser.parse_args(namespace=argparse.Namespace(config=None))
+        require_config = args.config is not None
+        if not require_config:
+            args.config = parser.get_default("config")
         if args.lock_timeout < 0 or args.lock_timeout > 300:
             raise ValueError("--lock-timeout must be between 0 and 300 seconds")
         config_path = dependencies.secure_state_path(args.config, "Configuration")
-        response = _dispatch(args, parser, dependencies, config_path)
+        response = _dispatch(args, parser, dependencies, config_path, require_config=require_config)
         _render(response)
         return int(response.exit_code)
+    except MissingGraphConfig as error:
+        print(
+            json.dumps(
+                {
+                    "status": "error",
+                    "error_code": "config_missing",
+                    "config_path": str(config_path),
+                    "error": str(error),
+                },
+                indent=2,
+            ),
+            file=sys.stderr,
+        )
+        return 1
     except MissingGraphStore as missing:
         print(
             json.dumps(

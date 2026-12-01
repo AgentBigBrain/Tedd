@@ -9,6 +9,10 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Graph commands return `config_missing` when an explicit `--config` path
+  points to a missing file. This prevents a mistyped path from reading or
+  writing the default graph. The `configure` command can create a new file.
+
 - Check a memory against its cited sources with named parameters in the Codex
   `check_memory` tool. Existing flag-array calls keep the same evidence and limits.
   A malformed memory ID or revision now returns `invalid_request` in the CLI and
