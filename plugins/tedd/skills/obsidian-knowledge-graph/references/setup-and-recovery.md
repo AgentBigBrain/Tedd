@@ -171,8 +171,12 @@ contents or metadata while its file set, size, and mode remain stable; do not
 promise an absolute absence of filesystem writes.
 
 The deterministic CLI remains authoritative when MCP is unavailable; use a
-working supported interpreter if `python3` is unavailable. To disable the
-bundled server while preserving installed skills, use the user's Codex plugin
+working supported interpreter if `python3` is unavailable. When a graph MCP
+tool returns `unavailable_capability`, run `doctor` with the same `--config`
+path the host used to start the endpoint. Omit `--config` only if the host
+also omitted it.
+
+To disable the bundled server while preserving installed skills, use the user's Codex plugin
 MCP settings, not edits to the immutable installed package. In the user's
 `~/.codex/config.toml` (or `$CODEX_HOME/config.toml` for a custom Codex home),
 merge this setting into any existing matching table; do not duplicate the table
