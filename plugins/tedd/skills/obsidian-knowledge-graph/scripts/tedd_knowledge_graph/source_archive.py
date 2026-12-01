@@ -21,7 +21,9 @@ from .legacy_values import secret_hits
 from .source_authority import SourceAccess
 from .source_chat import RECIPE_BYTES, ChatRecipe, decode_chat, message_recipe
 from .source_contracts import (
+    DEFAULT_INSPECT_CHARS,
     MANIFEST_BYTES,
+    MAX_INSPECT_CHARS,
     OFFICE_IMAGE_READERS,
     READING_BYTES,
     ArchiveLimits,
@@ -982,12 +984,12 @@ class Archive:
         self,
         ref: SourceRef,
         *,
-        max_chars: int = 12_000,
+        max_chars: int = DEFAULT_INSPECT_CHARS,
         max_versions: int = 5,
         neighbors: bool = False,
         operation: str = "inspect",
     ) -> SourceExcerpt:
-        positive(max_chars, maximum=48_000)
+        positive(max_chars, maximum=MAX_INSPECT_CHARS)
         positive(max_versions, maximum=5)
         if operation not in ("inspect", "evidence", "owner_view", "owner_preview"):
             raise SourceArchiveError("scope_denied")

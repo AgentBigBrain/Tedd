@@ -19,8 +19,8 @@ prepend_import_paths(PROFILE_SCRIPTS, GRAPH_SCRIPTS)
 
 import tedd_claude_lookup as endpoint  # noqa: E402
 import tedd_setup as setup  # noqa: E402
-from tedd_knowledge_graph.source_lookup import LookupRequest  # noqa: E402
 from tedd_knowledge_graph.source_mcp import SourceTurn  # noqa: E402
+from tedd_knowledge_graph.source_read_requests import LookupRequest  # noqa: E402
 from tedd_knowledge_graph.v4_application_contracts import JsonObject  # noqa: E402
 from tedd_setup import SetupRequest  # noqa: E402
 

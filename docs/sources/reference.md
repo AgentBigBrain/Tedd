@@ -173,6 +173,14 @@ send the returned page offset as `offset`<!-- mcp:source.lookup --> and its snap
 `snapshot_sha256`<!-- mcp:source.lookup -->. Older endpoints accept the flag array.
 Send one input form per call.
 
+To read an excerpt, call `inspect`<!-- mcp:source --> on an endpoint that offers it.
+Use the same six task and scope fields and pass the exact saved
+`source_uri`<!-- mcp:source.inspect --> from a lookup result. You can set
+`max_chars`<!-- mcp:source.inspect --> to a whole number from 1 to 48,000.
+The default is 12,000 characters. If the reply exceeds your budget, inspection
+returns `limit_exceeded`. A malformed URI or a budget outside that range returns
+`invalid_request`. The flag-array form also remains available.
+
 Configuration and helper executables are fixed
 by the host. `acknowledge_review`<!-- mcp:source --> instead takes a
 `review_id`<!-- mcp:source.acknowledge_review -->; `disconnect_google`<!-- mcp:source --> and `reconnect_google`<!-- mcp:source --> take empty objects and

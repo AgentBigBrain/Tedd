@@ -208,6 +208,61 @@ class SourceEndpointStartupTests(unittest.TestCase):
                     ]
                 )
 
+    def test_google_capable_tool_descriptions_disclose_consent_scopes(self) -> None:
+        from tedd_knowledge_graph.source_mcp import TOOLS
+
+        descriptions = {
+            tool["name"]: tool["description"] for tool in TOOLS if isinstance(tool["name"], str)
+        }
+        for name in ("inspect", "list_google", "capture_google"):
+            with self.subTest(tool=name):
+                description = descriptions[name]
+                assert isinstance(description, str)
+                for scope in ("drive.file", "drive.readonly"):
+                    self.assertIn(scope, description)
+
+    def test_inspect_uses_the_same_default_and_all_subjects_in_both_builders(self) -> None:
+        import tedd_sources
+        from tedd_knowledge_graph.source_read_requests import InspectRequest
+
+        config = Path("synthetic.json")
+        uri = f"tedd-source://{'a' * 32}/{'b' * 64}/{'c' * 64}#u1"
+        named: JsonObject = {
+            "consumer_id": "consumer",
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+            "subscription_id": "subscription",
+            "subject_id": ["first", "second"],
+            "source_uri": uri,
+        }
+        cli = tedd_sources.parser().parse_args(
+            [
+                "--config",
+                str(config),
+                "inspect",
+                "--consumer-id",
+                "consumer",
+                "--producer-agent-id",
+                "agent",
+                "--task-id",
+                "task",
+                "--producer-run-id",
+                "run",
+                "--subscription-id",
+                "subscription",
+                "--subject-id",
+                "first",
+                "--subject-id",
+                "second",
+                "--source-uri",
+                uri,
+            ]
+        )
+        request = InspectRequest.from_named(config, named)
+        self.assertEqual(request, InspectRequest.from_cli(cli))
+        self.assertEqual((request.max_chars, request.subject_ids), (12000, ("first", "second")))
+
     def test_image_tools_advertise_an_executable_four_argument_rectangle(self) -> None:
         import tedd_sources
         from tedd_knowledge_graph.source_mcp import SourceMcpServer

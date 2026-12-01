@@ -215,8 +215,9 @@ class SourceReaderEndpointTests(unittest.TestCase):
             observed.append(host)
             return {"status": "ok"}
 
+        uri = f"tedd-source://{'a' * 32}/{'b' * 64}/{'c' * 64}#u1"
         with mock.patch.object(tedd_sources, "execute", side_effect=execute):
-            result = operations("inspect", ["--source-uri", "opaque", *_SESSION], turn)
+            result = operations("inspect", ["--source-uri", uri, *_SESSION], turn)
         self.assertEqual(result, {"status": "ok"})
         self.assertEqual(len(observed), 1)
         self.assertIs(observed[0].reader, reader)

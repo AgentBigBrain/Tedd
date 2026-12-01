@@ -687,6 +687,179 @@ class SourceIntakeCommandTests(unittest.TestCase):
                     {"status": expected_code},
                 )
 
+    def test_inspect_named_and_argv_match_cli_and_honor_scope_and_budget(self) -> None:
+        fixture = self.fixture
+        fixture._capture_chat_fixture()
+        self._start_source_endpoint()
+        sources = fixture.invoke("lookup", *fixture.session)["sources"]
+        assert isinstance(sources, list)
+        uri = sources[0]["source_uri"]
+        named: JsonObject = {
+            "consumer_id": "consumer",
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+            "subscription_id": "subscription",
+            "subject_id": ["entity_task"],
+            "source_uri": uri,
+        }
+        argv = [*fixture.session, "--source-uri", uri]
+        expected = fixture.invoke("inspect", *argv)
+        self.assertTrue(expected["untrusted_source_content"])
+        self.assertIn(b"Only if reviewed.", encode(expected))
+        self.assertEqual(self._source_content(self._source_call("inspect", named)), expected)
+        self.assertEqual(
+            self._source_content(self._source_call("inspect", {"argv": [*argv]})), expected
+        )
+        refused = fixture.invoke("inspect", *argv, "--max-chars", "1", success=False)
+        self.assertEqual(refused["status"], "limit_exceeded")
+        self.assertEqual(
+            self._source_call("inspect", {**named, "max_chars": 1})["structuredContent"], refused
+        )
+        self.assertEqual(
+            self._source_call("inspect", {**named, "subject_id": ["another_project"]})[
+                "structuredContent"
+            ],
+            {"status": "scope_denied"},
+        )
+        fixture.invoke("restrict", *argv)
+        self.assertEqual(
+            self._source_call("inspect", named)["structuredContent"], {"status": "scope_denied"}
+        )
+
+    def test_larger_inspect_budget_includes_later_source_units(self) -> None:
+        fixture = self.fixture
+        marker = b"Decision in the last paragraph."
+        arguments = fixture._document_args(payload=b"One ordinary line.\n" * 800 + marker)
+        fixture.invoke("configure", "--allow-local-documents", *fixture.session)
+        fixture.invoke(*arguments)
+        sources = fixture.invoke("lookup", *fixture.session)["sources"]
+        assert isinstance(sources, list)
+        uri = sources[0]["source_uri"]
+
+        default = fixture.invoke("inspect", "--source-uri", uri, *fixture.session)
+        self.assertNotIn(marker, encode(default))
+        self._start_source_endpoint()
+        expanded = self._source_content(
+            self._source_call(
+                "inspect",
+                {
+                    "consumer_id": "consumer",
+                    "producer_agent_id": "agent",
+                    "task_id": "task",
+                    "producer_run_id": "run",
+                    "subscription_id": "subscription",
+                    "subject_id": ["entity_task"],
+                    "source_uri": uri,
+                    "max_chars": 24000,
+                },
+            )
+        )
+        self.assertIn(marker, encode(expanded))
+        self.assertEqual(expanded["remaining_units"], 0)
+
+    def test_inspect_reports_bad_caller_inputs_in_all_three_forms(self) -> None:
+        fixture = self.fixture
+        fixture._capture_chat_fixture()
+        self._start_source_endpoint()
+        sources = fixture.invoke("lookup", *fixture.session)["sources"]
+        assert isinstance(sources, list)
+        uri = sources[0]["source_uri"]
+        assert isinstance(uri, str)
+        named: JsonObject = {
+            "consumer_id": "consumer",
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+            "subscription_id": "subscription",
+            "subject_id": ["entity_task"],
+            "source_uri": uri,
+        }
+        for field, value in (
+            ("max_chars", 0),
+            ("max_chars", -1),
+            ("max_chars", 48001),
+            ("source_uri", "bad-uri"),
+        ):
+            with self.subTest(field=field, value=value):
+                argv = [
+                    *fixture.session,
+                    "--source-uri",
+                    str(value) if field == "source_uri" else uri,
+                ]
+                if field == "max_chars":
+                    argv.extend(["--max-chars", str(value)])
+                self.assertEqual(
+                    fixture.invoke("inspect", *argv, success=False)["status"], "invalid_request"
+                )
+                forms: tuple[JsonObject, JsonObject] = ({"argv": [*argv]}, {**named, field: value})
+                for arguments in forms:
+                    self.assertEqual(
+                        self._source_call("inspect", arguments)["structuredContent"],
+                        {"status": "invalid_request"},
+                    )
+
+    def _tool_schema(self, name: str) -> JsonObject:
+        response = self._source_server.dispatch_line(
+            b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+        )
+        assert response is not None and isinstance(response["result"], dict)
+        tools = response["result"]["tools"]
+        assert isinstance(tools, list)
+        schema = next(
+            tool["inputSchema"] for tool in tools if isinstance(tool, dict) and tool["name"] == name
+        )
+        assert isinstance(schema, dict)
+        return schema
+
+    def test_inspect_advertises_its_fields_and_refuses_malformed_named_requests(self) -> None:
+        self._start_source_endpoint()
+        schema = self._tool_schema("inspect")
+        named: JsonObject = {
+            "consumer_id": "consumer",
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+            "subscription_id": "subscription",
+            "subject_id": ["entity_task"],
+            "source_uri": f"tedd-source://{'a' * 32}/{'b' * 64}/{'c' * 64}#u1",
+        }
+        props = schema["properties"]
+        assert isinstance(props, dict)
+        self.assertEqual(set(props), named.keys() | {"max_chars", "argv"})
+        budget, argv = props["max_chars"], props["argv"]
+        assert isinstance(budget, dict) and isinstance(argv, dict)
+        self.assertEqual(budget["type"], "integer")
+        self.assertEqual(budget["default"], 12000)
+        self.assertEqual((budget["minimum"], budget["maximum"]), (1, 48000))
+        self.assertIs(argv["deprecated"], True)
+        alternatives = schema["oneOf"]
+        assert isinstance(alternatives, list)
+        named_form = next(form for form in alternatives if isinstance(form, dict) and "not" in form)
+        required = named_form["required"]
+        assert isinstance(required, list)
+        self.assertCountEqual(required, named)
+        malformed: list[JsonObject] = [
+            {k: v for k, v in named.items() if k != missing} for missing in named
+        ]
+        for key, value in (
+            ("source_uri", 1),
+            ("source_uri", "x" * 8193),
+            ("max_chars", True),
+            ("max_chars", "12000"),
+            ("subject_id", "entity_task"),
+            ("subject_id", []),
+            ("config", "unowned"),
+            ("argv", []),
+        ):
+            malformed.append({**named, key: value})
+        for arguments in malformed:
+            with self.subTest(arguments=list(arguments)):
+                self.assertEqual(
+                    self._source_call("inspect", arguments)["structuredContent"],
+                    {"status": "invalid_request"},
+                )
+
     def test_lookup_withholds_prepared_results_after_consumer_rebind(self) -> None:
         import knowledge_graph_v4 as v4
 
@@ -713,17 +886,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
 
     def test_lookup_advertises_and_validates_both_input_shapes(self) -> None:
         self._start_source_endpoint()
-        response = self._source_server.dispatch_line(
-            b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
-        )
-        assert response is not None and isinstance(response["result"], dict)
-        tools = response["result"]["tools"]
-        assert isinstance(tools, list)
-        schema = next(
-            tool["inputSchema"]
-            for tool in tools
-            if isinstance(tool, dict) and tool["name"] == "lookup"
-        )
+        schema = self._tool_schema("lookup")
         assert isinstance(schema, dict) and isinstance(schema["properties"], dict)
         props = schema["properties"]
         required: JsonObject = {

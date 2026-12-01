@@ -19,6 +19,8 @@ from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 from .source_contracts import (
+    DEFAULT_INSPECT_CHARS,
+    MAX_INSPECT_CHARS,
     SourceArchiveError,
     SourceMetadata,
     decoded_png,
@@ -26,8 +28,8 @@ from .source_contracts import (
     encode,
     identifier,
 )
-from .source_lookup import MAX_TEXT, OPTIONAL_TEXT, REQUIRED_TEXT
 from .source_macos_host import MacOSWorkerUnavailable
+from .source_read_requests import MAX_TEXT, OPTIONAL_TEXT, REQUIRED_TEXT
 from .source_review import ReviewBook, SourceProgress
 from .v4_application_contracts import JsonObject, JsonValue
 from .v4_mcp_contracts import (
@@ -418,39 +420,71 @@ _ARGV_SCHEMA: JsonObject = {
     "required": ["argv"],
 }
 _TEXT: JsonObject = {"type": "string", "maxLength": MAX_TEXT}
-_LOOKUP_SCHEMA: JsonObject = {
-    "type": "object",
-    "additionalProperties": False,
-    "properties": {
-        **{key: _TEXT for key in (*REQUIRED_TEXT, *OPTIONAL_TEXT)},
-        "subscription_id": {**_TEXT, "description": "The current task's approved subscription."},
-        "subject_id": {
-            "type": "array",
-            "minItems": 1,
-            "maxItems": 64,
-            "items": _TEXT,
-            "description": "The exact entity IDs in the subscription's approved source scope.",
+
+
+def _read_schema(fields: JsonObject, *, required: tuple[str, ...] = ()) -> JsonObject:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            **{key: _TEXT for key in REQUIRED_TEXT},
+            "subscription_id": {
+                **_TEXT,
+                "description": "The current task's approved subscription.",
+            },
+            "subject_id": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 64,
+                "items": _TEXT,
+                "description": "The exact entity IDs in the subscription's approved source scope.",
+            },
+            **fields,
+            "argv": {"type": "array", "maxItems": 64, "items": _TEXT, "deprecated": True},
         },
-        "offset": {
-            "type": "integer",
-            "default": 0,
-            "description": "For the next page, use next_offset from the previous reply.",
+        "oneOf": [
+            {"required": [*REQUIRED_TEXT, "subject_id", *required], "not": {"required": ["argv"]}},
+            {"required": ["argv"], "maxProperties": 1},
+        ],
+    }
+
+
+_READ_SCHEMAS = {
+    "lookup": _read_schema(
+        {
+            **{key: _TEXT for key in OPTIONAL_TEXT},
+            "offset": {
+                "type": "integer",
+                "default": 0,
+                "description": "For the next page, use next_offset from the previous reply.",
+            },
+            "snapshot_sha256": {
+                **_TEXT,
+                "description": "For the next page, reuse the previous reply's digest and search arguments.",
+            },
+        }
+    ),
+    "inspect": _read_schema(
+        {
+            "source_uri": {
+                **_TEXT,
+                "description": "The exact saved source URI returned by lookup.",
+            },
+            "max_chars": {
+                "type": "integer",
+                "default": DEFAULT_INSPECT_CHARS,
+                "minimum": 1,
+                "maximum": MAX_INSPECT_CHARS,
+                "description": "Character budget for the inspection reply (1 to 48,000).",
+            },
         },
-        "snapshot_sha256": {
-            **_TEXT,
-            "description": "For the next page, reuse the previous reply's digest and search arguments.",
-        },
-        "argv": {"type": "array", "maxItems": 64, "items": _TEXT, "deprecated": True},
-    },
-    "oneOf": [
-        {"required": [*REQUIRED_TEXT, "subject_id"], "not": {"required": ["argv"]}},
-        {"required": ["argv"], "maxProperties": 1},
-    ],
+        required=("source_uri",),
+    ),
 }
 
 
 def command_arguments(name: str, arguments: JsonObject) -> list[str] | JsonObject:
-    if name == "lookup" and "argv" not in arguments:
+    if name in _READ_SCHEMAS and "argv" not in arguments:
         return arguments
     argv = arguments.get("argv")
     if (
@@ -488,10 +522,17 @@ TOOLS: tuple[JsonObject, ...] = tuple(
             else "Search saved source metadata in the authorized scope. Use the named inputs. "
             "Older callers may still send the CLI flags in argv."
             if name == "lookup"
+            else "Read the exact saved source in the authorized scope. Use named inputs or the older argv array."
+            if name == "inspect"
             else "Explicit scoped source operation. argv contains this tedd_sources subcommand's "
-            "flags, never --config or a command name. Google access may open browser consent: "
-            "the host discloses either selected-file drive.file access or an explicitly configured "
-            "reusable drive.readonly connection. Folder access requires a direct user link."
+            "flags, never --config or a command name."
+        )
+        + (
+            " Google access may open browser consent: the host discloses either selected-file "
+            "drive.file access or an explicitly configured reusable drive.readonly connection. "
+            "Folder access requires a direct user link."
+            if name in _COMMANDS and name != "lookup"
+            else ""
         )
         + (
             _IMAGE_SELECTOR_DESCRIPTION
@@ -511,9 +552,7 @@ TOOLS: tuple[JsonObject, ...] = tuple(
         if name == "link_sources"
         else _HOOK_SCHEMA
         if name in _HOOKS
-        else _LOOKUP_SCHEMA
-        if name == "lookup"
-        else _ARGV_SCHEMA,
+        else _READ_SCHEMAS.get(name, _ARGV_SCHEMA),
     }
     for name in ("begin_turn", "end_turn", "link_sources", *_COMMANDS)
 )
