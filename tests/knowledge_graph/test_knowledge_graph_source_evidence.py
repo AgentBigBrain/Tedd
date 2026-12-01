@@ -42,6 +42,7 @@ from tedd_knowledge_graph.source_contracts import (
 from tedd_knowledge_graph.v4_application_contracts import (
     GraphReadScope,
     GraphReadSession,
+    JsonObject,
     ReadScopeKind,
 )
 from tedd_knowledge_graph.v4_cli_contracts import CaptureRequest, ProducerEnvelope
@@ -2564,12 +2565,48 @@ class SourceEvidenceTests(unittest.TestCase):
         packet = json.loads(result.stdout)
         self.assertEqual(packet["record_id"], self.claim_id)
         self.assertIn(b"This is not approval yet.", result.stdout)
+        from tedd_knowledge_graph.source_mcp import SourceTurn
+        from tedd_sources_mcp import SourceOperations
+
+        operation = SourceOperations(self.config)
+        self.addCleanup(operation.close)
+        named: JsonObject = {
+            "id": self.claim_id,
+            "consumer_id": "consumer",
+            "subscription_id": "subscription",
+            "subject_id": ["entity_task"],
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+        }
+        envelope = {"command": "source-evidence", "status": "ok"}
+        self.assertEqual({**envelope, **operation("source-evidence", named, SourceTurn())}, packet)
+        with self.assertRaisesRegex(SourceArchiveError, "scope_denied"):
+            operation("source-evidence", {**named, "subject_id": ["different_task"]}, SourceTurn())
         limited = subprocess.run(
             command + ["--max-chars", "1200"], capture_output=True, timeout=15, check=False
         )
         self.assertEqual(limited.returncode, 0, limited.stdout + limited.stderr)
         self.assertLessEqual(len(limited.stdout.decode("utf-8")), 1200)
         self.assertFalse(json.loads(limited.stdout)["complete"])
+        forms: tuple[JsonObject, list[str]] = (
+            {**named, "max_chars": 1200, "revision": 1, "max_versions": 5},
+            [
+                *command[command.index("--id") :],
+                "--max-chars",
+                "1200",
+                "--revision",
+                "1",
+                "--max-versions",
+                "5",
+            ],
+        )
+        for arguments in forms:
+            with self.subTest(arguments=arguments):
+                self.assertEqual(
+                    {**envelope, **operation("source-evidence", arguments, SourceTurn())},
+                    json.loads(limited.stdout),
+                )
         for flag, value in (
             ("--max-chars", "0"),
             ("--max-chars", "50000"),

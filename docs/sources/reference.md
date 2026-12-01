@@ -181,6 +181,12 @@ The default is 12,000 characters. If the reply exceeds your budget, inspection
 returns `limit_exceeded`. A malformed URI or a budget outside that range returns
 `invalid_request`. The flag-array form also remains available.
 
+To verify a saved memory, call `check_memory`<!-- mcp:source --> with the same
+six scope fields and the memory's `id`<!-- mcp:source.check_memory -->. To check
+an earlier revision, include its positive `revision`<!-- mcp:source.check_memory -->.
+The total reply budget is 201 to 48,000 characters (default 12,000). Set
+`max_versions`<!-- mcp:source.check_memory --> to examine up to five source versions.
+
 Configuration and helper executables are fixed
 by the host. `acknowledge_review`<!-- mcp:source --> instead takes a
 `review_id`<!-- mcp:source.acknowledge_review -->; `disconnect_google`<!-- mcp:source --> and `reconnect_google`<!-- mcp:source --> take empty objects and

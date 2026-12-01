@@ -950,6 +950,41 @@ class SourceIntakeCommandTests(unittest.TestCase):
                 result = self._source_call("lookup", arguments)
                 self.assertEqual(result["structuredContent"], {"status": "invalid_request"})
 
+    def test_check_memory_schema_and_named_argument_errors(self) -> None:
+        self._start_source_endpoint()
+        named: JsonObject = {
+            "id": "claim",
+            "consumer_id": "consumer",
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+            "subscription_id": "subscription",
+            "subject_id": ["entity_task"],
+        }
+        schema = self._tool_schema("check_memory")
+        fields = schema["properties"]
+        assert isinstance(fields, dict)
+        self.assertEqual(
+            set(fields), named.keys() | {"revision", "max_chars", "max_versions", "argv"}
+        )
+        for key, low, high in (("max_chars", 201, 48_000), ("max_versions", 1, 5)):
+            limits = fields[key]
+            assert isinstance(limits, dict)
+            self.assertEqual((limits["minimum"], limits["maximum"]), (low, high))
+        for args in (
+            {k: v for k, v in named.items() if k != "id"},
+            {**named, "revision": True},
+            {**named, "max_chars": None},
+            {**named, "max_versions": "5"},
+            {**named, "extra": 1},
+            {**named, "argv": []},
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    self._source_call("check_memory", args)["structuredContent"],
+                    {"status": "invalid_request"},
+                )
+
     def test_memory_tools_report_malformed_arguments_as_invalid_requests(self) -> None:
         self._start_source_endpoint()
         for tool, option in (
