@@ -193,7 +193,7 @@ request host confirmation. Check the loaded endpoint's tool list before use.
 | Find / inspect saved evidence | `lookup`<!-- mcp:source -->, `inspect`<!-- mcp:source --> | `tedd_sources.py lookup`, `inspect` |
 | Link evidence to a reviewed graph memory | `bind_memory`<!-- mcp:source --> | `knowledge_graph.py capture` with source bindings |
 | Check a memory's evidence | `check_memory`<!-- mcp:source --> | `knowledge_graph.py source-evidence` |
-| Open the owner viewer | `owner_view`<!-- mcp:source --> | `tedd_sources.py owner-view --private-viewer` |
+| Open the owner viewer | `owner_view`<!-- mcp:source --> | Supply the six scope fields, source URI, and `private_viewer`<!-- mcp:source.owner_view --> set to true. Select at most one PDF page, Office page, or image. Both named fields and the original flags return a human-only display receipt. |
 | Review a standalone image | `intake_file`<!-- mcp:source --> with review flags, then `acknowledge_review`<!-- mcp:source --> | The qualified source endpoint owns review delivery and acknowledgment; a standalone CLI render is not a review receipt |
 | Read saved image pixels | `render_image`<!-- mcp:source --> | `tedd_sources.py render-image`; format helpers and access checks still apply |
 | Read a saved Office page | `render_document`<!-- mcp:source --> | `tedd_sources.py render-document`; requires qualified Office layout helpers |

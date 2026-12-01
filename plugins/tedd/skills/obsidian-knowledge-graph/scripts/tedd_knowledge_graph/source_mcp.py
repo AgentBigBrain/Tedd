@@ -450,6 +450,43 @@ def _read_schema(fields: JsonObject, *, required: tuple[str, ...] = ()) -> JsonO
 
 
 _READ_SCHEMAS = {
+    "owner_view": _read_schema(
+        {
+            "source_uri": {
+                **_TEXT,
+                "description": "Exact archived source URI for the owner's viewer.",
+            },
+            "private_viewer": {
+                "type": "boolean",
+                "default": False,
+                "description": "Set true to dispatch to the local private viewer.",
+            },
+            "max_chars": {"type": "integer", "default": DEFAULT_INSPECT_CHARS},
+            "page": {"type": "integer", "description": "PDF page; choose only one display mode."},
+            "document_page": {
+                "type": "integer",
+                "description": "Office page; choose only one display mode.",
+            },
+            "image": {
+                "type": "boolean",
+                "default": False,
+                "description": "Display an image in the owner's viewer.",
+            },
+            "image_view": {
+                "type": "string",
+                "enum": ["presentation", "reconstruction"],
+                "default": "presentation",
+            },
+            "image_rectangle": {
+                "type": "array",
+                "minItems": 4,
+                "maxItems": 4,
+                "items": {"type": "integer"},
+                "description": "Left, top, right, bottom in full-resolution pixels.",
+            },
+        },
+        required=("source_uri",),
+    ),
     "lookup": _read_schema(
         {
             **{key: _TEXT for key in OPTIONAL_TEXT},
@@ -524,6 +561,8 @@ TOOLS: tuple[JsonObject, ...] = tuple(
             if name == "lookup"
             else "Read the exact saved source in the authorized scope. Use named inputs or the older argv array."
             if name == "inspect"
+            else "Display a saved source to its owner in the private viewer. Use named fields or argv. Returns only a dispatch receipt."
+            if name == "owner_view"
             else "Explicit scoped source operation. argv contains this tedd_sources subcommand's "
             "flags, never --config or a command name."
         )

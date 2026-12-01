@@ -73,6 +73,7 @@ from tedd_knowledge_graph.source_preview_recovery import IS_LINUX, PreviewRecove
 from tedd_knowledge_graph.source_read_requests import (
     InspectRequest,
     LookupRequest,
+    OwnerViewRequest,
     SourceReadRequest,
 )
 from tedd_knowledge_graph.source_reader_contracts import ReaderRequest
@@ -1095,7 +1096,7 @@ def _render_office_png(payload: bytes, kind: str, selected: SourceUnit, reader: 
 
 def _office_document_page(
     archive: Archive,
-    args: argparse.Namespace | IntakeFileRequest,
+    args: argparse.Namespace | IntakeFileRequest | OwnerViewRequest,
     payload: bytes,
     kind: str,
     host: SourceHost | None,
@@ -1110,7 +1111,7 @@ def _office_document_page(
     require_worker_boundary()
     from tedd_knowledge_graph.source_office_host import document_page
 
-    helpers = args.helpers if isinstance(args, IntakeFileRequest) else args
+    helpers = args.helpers if isinstance(args, (IntakeFileRequest, OwnerViewRequest)) else args
     page = args.document_page
     if (
         page is None
@@ -1382,19 +1383,21 @@ def _read_reservation(
 
 
 def execute(
-    args: argparse.Namespace | IntakeFileRequest | SourceReadRequest,
+    args: argparse.Namespace | IntakeFileRequest | OwnerViewRequest | SourceReadRequest,
     *,
     host: SourceHost | None = None,
 ) -> dict[str, object]:
     """Fresh release-boundary checks for all source-discovery/read routes."""
     if isinstance(args, SourceReadRequest):
         return _read_source(args, host)
+    if isinstance(args, OwnerViewRequest):
+        return owner_view_command(args, host)
     if isinstance(args, IntakeFileRequest):
         return _execute(args, host=host)
     if args.command == "intake-file":
         return _execute(intake_file_request(args), host=host)
     if args.command == "owner-view":
-        return owner_view_command(args, host)
+        return owner_view_command(OwnerViewRequest.from_cli(args), host)
     if args.command == "capture-google":
         return capture_google_command(args, host)
     if args.command == "import-exports":
@@ -1881,7 +1884,7 @@ def capture_google_command(args: argparse.Namespace, host: SourceHost | None) ->
     return asdict(receipt)
 
 
-def owner_view_command(args: argparse.Namespace, host: SourceHost | None) -> dict[str, object]:
+def owner_view_command(args: OwnerViewRequest, host: SourceHost | None) -> dict[str, object]:
     """Dispatch one selected reading to a qualified human-only display, not stdout."""
     if (
         sys.platform
@@ -1901,11 +1904,9 @@ def owner_view_command(args: argparse.Namespace, host: SourceHost | None) -> dic
     config_path = Path(args.config)
     snapshot, config = load_config(config_path)
     store_path = graph.secure_state_path(config.get("store_path"), "Canonical store")
-    session = GraphReadSession(
-        args.producer_agent_id, args.task_id, args.producer_run_id, args.consumer_id
-    )
+    session = args.session
     graph_scope = GraphReadScope(ReadScopeKind.SUBSCRIPTION, args.subscription_id)
-    subjects = tuple(args.subject_id)
+    subjects = args.subject_ids
     with v4.open_store(store_path, readonly=True) as store:
         scope = authorized_scope(store, session, graph_scope, subjects)
     access = decode_access_policy(
@@ -1945,10 +1946,10 @@ def owner_view_command(args: argparse.Namespace, host: SourceHost | None) -> dic
             "page_count": rendered["page_count"],
             "representation": "libreoffice_rendering",
         }
-    elif args.office_converter is not None or args.office_work_root is not None:
+    elif args.helpers.office_converter is not None or args.helpers.office_work_root is not None:
         raise SourceArchiveError("scope_denied")
     elif args.page is not None:
-        if (host.reader is None) and (not args.reader_python or not args.renderer):
+        if (host.reader is None) and (not args.helpers.reader_python or not args.helpers.renderer):
             raise SourceArchiveError("capability_unavailable")
         payload, page_ref = archive.pdf_page(ref, args.page, operation="owner_view")
         if page_ref != ref:
@@ -1956,28 +1957,30 @@ def owner_view_command(args: argparse.Namespace, host: SourceHost | None) -> dic
         png = _render_pdf_png(
             payload,
             args.page,
-            Path(args.reader_python) if args.reader_python is not None else None,
-            Path(args.renderer) if args.renderer is not None else None,
+            Path(args.helpers.reader_python) if args.helpers.reader_python is not None else None,
+            Path(args.helpers.renderer) if args.helpers.renderer is not None else None,
             host=host,
         )
     elif args.image:
-        if (host.reader is None and not args.reader_python) or args.renderer is not None:
+        if (
+            host.reader is None and not args.helpers.reader_python
+        ) or args.helpers.renderer is not None:
             raise SourceArchiveError("capability_unavailable")
         _, png, _, image_preview, _ = _saved_image(
             archive,
             ref,
-            args.reader_python,
+            args.helpers.reader_python,
             args.image_rectangle,
             operation="owner_view",
             view=args.image_view,
-            svg=_svg_renderer(args),
-            av1=_av1_validator(args),
+            svg=_svg_renderer(args.helpers),
+            av1=_av1_validator(args.helpers),
             host=host,
         )
         if image_preview is not None and host.display_owner_rendering is None:
             raise SourceArchiveError("capability_unavailable")
         document_result = _image_geometry(image_preview)
-    elif args.reader_python is not None or args.renderer is not None:
+    elif args.helpers.reader_python is not None or args.helpers.renderer is not None:
         raise SourceArchiveError("scope_denied")
     # All external authorization runs before the short local release reservation.
     archive.verify_refs((ref,), expected_heads=heads, operation="owner_view")

@@ -16,6 +16,7 @@ from .source_contracts import (
     parse_source_uri,
     positive,
 )
+from .source_intake import IntakeHelpers
 from .v4_application_contracts import GraphReadSession, JsonObject
 
 if TYPE_CHECKING:
@@ -163,3 +164,94 @@ class InspectRequest(_ScopedRequest):
 
 
 SourceReadRequest = LookupRequest | InspectRequest
+
+
+@dataclass(frozen=True, kw_only=True)
+class OwnerViewRequest(_ScopedRequest):
+    source_uri: str
+    private_viewer: bool
+    max_chars: int
+    page: int | None
+    image: bool
+    document_page: int | None
+    image_rectangle: tuple[int, ...] | None
+    image_view: str
+    helpers: IntakeHelpers
+
+    @classmethod
+    def from_cli(cls, args: Namespace) -> OwnerViewRequest:
+        return cls(
+            **_cli_scope(args),
+            source_uri=args.source_uri,
+            private_viewer=args.private_viewer,
+            max_chars=args.max_chars,
+            page=args.page,
+            image=args.image,
+            document_page=args.document_page,
+            image_rectangle=tuple(args.image_rectangle)
+            if args.image_rectangle is not None
+            else None,
+            image_view=args.image_view,
+            helpers=IntakeHelpers(
+                reader_python=args.reader_python,
+                renderer=args.renderer,
+                svg_renderer=args.svg_renderer,
+                svg_font=args.svg_font,
+                av1_validator=args.av1_validator,
+                office_converter=args.office_converter,
+                office_work_root=args.office_work_root,
+            ),
+        )
+
+    @classmethod
+    def from_named(cls, config: Path, values: JsonObject) -> OwnerViewRequest:
+        scope = _named_scope(
+            config,
+            values,
+            extra_required=("source_uri",),
+            optional=(
+                "private_viewer",
+                "max_chars",
+                "page",
+                "image",
+                "document_page",
+                "image_rectangle",
+                "image_view",
+            ),
+        )
+
+        def integer(value: object) -> int:
+            if type(value) is not int:
+                raise SourceArchiveError("invalid_request")
+            return value
+
+        private = values.get("private_viewer", False)
+        image = values.get("image", False)
+        view = values.get("image_view", "presentation")
+        if (
+            not isinstance(image, bool)
+            or not isinstance(private, bool)
+            or not isinstance(view, str)
+            or view not in ("presentation", "reconstruction")
+        ):
+            raise SourceArchiveError("invalid_request")
+        if int(image) + ("page" in values) + ("document_page" in values) > 1:
+            raise SourceArchiveError("invalid_request")
+        rectangle = None
+        if "image_rectangle" in values:
+            coords = values["image_rectangle"]
+            if not isinstance(coords, list) or len(coords) != 4:
+                raise SourceArchiveError("invalid_request")
+            rectangle = tuple(integer(coord) for coord in coords)
+        return cls(
+            **scope,
+            source_uri=_string(values["source_uri"]),
+            private_viewer=private,
+            max_chars=integer(values.get("max_chars", DEFAULT_INSPECT_CHARS)),
+            page=integer(values["page"]) if "page" in values else None,
+            document_page=integer(values["document_page"]) if "document_page" in values else None,
+            image=image,
+            image_view=view,
+            image_rectangle=rectangle,
+            helpers=IntakeHelpers(),
+        )

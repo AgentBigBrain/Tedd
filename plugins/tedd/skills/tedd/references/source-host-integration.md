@@ -136,7 +136,7 @@ sends it alone. In either form the host supplies the active turn through call me
 | `lookup`<!-- mcp:source --> / `inspect`<!-- mcp:source --> | For inspection, pass the same task and scope fields as lookup plus the exact saved `source_uri`<!-- mcp:source.inspect -->. Optional `max_chars`<!-- mcp:source.inspect --> sets the reply budget (default 12,000). Both tools also accept their existing flags in a single array. |
 | `render_image`<!-- mcp:source --> | `render-image --source-uri <exact image-unit URI>` and existing session/scope flags. The host pins the qualified image reader; the result is an MCP image, not a text encoding. |
 | `render_document`<!-- mcp:source --> | `render-document --source-uri <saved Office reference> --document-page <number>` and session/scope flags. Requires the separately qualified, host-pinned Office layout helpers. |
-| `owner_view`<!-- mcp:source --> | `owner-view --private-viewer` flags in [viewing and maintenance](source-viewing-and-maintenance.md); no evidence body is returned. |
+| `owner_view`<!-- mcp:source --> | Send the task scope, exact source URI and `private_viewer`<!-- mcp:source.owner_view --> set to true, or use the existing flag array. The source opens for its owner and the tool returns a receipt. See [viewing and maintenance](source-viewing-and-maintenance.md). |
 
 `acknowledge_review`<!-- mcp:source --> takes only the returned `review_id`<!-- mcp:source.acknowledge_review -->; `disconnect_google`<!-- mcp:source --> and
 `reconnect_google`<!-- mcp:source --> take empty objects and request their own host confirmation.

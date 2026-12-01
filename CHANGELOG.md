@@ -9,6 +9,9 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Open saved evidence in the human-only owner viewer using named fields or
+  the existing flag array. The caller receives a dispatch receipt.
+
 - Read an exact saved source with named parameters in the source MCP `inspect` tool.
   The existing `argv` form uses the same scope checks and character budget.
   Inspection now returns `invalid_request` for a malformed source URI or a budget

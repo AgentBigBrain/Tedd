@@ -1583,6 +1583,64 @@ class SourceHostTests(unittest.TestCase):
                     )
             viewer.assert_not_called()
 
+    def test_named_owner_view_matches_argv_and_keeps_evidence_in_the_viewer(self) -> None:
+        import tedd_sources
+        from tedd_knowledge_graph.source_mcp import SourceTurn
+        from tedd_sources_mcp import SourceOperations
+
+        fixture = self.fixture
+        _, ref = self._saved_medical_source()
+        fixture.invoke(
+            "configure-owner-view",
+            "--allow-owner-view",
+            "--sensitivity",
+            "medical",
+            *fixture.session,
+        )
+        named: JsonObject = {
+            "consumer_id": "consumer",
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+            "subscription_id": "subscription",
+            "subject_id": ["entity_task"],
+            "source_uri": ref.as_uri(),
+            "private_viewer": True,
+        }
+        ops = SourceOperations(fixture.config)
+        self.addCleanup(ops.close)
+        with (
+            mock.patch.object(
+                tedd_sources, "QUALIFIED_PRIVATE_VIEWER_PLATFORMS", (tedd_sources.sys.platform,)
+            ),
+            mock.patch("tedd_knowledge_graph.source_viewer.PrivateViewer") as viewer,
+        ):
+            baseline = ops(
+                "owner-view",
+                [*fixture.session, "--private-viewer", "--source-uri", ref.as_uri()],
+                SourceTurn(),
+            )
+            self.assertEqual(ops("owner-view", named, SourceTurn()), baseline)
+            self.assertEqual(baseline, {"status": "owner_view_dispatched", "human_only": True})
+            views = viewer.return_value.display.call_args_list
+            self.assertEqual(len(views), 2)
+            self.assertEqual(views[0], views[1])
+            self.assertEqual([unit.text for unit in views[0].args[0].units], ["Not approved."])
+            invalid: tuple[JsonObject, ...] = (
+                {k: v for k, v in named.items() if k != "source_uri"},
+                {**named, "image": 1},
+                {**named, "image_rectangle": [1, 2, True, 4]},
+                {**named, "page": 1, "image": True},
+                {**named, "office_work_root": "caller-choice"},
+            )
+            for args in invalid:
+                with (
+                    self.subTest(keys=list(args)),
+                    self.assertRaisesRegex(SourceArchiveError, "invalid_request"),
+                ):
+                    ops("owner-view", args, SourceTurn())
+            self.assertEqual(viewer.call_count, 2)
+
     def test_google_sheet_and_slide_routes_reuse_native_readers_without_changing_input(
         self,
     ) -> None:

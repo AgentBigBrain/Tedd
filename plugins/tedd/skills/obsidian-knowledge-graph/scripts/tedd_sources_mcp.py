@@ -13,7 +13,7 @@ import argparse
 import time
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import cast
@@ -37,6 +37,7 @@ from tedd_knowledge_graph.source_mcp import SOURCE_COMMANDS, SourceMcpServer, So
 from tedd_knowledge_graph.source_read_requests import (
     InspectRequest,
     LookupRequest,
+    OwnerViewRequest,
     SourceReadRequest,
 )
 from tedd_knowledge_graph.source_reader_cold import load_mac_cold_entitlement
@@ -243,24 +244,56 @@ class SourceOperations:
             raise SourceArchiveError("scope_denied")
         args.reader_python = _path_argument(self._reader_python)
 
-    def _viewer_helpers(self, args: argparse.Namespace) -> None:
-        if args.reader_python is not None or args.renderer is not None:
+    def _owner_view_request(self, arguments: list[str] | JsonObject) -> OwnerViewRequest:
+        request = (
+            OwnerViewRequest.from_named(self._config, arguments)
+            if isinstance(arguments, dict)
+            else OwnerViewRequest.from_cli(self._parse("owner-view", arguments))
+        )
+        supplied = request.helpers
+        if any(
+            value is not None
+            for value in (
+                supplied.svg_renderer,
+                supplied.svg_font,
+                supplied.av1_validator,
+                supplied.office_converter,
+                supplied.office_work_root,
+            )
+        ):
             raise SourceArchiveError("scope_denied")
-        if args.page is not None or args.document_page is not None:
-            if self._reader is None and (self._reader_python is None or self._renderer is None):
-                raise SourceArchiveError("capability_unavailable")
-            args.reader_python = _path_argument(self._reader_python)
-            args.renderer = _path_argument(self._renderer)
-        elif args.image:
-            if self._reader is None and self._reader_python is None:
-                raise SourceArchiveError("capability_unavailable")
-            args.reader_python = _path_argument(self._reader_python)
+        office = request.document_page is not None
+        if (
+            office
+            and self._reader is None
+            and (self._office_converter is None or self._office_work_root is None)
+        ):
+            raise SourceArchiveError("capability_unavailable")
+        if supplied.reader_python is not None or supplied.renderer is not None:
+            raise SourceArchiveError("scope_denied")
+        page = request.page is not None or office
+        needs_reader = page or request.image
+        if self._reader is None and (
+            (needs_reader and self._reader_python is None) or (page and self._renderer is None)
+        ):
+            raise SourceArchiveError("capability_unavailable")
+        return replace(
+            request,
+            helpers=IntakeHelpers(
+                reader_python=_path_argument(self._reader_python) if needs_reader else None,
+                renderer=_path_argument(self._renderer) if page else None,
+                svg_renderer=_path_argument(self._svg_renderer),
+                svg_font=_path_argument(self._svg_font),
+                av1_validator=_path_argument(self._av1_validator),
+                office_converter=_path_argument(self._office_converter) if office else None,
+                office_work_root=_path_argument(self._office_work_root) if office else None,
+            ),
+        )
 
     # Apply each command's checks in order so a refusal keeps its original cause.
     _HELPER_RULES = {
         "render-image": (_image_helpers, _reader_helper),
         "render-document": (_office_helpers, _document_renderer, _reader_helper),
-        "owner-view": (_image_helpers, _office_helpers, _viewer_helpers),
         "import-exports": (_reader_helper,),
     }
 
@@ -337,7 +370,7 @@ class SourceOperations:
     def _build_host(
         self,
         command: str,
-        args: argparse.Namespace | IntakeFileRequest | SourceReadRequest,
+        args: argparse.Namespace | IntakeFileRequest | OwnerViewRequest | SourceReadRequest,
         turn: SourceTurn,
         collecting: Callable[[GraphReadSession, SourceScope], AbstractContextManager[None]],
     ) -> Iterator[SourceHost]:
@@ -352,7 +385,7 @@ class SourceOperations:
         with ExitStack() as stack:
             viewer = None
             if command == "owner-view":
-                if not isinstance(args, argparse.Namespace) or not args.private_viewer:
+                if not isinstance(args, OwnerViewRequest) or not args.private_viewer:
                     raise SourceArchiveError("capability_unavailable")
                 viewer = PrivateViewer()
                 stack.callback(viewer.close)
@@ -408,7 +441,9 @@ class SourceOperations:
 
     def _request(
         self, command: str, arguments: list[str] | JsonObject, turn: SourceTurn
-    ) -> argparse.Namespace | IntakeFileRequest | SourceReadRequest:
+    ) -> argparse.Namespace | IntakeFileRequest | OwnerViewRequest | SourceReadRequest:
+        if command == "owner-view":
+            return self._owner_view_request(arguments)
         if command == "lookup":
             return self.lookup_request(arguments)
         if command == "inspect":
@@ -498,10 +533,10 @@ class _GoogleAccess:
 
 def _collection_guard(
     command: str,
-    args: argparse.Namespace | IntakeFileRequest | SourceReadRequest,
+    args: argparse.Namespace | IntakeFileRequest | OwnerViewRequest | SourceReadRequest,
     turn: SourceTurn,
 ) -> Callable[[GraphReadSession, SourceScope], AbstractContextManager[None]]:
-    if isinstance(args, (SourceReadRequest, IntakeFileRequest)):
+    if isinstance(args, (SourceReadRequest, IntakeFileRequest, OwnerViewRequest)):
         expected_session, subjects = args.session, args.subject_ids
     else:
         expected_session = GraphReadSession(
@@ -617,7 +652,8 @@ def _run_bind_memory(
 
 
 def _run_command(
-    request: argparse.Namespace | IntakeFileRequest | SourceReadRequest, host: SourceHost
+    request: argparse.Namespace | IntakeFileRequest | OwnerViewRequest | SourceReadRequest,
+    host: SourceHost,
 ) -> dict[str, object]:
     import tedd_sources
 
