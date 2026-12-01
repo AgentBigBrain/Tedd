@@ -252,7 +252,11 @@ class MissingStoreTests(V4TestCase):
             ]
             before = snapshot(self.root)
             for path in (default_config, self.root / "typo.json"):
-                for command in (["doctor"], register):
+                for command in (
+                    ["doctor"],
+                    register,
+                    ["init-v4", "--store", str(self.root / "new.sqlite3")],
+                ):
                     with (
                         self.subTest(path=path, command=command),
                         patch.object(kg, "resolve_store", wraps=kg.resolve_store) as resolve,

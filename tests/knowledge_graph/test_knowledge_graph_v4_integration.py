@@ -477,6 +477,7 @@ class FreshInitializationTests(TemporaryIntegrationCase):
     def test_public_publisher_new_default_and_existing_roots_preserve_state_and_files(self) -> None:
         config = self.root / "config.json"
         canonical = self.root / "graph.sqlite3"
+        private_write(config, {"store_path": str(canonical)})
         self.cli(config, "init-v4", "--store", str(canonical))
         vault = self.root / "vault"
         v3.ensure_private_directory(vault)
@@ -536,17 +537,19 @@ class FreshInitializationTests(TemporaryIntegrationCase):
 
     def cli(
         self,
-        config: Path,
+        config: Path | None,
         *arguments: str,
         expected_returncode: int = 0,
         env: dict[str, str] | None = None,
     ) -> dict[str, Any]:
+        if config is None and env is None:
+            env = dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root))
+        config_flags = [] if config is None else ["--config", str(config)]
         completed = subprocess.run(
             [
                 sys.executable,
                 str(SCRIPT_DIR / "knowledge_graph.py"),
-                "--config",
-                str(config),
+                *config_flags,
                 *arguments,
             ],
             cwd=SCRIPT_DIR,
@@ -579,7 +582,7 @@ class FreshInitializationTests(TemporaryIntegrationCase):
 
         self.assertFalse(config.exists())
         self.assertFalse(store.exists())
-        initialized = self.cli(config, "init-v4", env=env)
+        initialized = self.cli(None, "init-v4", env=env)
         self.assertEqual(initialized["status"], "initialized_empty_store")
         self.assertEqual(initialized["seeded_records"], 0)
         self.assertEqual(initialized["target"], str(resolved_store))
@@ -622,7 +625,7 @@ class FreshInitializationTests(TemporaryIntegrationCase):
         env["HOME"] = str(home)
         env["USERPROFILE"] = str(home)
 
-        refused = self.cli(config, "init-v4", env=env, expected_returncode=1)
+        refused = self.cli(None, "init-v4", env=env, expected_returncode=1)
 
         self.assertIn("init-v4 refuses existing", refused["stderr"])
         self.assertEqual(legacy.read_bytes(), legacy_bytes)
@@ -632,6 +635,7 @@ class FreshInitializationTests(TemporaryIntegrationCase):
     def test_isolated_sandbox_can_bind_an_explicit_empty_target(self) -> None:
         config = self.root / "sandbox" / "config.json"
         store = self.root / "sandbox" / "graph.sqlite3"
+        private_write(config, {})
         initialized = self.cli(config, "init-v4", "--store", str(store))
         self.assertEqual(initialized["status"], "initialized_empty_store")
         self.assertEqual(json.loads(config.read_text())["store_path"], str(store.resolve()))
@@ -643,6 +647,7 @@ class FreshInitializationTests(TemporaryIntegrationCase):
         set_private_path_mode(root, 0o700)
         config = root / "config.json"
         store = root / "graph.sqlite3"
+        private_write(config, {"store_path": str(store)})
         vault = root / "vault"
         vault.mkdir(mode=0o700)
         set_private_path_mode(vault, 0o700)
@@ -707,7 +712,7 @@ class FreshInitializationTests(TemporaryIntegrationCase):
         self.assertEqual(source.read_bytes(), source_bytes)
 
     def test_failed_init_cleans_only_new_artifacts(self) -> None:
-        config = self.root / "orphan" / "config.json"
+        config = self.root / ".codex" / "knowledge-graph" / "config.json"
         store = self.root / "orphan" / "graph.sqlite3"
         store.parent.mkdir(mode=0o700)
         set_private_path_mode(store.parent, 0o700)
@@ -719,7 +724,7 @@ class FreshInitializationTests(TemporaryIntegrationCase):
             set_private_path_mode(key, 0o600)
 
         failed = self.cli(
-            config,
+            None,
             "init-v4",
             "--store",
             str(store),
@@ -741,6 +746,7 @@ class FreshInitializationTests(TemporaryIntegrationCase):
     def test_retry_recovers_only_an_unbound_empty_v4_store(self) -> None:
         config = self.root / "retry" / "config.json"
         store_path = self.root / "retry" / "graph.sqlite3"
+        private_write(config, {})
         with v4.create_store(store_path) as store:
             original_store_id = store.state()["store_id"]
         plan_key = store_path.with_name(f"{store_path.name}.plan.key")
@@ -754,7 +760,7 @@ class FreshInitializationTests(TemporaryIntegrationCase):
         if os.name != "nt":
             self.assertEqual(plan_key.stat().st_mode & 0o777, 0o600)
 
-        other_config = self.root / "occupied" / "config.json"
+        default_config = self.root / ".codex" / "knowledge-graph" / "config.json"
         occupied_path = self.root / "occupied" / "graph.sqlite3"
         with v4.create_store(occupied_path) as occupied:
             occupied.register_consumer(
@@ -763,18 +769,17 @@ class FreshInitializationTests(TemporaryIntegrationCase):
                 task_id="task-existing",
             )
         refused = self.cli(
-            other_config,
+            None,
             "init-v4",
             "--store",
             str(occupied_path),
             expected_returncode=1,
         )
         self.assertIn("Refusing to adopt an unbound v4 store", refused["stderr"])
-        self.assertFalse(other_config.exists())
+        self.assertFalse(default_config.exists())
         with v4.open_store(occupied_path, readonly=True) as occupied:
             self.assertEqual(occupied.consumer_status("consumer_existing")["found"], True)
 
-        governance_config = self.root / "governance" / "config.json"
         governance_path = self.root / "governance" / "graph.sqlite3"
         with v4.create_store(governance_path) as governed:
             governed.connection.execute(
@@ -785,7 +790,7 @@ class FreshInitializationTests(TemporaryIntegrationCase):
             governed.connection.commit()
             self.assertTrue(governed.validate(full=True)["valid"])
         governance_refused = self.cli(
-            governance_config,
+            None,
             "init-v4",
             "--store",
             str(governance_path),
@@ -795,9 +800,8 @@ class FreshInitializationTests(TemporaryIntegrationCase):
             "Refusing to adopt an unbound v4 store",
             governance_refused["stderr"],
         )
-        self.assertFalse(governance_config.exists())
+        self.assertFalse(default_config.exists())
 
-        invalid_key_config = self.root / "invalid-key" / "config.json"
         invalid_key_store = self.root / "invalid-key" / "graph.sqlite3"
         with v4.create_store(invalid_key_store):
             pass
@@ -805,14 +809,14 @@ class FreshInitializationTests(TemporaryIntegrationCase):
         invalid_key.unlink()
         invalid_key.mkdir(mode=0o700)
         invalid_key_refused = self.cli(
-            invalid_key_config,
+            None,
             "init-v4",
             "--store",
             str(invalid_key_store),
             expected_returncode=1,
         )
         self.assertIn("Plan key must be a regular file", invalid_key_refused["stderr"])
-        self.assertFalse(invalid_key_config.exists())
+        self.assertFalse(default_config.exists())
         self.assertTrue(invalid_key.is_dir())
 
 
