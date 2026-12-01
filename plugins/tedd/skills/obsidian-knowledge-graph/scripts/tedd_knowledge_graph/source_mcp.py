@@ -482,10 +482,15 @@ _READ_SCHEMAS = {
     ),
     "check_memory": _read_schema(
         {
-            "id": {**_TEXT, "description": "The saved memory record to check."},
+            "id": {
+                **_TEXT,
+                "maxLength": 128,
+                "description": "The saved memory record ID to check.",
+            },
             "revision": {
                 "type": "integer",
                 "minimum": 1,
+                "maximum": (1 << 63) - 1,
                 "description": "A specific revision of the memory. Defaults to its current revision.",
             },
             "max_chars": {

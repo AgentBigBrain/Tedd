@@ -2581,6 +2581,22 @@ class SourceEvidenceTests(unittest.TestCase):
         }
         envelope = {"command": "source-evidence", "status": "ok"}
         self.assertEqual({**envelope, **operation("source-evidence", named, SourceTurn())}, packet)
+        for field, value in (("id", "bad/id"), ("revision", 0), ("revision", 1 << 63)):
+            with self.subTest(field=field, value=value):
+                args = command[command.index("--id") :]
+                if field == "id":
+                    args[1] = str(value)
+                else:
+                    args += ["--revision", str(value)]
+                direct = subprocess.run(
+                    command[: command.index("--id")] + args, capture_output=True, timeout=15
+                )
+                self.assertNotEqual(direct.returncode, 0)
+                self.assertIn(b"invalid_request", direct.stdout + direct.stderr)
+                invalid_forms: tuple[list[str], JsonObject] = (args, {**named, field: value})
+                for form in invalid_forms:
+                    with self.assertRaisesRegex(SourceArchiveError, "invalid_request"):
+                        operation("source-evidence", form, SourceTurn())
         with self.assertRaisesRegex(SourceArchiveError, "scope_denied"):
             operation("source-evidence", {**named, "subject_id": ["different_task"]}, SourceTurn())
         limited = subprocess.run(

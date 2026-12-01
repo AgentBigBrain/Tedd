@@ -186,6 +186,8 @@ six scope fields and the memory's `id`<!-- mcp:source.check_memory -->. To check
 an earlier revision, include its positive `revision`<!-- mcp:source.check_memory -->.
 The total reply budget is 201 to 48,000 characters (default 12,000). Set
 `max_versions`<!-- mcp:source.check_memory --> to examine up to five source versions.
+A malformed memory ID or revision returns `invalid_request`. Values outside
+the character or source-version budgets return `limit_exceeded`.
 
 Configuration and helper executables are fixed
 by the host. `acknowledge_review`<!-- mcp:source --> instead takes a

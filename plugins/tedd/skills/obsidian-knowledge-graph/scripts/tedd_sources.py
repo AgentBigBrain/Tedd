@@ -2846,15 +2846,21 @@ def evidence_command(
         maximum = args.max_chars
         if type(maximum) is not int or not 200 < maximum <= 48_000:
             raise SourceArchiveError("limit_exceeded")
-        request = EvidenceRequest(
-            args.session,
-            GraphReadScope(ReadScopeKind.SUBSCRIPTION, args.subscription_id),
-            args.subject_ids,
-            args.record_id,
-            args.revision,
-            maximum - 100,
-            args.max_versions,
-        )
+        try:
+            request = EvidenceRequest(
+                args.session,
+                GraphReadScope(ReadScopeKind.SUBSCRIPTION, args.subscription_id),
+                args.subject_ids,
+                args.record_id,
+                args.revision,
+                maximum - 100,
+                args.max_versions,
+            )
+        except SourceArchiveError as error:
+            # Only caller fields have been examined at this point.
+            if error.code == "source_corrupt":
+                raise SourceArchiveError("invalid_request") from error
+            raise
         config_bytes, config = load_config(Path(args.config))
         if Path(str(config.get("store_path"))).resolve() != canonical_path.resolve():
             raise SourceArchiveError("scope_denied")

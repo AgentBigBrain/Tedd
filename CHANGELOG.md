@@ -11,6 +11,8 @@ in the maintainers' private archive and are kept as historical references.
 
 - Check a memory against its cited sources with named parameters in the Codex
   `check_memory` tool. Existing flag-array calls keep the same evidence and limits.
+  A malformed memory ID or revision now returns `invalid_request` in the CLI and
+  both MCP input forms.
 
 - Read an exact saved source with named parameters in the source MCP `inspect` tool.
   The existing `argv` form uses the same scope checks and character budget.
