@@ -11,6 +11,8 @@ in the maintainers' private archive and are kept as historical references.
 
 - Open saved evidence in the human-only owner viewer using named fields or
   the existing flag array. The caller receives a dispatch receipt.
+  A malformed caller-supplied source URI now returns `invalid_request` on either
+  route and in the CLI.
 
 - Read an exact saved source with named parameters in the source MCP `inspect` tool.
   The existing `argv` form uses the same scope checks and character budget.

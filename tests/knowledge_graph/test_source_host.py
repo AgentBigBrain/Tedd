@@ -1640,6 +1640,24 @@ class SourceHostTests(unittest.TestCase):
                 ):
                     ops("owner-view", args, SourceTurn())
             self.assertEqual(viewer.call_count, 2)
+            bad_uri_args = [
+                *fixture.session,
+                "--private-viewer",
+                "--source-uri",
+                "not-a-source-uri",
+            ]
+            cli = tedd_sources.parser().parse_args(
+                ["--config", str(fixture.config), "owner-view", *bad_uri_args]
+            )
+            with self.assertRaisesRegex(SourceArchiveError, "invalid_request"):
+                tedd_sources.execute_cli(cli)
+            bad_named: JsonObject = {**named, "source_uri": "not-a-source-uri"}
+            bad_forms: tuple[JsonObject, list[str]] = (bad_named, bad_uri_args)
+            for form in bad_forms:
+                with self.assertRaisesRegex(SourceArchiveError, "invalid_request"):
+                    ops("owner-view", form, SourceTurn())
+            with self.assertRaisesRegex(SourceArchiveError, "scope_denied"):
+                ops("owner-view", {**bad_named, "subject_id": ["other_project"]}, SourceTurn())
 
     def test_google_sheet_and_slide_routes_reuse_native_readers_without_changing_input(
         self,

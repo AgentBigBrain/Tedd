@@ -1920,7 +1920,12 @@ def owner_view_command(args: OwnerViewRequest, host: SourceHost | None) -> dict[
         scope=scope,
         access=access,
     )
-    ref = parse_source_uri(args.source_uri)
+    try:
+        ref = parse_source_uri(args.source_uri)
+    except SourceArchiveError as error:
+        if error.code == "source_corrupt":
+            raise SourceArchiveError("invalid_request") from error
+        raise
     excerpt = archive.read(ref, operation="owner_view", max_chars=args.max_chars)
     if not excerpt.units:
         raise SourceArchiveError("limit_exceeded")
