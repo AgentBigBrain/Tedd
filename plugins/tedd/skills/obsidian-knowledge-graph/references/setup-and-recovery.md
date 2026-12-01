@@ -95,7 +95,13 @@ Defaults:
 
 Keep the config and canonical store outside the Obsidian vault. The CLI rejects vault-backed state so projection rebuilds, synchronization, and human note edits cannot mutate canonical knowledge.
 
-Run `doctor` first. When it reports `store_state: missing`, compare the reported
+Run `doctor` first. If you supplied `--config` and see `config_missing`, check
+the reported configuration path and retry with the intended file. The command
+stopped before selecting a graph. If this happened during capture, tell the
+user the memory was not saved. On a first installation, `configure` can create
+a configuration at the chosen path. Omitting the flag uses normal discovery.
+
+When `doctor` reports `store_state: missing`, compare the reported
 store and configuration paths with the graph the user intended to open. If a
 capture returns `store_missing`, tell the user the memory was not saved. If
 they already have a graph, help them check the path and restore or sync the
@@ -165,8 +171,12 @@ contents or metadata while its file set, size, and mode remain stable; do not
 promise an absolute absence of filesystem writes.
 
 The deterministic CLI remains authoritative when MCP is unavailable; use a
-working supported interpreter if `python3` is unavailable. To disable the
-bundled server while preserving installed skills, use the user's Codex plugin
+working supported interpreter if `python3` is unavailable. When a graph MCP
+tool returns `unavailable_capability`, run `doctor` with the same `--config`
+path the host used to start the endpoint. Omit `--config` only if the host
+also omitted it.
+
+To disable the bundled server while preserving installed skills, use the user's Codex plugin
 MCP settings, not edits to the immutable installed package. In the user's
 `~/.codex/config.toml` (or `$CODEX_HOME/config.toml` for a custom Codex home),
 merge this setting into any existing matching table; do not duplicate the table

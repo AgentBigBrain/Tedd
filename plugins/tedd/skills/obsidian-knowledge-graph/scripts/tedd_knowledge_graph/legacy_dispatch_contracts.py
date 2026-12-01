@@ -347,7 +347,7 @@ class LegacyDispatchDependencies(_DispatchCallbackAdapters):
     index_by_id: Callable[[list[JSONMap]], dict[str, JSONMap]]
     index_status: Callable[[JSONMap, Path, str], JSONMap]
     indexed_recall_candidates: IndexedRecallCandidates
-    load_config: Callable[[Path], JSONMap]
+    load_config: Callable[[Path, bool], JSONMap]
     load_graph_with_digest: Callable[[Path], tuple[JSONMap, str, str]]
     load_v4_bindings: Callable[[], V4Bindings]
     maybe_project_latest: MaybeProjectLatest

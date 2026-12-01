@@ -22,6 +22,10 @@ AtomicWriter = Callable[[Path, str], None]
 Clock = Callable[[], str]
 
 
+class MissingGraphConfig(FileNotFoundError):
+    """The caller's explicit graph configuration was absent at read time."""
+
+
 class MissingGraphStore(FileNotFoundError):
     """The canonical graph file was absent when it was needed."""
 
@@ -55,9 +59,7 @@ def committed_watermark(graph: JsonObject) -> int:
     return max(0, int(cast(int | str, graph.get("next_watermark", 1))) - 1)
 
 
-def load_json(path: Path, default: object) -> object:
-    if not path.exists():
-        return copy.deepcopy(default)
+def _read_json(path: Path) -> object:
     try:
         decoded: object = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as error:
@@ -65,8 +67,22 @@ def load_json(path: Path, default: object) -> object:
     return decoded
 
 
-def load_config(config_path: Path) -> JsonObject:
-    config = load_json(config_path, {})
+def load_json(path: Path, default: object) -> object:
+    try:
+        return _read_json(path)
+    except FileNotFoundError:
+        return copy.deepcopy(default)
+
+
+def load_config(config_path: Path, required: bool = False) -> JsonObject:
+    try:
+        config = _read_json(config_path)
+    except FileNotFoundError as error:
+        if required:
+            raise MissingGraphConfig(
+                f"No configuration file at {config_path}. Check the --config path."
+            ) from error
+        return {}
     if not isinstance(config, dict):
         raise ValueError(f"Configuration at {config_path} must be a JSON object")
     mapping = cast(dict[object, object], config)

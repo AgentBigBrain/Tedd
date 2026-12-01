@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import subprocess
 import sys
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
@@ -14,7 +15,7 @@ from unittest.mock import patch
 import knowledge_graph as kg
 from platform_support import set_private_path_mode
 
-from tests.support.graph_cases import FIXED_TIME, V4TestCase, make_v3_graph
+from tests.support.graph_cases import FIXED_TIME, V4TestCase, applied, change, make_v3_graph
 from tests.support.paths import GRAPH_SCRIPTS
 
 # Real parser inputs for each refusing command. New commands need an explicit policy.
@@ -25,7 +26,10 @@ REFUSALS = {
     "changes": "--since-watermark 0",
     "checkpoint": "",
     "consumer-rebind": "--consumer-id fixture --existing-task-id task --expected-old-agent-id agent",
-    "consumer-register": "--consumer-id fixture",
+    "consumer-register": (
+        "--consumer-id fixture --producer-agent-id fixture-agent --task-id fixture-task "
+        "--producer-run-id fixture-run --based-on-watermark 1"
+    ),
     "consumer-status": "--consumer-id fixture",
     "context": "--subscription-id fixture",
     "export": "--output {output}",
@@ -71,6 +75,10 @@ def snapshot(folder: Path) -> dict[Path, bytes | None]:
     }
 
 
+def example_flags(flags: str, packet: Path) -> list[str]:
+    return [flag.format(packet=packet, output=packet.parent / "output") for flag in flags.split()]
+
+
 class MissingStoreTests(V4TestCase):
     def fixture(self, name: str, filename: str = "graph.sqlite3") -> tuple[Path, Path, Path]:
         folder = self.root / name
@@ -81,10 +89,11 @@ class MissingStoreTests(V4TestCase):
         kg.atomic_write(packet, json.dumps(PACKET))
         return config, store, packet
 
-    def cli(self, config: Path, *args: str, expected: int = 0) -> dict:
+    def cli(self, config: Path | None, *args: str, expected: int = 0) -> dict:
         out, err = io.StringIO(), io.StringIO()
+        flags = [] if config is None else ["--config", str(config)]
         with (
-            patch.object(sys, "argv", ["knowledge_graph.py", "--config", str(config), *args]),
+            patch.object(sys, "argv", ["knowledge_graph.py", *flags, *args]),
             redirect_stdout(out),
             redirect_stderr(err),
         ):
@@ -111,10 +120,7 @@ class MissingStoreTests(V4TestCase):
             with self.subTest(command=command):
                 config, store, packet = self.fixture(command)
                 before = snapshot(config.parent)
-                args = [
-                    s.format(packet=packet, output=config.parent / "output") for s in flags.split()
-                ]
-                self.assert_missing(config, store, command, *args)
+                self.assert_missing(config, store, command, *example_flags(flags, packet))
                 self.assertEqual(snapshot(config.parent), before)
 
     def test_doctor_and_full_validation(self) -> None:
@@ -207,31 +213,93 @@ class MissingStoreTests(V4TestCase):
 
     def test_configuration_can_precede_graph_creation(self) -> None:
         config, store, _ = self.fixture("setup")
+        config.unlink()
         vault = config.parent / "vault"
         kg.ensure_private_directory(vault)
-        configured = self.cli(config, "configure", "--vault", str(vault))
+        configured = self.cli(config, "configure", "--vault", str(vault), "--store", str(store))
         self.assertEqual(configured["status"], "configured")
         self.assertFalse(store.exists())
+        self.cli(config, "init-v4")
+        self.assertTrue(self.cli(config, "validate", "--full")["valid"])
 
-    def test_graph_endpoint_and_source_lookup_refuse_without_writes(self) -> None:
-        config, _, _ = self.fixture("hosts")
-        before = snapshot(config.parent)
+    def test_explicit_missing_config_never_selects_the_default_store(self) -> None:
+        default_config = self.root / "default.json"
+        record_id = "entity_default_marker"
+        with self.create_store() as store:
+            applied(store, [change(record_id, name="Default canary")], fingerprint="canary")
+        alternate, alternate_store, packet = self.fixture("alternate")
+        self.cli(alternate, "init-v4")
+        with patch.multiple(
+            kg,
+            DEFAULT_CONFIG_PATH=default_config,
+            DEFAULT_STORE_PATH=self.root / "legacy.json",
+            DEFAULT_V4_STORE_PATH=self.store_path,
+        ):
+
+            def default_state():
+                return self.cli(None, "status"), self.cli(None, "get", "--id", record_id)
+
+            state = default_state()
+            self.assertIn("Default canary", json.dumps(state[1]))
+            self.assertEqual(self.cli(alternate, "doctor")["store"]["path"], str(alternate_store))
+            commands = {**REFUSALS, "doctor": "", "init-v4": "--store {output}"}
+            before = snapshot(self.root)
+            with patch.object(kg, "resolve_store", side_effect=AssertionError("selected a store")):
+                for path in (
+                    default_config,
+                    self.root / "typo.json",
+                    self.root / "missing" / "config.json",
+                ):
+                    for command, flags in commands.items():
+                        with self.subTest(path=path, command=command):
+                            error = self.cli(
+                                path, command, *example_flags(flags, packet), expected=1
+                            )
+                            self.assertEqual(error["error_code"], "config_missing")
+                            self.assertEqual(error["config_path"], str(path))
+            self.assertEqual(snapshot(self.root), before)
+            self.assertEqual(default_state(), state)
+
+    def test_only_absence_at_config_read_is_reported_as_missing(self) -> None:
+        config, _, _ = self.fixture("config-read")
+        for failure, code in (
+            (FileNotFoundError(), "config_missing"),
+            (PermissionError("access denied"), None),
+        ):
+            with (
+                self.subTest(failure=failure),
+                patch.object(Path, "read_text", side_effect=failure),
+            ):
+                error = self.cli(config, "doctor", expected=1)
+                self.assertEqual(error.get("error_code"), code, error)
+                if isinstance(failure, PermissionError):
+                    self.assertIn("access denied", error["error"])
+        kg.atomic_write(config, "{")
+        error = self.cli(config, "doctor", expected=1)
+        self.assertIn("Invalid JSON", error["error"])
+        self.assertNotEqual(error.get("error_code"), "config_missing")
+
+    def graph_tools(self, config: Path | None, calls: dict[str, dict]) -> dict:
         messages = [
             {
-                "id": 1,
+                "id": "init",
                 "method": "initialize",
                 "params": {"protocolVersion": "2025-11-25", "clientInfo": {}},
             },
-            {"id": 2, "method": "tools/call", "params": {"name": "brain_status", "arguments": {}}},
+            *(
+                {"id": name, "method": "tools/call", "params": {"name": name, "arguments": args}}
+                for name, args in calls.items()
+            ),
         ]
+        flags = [] if config is None else ["--config", str(config)]
         graph = subprocess.run(
-            [
-                sys.executable,
-                "-B",
-                str(GRAPH_SCRIPTS / "tedd_graph_mcp.py"),
-                "--config",
-                str(config),
-            ],
+            [sys.executable, "-B", str(GRAPH_SCRIPTS / "tedd_graph_mcp.py"), *flags],
+            env=dict(
+                os.environ,
+                HOME=str(self.root),
+                USERPROFILE=str(self.root),
+                CODEX_HOME=str(self.root / ".codex"),
+            ),
             input="".join(
                 json.dumps({"jsonrpc": "2.0", **msg}) + "\n" for msg in messages
             ).encode(),
@@ -239,11 +307,53 @@ class MissingStoreTests(V4TestCase):
             timeout=30,
             check=True,
         )
-        refused = json.loads(graph.stdout.splitlines()[-1])
-        self.assertTrue(refused["result"]["isError"])
-        self.assertEqual(
-            refused["result"]["structuredContent"]["category"], "unavailable_capability"
-        )
+        replies = {msg["id"]: msg["result"] for msg in map(json.loads, graph.stdout.splitlines())}
+        self.assertIn("serverInfo", replies.pop("init"))
+        self.assertEqual(replies.keys(), calls.keys())
+        return replies
+
+    def test_graph_endpoint_distinguishes_missing_explicit_and_implicit_config(self) -> None:
+        state = self.root / ".codex" / "knowledge-graph"
+        kg.ensure_private_directory(state)
+        marker = "entity_default_marker"
+        scope = {
+            "consumer_id": "reader",
+            "agent_id": "agent",
+            "task_id": "task",
+            "subscription_id": "scope",
+        }
+        calls = {
+            "brain_status": {},
+            "recall_context": scope,
+            "search_memory": {**scope, "query": marker},
+            "pull_changes": scope,
+        }
+        with self.create_store(state / "graph.sqlite3") as store:
+            applied(store, [change(marker)], fingerprint="default-marker")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"record_ids": [marker]}, subscription_id="scope")
+            healthy = self.graph_tools(None, calls)
+            for name, reply in healthy.items():
+                self.assertFalse(reply.get("isError"), name)
+            matches = healthy["search_memory"]["structuredContent"]["results"]
+            self.assertEqual([marker], [match["record_id"] for match in matches])
+            before = snapshot(self.root)
+            for path in (state / "config.json", self.root / "missing" / "config.json"):
+                for name, reply in self.graph_tools(path, calls).items():
+                    with self.subTest(config=path, tool=name):
+                        self.assertTrue(reply["isError"])
+                        self.assertEqual(
+                            reply["structuredContent"]["category"], "unavailable_capability"
+                        )
+                        self.assertNotIn(str(path), reply["structuredContent"]["error"])
+            self.assertEqual(snapshot(self.root), before)
+
+    def test_graph_endpoint_and_source_lookup_refuse_without_writes(self) -> None:
+        config, _, _ = self.fixture("hosts")
+        before = snapshot(config.parent)
+        refused = self.graph_tools(config, {"brain_status": {}})["brain_status"]
+        self.assertTrue(refused["isError"])
+        self.assertEqual(refused["structuredContent"]["category"], "unavailable_capability")
         self.assertEqual(snapshot(config.parent), before)
         source = subprocess.run(
             [

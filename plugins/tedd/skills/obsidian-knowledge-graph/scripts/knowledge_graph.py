@@ -474,8 +474,8 @@ def load_json(path: Path, default: object) -> object:
     return _legacy_store.load_json(path, default)
 
 
-def load_config(config_path: Path) -> dict[str, object]:
-    return _legacy_store.load_config(config_path)
+def load_config(config_path: Path, required: bool = False) -> dict[str, object]:
+    return _legacy_store.load_config(config_path, required)
 
 
 def _legacy_configuration_dependencies() -> _legacy_configuration.ConfigurationDependencies:

@@ -3584,6 +3584,7 @@ class KnowledgeGraphTests(unittest.TestCase):
             config = root / "config.json"
             store = root / "graph.json"
             capture_file = root / "coverage.json"
+            kg.atomic_write(config, json.dumps({"store_path": str(store)}))
             graph = kg.blank_graph()
             kg.capture_packet(
                 graph,
