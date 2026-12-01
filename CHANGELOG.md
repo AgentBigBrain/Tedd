@@ -13,6 +13,8 @@ in the maintainers' private archive and are kept as historical references.
   The existing `argv` form uses the same scope checks and character budget.
   Inspection now returns `invalid_request` for a malformed source URI or a budget
   outside 1 to 48,000 characters in named calls, flag-array calls, and the CLI.
+- All eleven source commands now return `scope_denied` when their turn is already
+  cancelled, before decoding command-specific inputs.
 
 - Add an optional read-only source lookup for Claude Code. It returns metadata
   for the current project's approved scope and checks access again before delivery.

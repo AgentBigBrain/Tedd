@@ -727,6 +727,37 @@ class SourceIntakeCommandTests(unittest.TestCase):
             self._source_call("inspect", named)["structuredContent"], {"status": "scope_denied"}
         )
 
+    def test_larger_inspect_budget_includes_later_source_units(self) -> None:
+        fixture = self.fixture
+        marker = b"Decision in the last paragraph."
+        arguments = fixture._document_args(payload=b"One ordinary line.\n" * 800 + marker)
+        fixture.invoke("configure", "--allow-local-documents", *fixture.session)
+        fixture.invoke(*arguments)
+        sources = fixture.invoke("lookup", *fixture.session)["sources"]
+        assert isinstance(sources, list)
+        uri = sources[0]["source_uri"]
+
+        default = fixture.invoke("inspect", "--source-uri", uri, *fixture.session)
+        self.assertNotIn(marker, encode(default))
+        self._start_source_endpoint()
+        expanded = self._source_content(
+            self._source_call(
+                "inspect",
+                {
+                    "consumer_id": "consumer",
+                    "producer_agent_id": "agent",
+                    "task_id": "task",
+                    "producer_run_id": "run",
+                    "subscription_id": "subscription",
+                    "subject_id": ["entity_task"],
+                    "source_uri": uri,
+                    "max_chars": 24000,
+                },
+            )
+        )
+        self.assertIn(marker, encode(expanded))
+        self.assertEqual(expanded["remaining_units"], 0)
+
     def test_inspect_reports_bad_caller_inputs_in_all_three_forms(self) -> None:
         fixture = self.fixture
         fixture._capture_chat_fixture()
