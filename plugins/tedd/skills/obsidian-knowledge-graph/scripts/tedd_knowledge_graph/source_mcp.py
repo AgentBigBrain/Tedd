@@ -20,6 +20,8 @@ from urllib.request import url2pathname
 
 from .source_contracts import (
     DEFAULT_INSPECT_CHARS,
+    GOOGLE_RESOURCE_ID,
+    MAX_GOOGLE_ID_CHARS,
     MAX_INSPECT_CHARS,
     SourceArchiveError,
     SourceMetadata,
@@ -453,8 +455,11 @@ _READ_SCHEMAS = {
     "list_google": _read_schema(
         {
             "folder_id": {
-                **_TEXT,
-                "description": "The linked Google Drive folder ID or an in-scope descendant folder ID.",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": MAX_GOOGLE_ID_CHARS,
+                "pattern": f"^{GOOGLE_RESOURCE_ID.pattern}$",
+                "description": "The ID from the linked Google Drive folder URL, or an in-scope descendant folder ID.",
             },
             "page_token": {
                 **_TEXT,

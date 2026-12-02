@@ -195,10 +195,15 @@ To list a Google Drive folder, call `list_google`<!-- mcp:source --> on a
 Codex endpoint configured for a reusable read-only Google connection. The user
 must have linked the folder in this task. When the tool advertises named inputs,
 pass the same six task and scope fields and the `folder_id`<!-- mcp:source.list_google -->
-of the linked folder or one of its descendants. Omit `page_token`<!-- mcp:source.list_google -->
+of the linked folder or one of its descendants. Use the ID after `/folders/`
+in the URL. It accepts 1 to 256 ASCII letters, digits, underscores, or hyphens.
+A full URL or malformed ID returns `invalid_request` before Google sign-in.
+Omit `page_token`<!-- mcp:source.list_google -->
 for the first page. If the response has a nonempty `next_page`, pass that value
 as the page token for the same folder. Each page contains metadata for up to
 100 entries. Listing creates no archived copy. The host may open browser consent.
+The standalone CLI returns `capability_unavailable` for a valid listing request
+because the Google connection comes from the host.
 
 Configuration and helper executables are fixed
 by the host. `acknowledge_review`<!-- mcp:source --> instead takes a

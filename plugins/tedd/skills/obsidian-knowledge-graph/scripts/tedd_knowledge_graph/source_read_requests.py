@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, ClassVar, Literal, TypedDict
 
 from .source_contracts import (
     DEFAULT_INSPECT_CHARS,
+    GOOGLE_RESOURCE_ID,
     MAX_INSPECT_CHARS,
     SourceArchiveError,
     SourceDiscovery,
@@ -167,6 +168,10 @@ class ListGoogleRequest(ScopedSourceRequest):
     command: ClassVar[Literal["list-google"]] = "list-google"
     folder_id: str
     page_token: str
+
+    def __post_init__(self) -> None:
+        if GOOGLE_RESOURCE_ID.fullmatch(self.folder_id) is None:
+            raise SourceArchiveError("invalid_request")
 
     @classmethod
     def from_cli(cls, args: Namespace) -> ListGoogleRequest:

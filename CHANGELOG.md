@@ -11,7 +11,8 @@ in the maintainers' private archive and are kept as historical references.
 
 - List one page of a linked Google Drive folder with named inputs in the source
   MCP `list_google` tool. Both named inputs and the existing `argv` form use the
-  host's Google connection and task scope.
+  host's Google connection and task scope. A malformed folder ID now returns
+  `invalid_request` in both forms and on the command line, before Google sign-in.
 
 - If an explicit `--config` file is missing, the graph CLI returns
   `config_missing` and graph MCP reads return `unavailable_capability`.

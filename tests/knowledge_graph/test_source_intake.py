@@ -9,6 +9,7 @@ import io
 import os
 import queue
 import random
+import re
 import sys
 import tempfile
 import threading
@@ -2670,33 +2671,10 @@ class SourceIntakeCommandTests(unittest.TestCase):
         self.assertEqual(self.archive_bytes(), before)
         self.assertTrue(path.exists())
 
-    def test_list_google_cli_and_mcp_return_the_same_folder_page(self) -> None:
-        from contextlib import nullcontext
-
-        import tedd_sources
+    def _serve_linked_google_folder(self, folder: str) -> None:
         from tedd_knowledge_graph.source_credentials import CredentialStore
-        from tedd_knowledge_graph.source_google import GoogleSourceSession
 
         fixture = self.fixture
-        fixture.invoke(
-            "init", "--enable", "--archive-root", str(fixture.archive_root), *fixture.session
-        )
-        folder, token = "linked-root", "second-page"
-        argv = ["--folder-id", folder, "--page-token", token, *fixture.session]
-        named: JsonObject = {
-            "consumer_id": "consumer",
-            "producer_agent_id": "agent",
-            "task_id": "task",
-            "producer_run_id": "run",
-            "subscription_id": "subscription",
-            "subject_id": ["entity_task"],
-            "folder_id": folder,
-        }
-        self.assert_unconfigured_host_refusal("list_google", "list-google", argv)
-        self.assertEqual(
-            self._source_call("list_google", named)["structuredContent"],
-            {"status": "capability_unavailable"},
-        )
         self._serve(
             SourceOperations(
                 fixture.config,
@@ -2713,6 +2691,34 @@ class SourceIntakeCommandTests(unittest.TestCase):
             },
             {"threadId": "thread"},
         )
+
+    def test_list_google_cli_and_mcp_return_the_same_folder_page(self) -> None:
+        from contextlib import nullcontext
+
+        import tedd_sources
+        from tedd_knowledge_graph.source_google import GoogleSourceSession
+
+        fixture = self.fixture
+        fixture.invoke(
+            "init", "--enable", "--archive-root", str(fixture.archive_root), *fixture.session
+        )
+        folder, token = "Az0_-" + "x" * 251, "second-page"
+        argv = ["--folder-id", folder, "--page-token", token, *fixture.session]
+        named: JsonObject = {
+            "consumer_id": "consumer",
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+            "subscription_id": "subscription",
+            "subject_id": ["entity_task"],
+            "folder_id": folder,
+        }
+        self.assert_unconfigured_host_refusal("list_google", "list-google", argv)
+        self.assertEqual(
+            self._source_call("list_google", named)["structuredContent"],
+            {"status": "capability_unavailable"},
+        )
+        self._serve_linked_google_folder(folder)
         page: dict[str, object] = {
             "files": [{"id": "selected-document"}],
             "next_page": "third-page",
@@ -2775,6 +2781,55 @@ class SourceIntakeCommandTests(unittest.TestCase):
         self.assertEqual(actual, page)
         self.assertEqual((fixture.store.read_bytes(), self.archive_bytes()), before)
 
+    def test_list_google_refuses_bad_folder_ids_and_disabled_capture_before_google_access(
+        self,
+    ) -> None:
+        fixture = self.fixture
+        fixture.invoke(
+            "init", "--enable", "--archive-root", str(fixture.archive_root), *fixture.session
+        )
+        folder = "linked-folder"
+        self._serve_linked_google_folder(folder)
+        named: JsonObject = {
+            "consumer_id": "consumer",
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+            "subscription_id": "subscription",
+            "subject_id": ["entity_task"],
+            "folder_id": folder,
+        }
+        with (
+            mock.patch("tedd_knowledge_graph.source_google_oauth.sign_in") as sign_in,
+            mock.patch(
+                "tedd_knowledge_graph.source_google.GoogleSourceSession.list_folder"
+            ) as listing,
+        ):
+            for invalid in (f"https://drive.google.com/drive/folders/{folder}", "a" * 257, ""):
+                forms: tuple[JsonObject, ...] = (
+                    {"argv": ["--folder-id", invalid, *fixture.session]},
+                    {**named, "folder_id": invalid},
+                )
+                for args in forms:
+                    with self.subTest(folder=invalid, form="argv" if "argv" in args else "named"):
+                        self.assertEqual(
+                            self._source_call("list_google", args)["structuredContent"],
+                            {"status": "invalid_request"},
+                        )
+            self.assertEqual(
+                fixture.invoke(
+                    "list-google", "--folder-id", "a" * 257, *fixture.session, success=False
+                ),
+                {"status": "invalid_request"},
+            )
+            fixture.invoke("disable")
+            self.assertEqual(
+                self._source_call("list_google", named)["structuredContent"],
+                {"status": "scope_denied"},
+            )
+            sign_in.assert_not_called()
+            listing.assert_not_called()
+
     def test_list_google_advertises_and_validates_named_fields_before_host_access(self) -> None:
         import tedd_sources
         from tedd_knowledge_graph.source_read_requests import ListGoogleRequest
@@ -2811,6 +2866,16 @@ class SourceIntakeCommandTests(unittest.TestCase):
                         self.assertEqual(field["minItems"], 1)
                     else:
                         self.assertIs(field["deprecated"], True)
+                elif key == "folder_id":
+                    self.assertEqual(
+                        (field["type"], field["minLength"], field["maxLength"]), ("string", 1, 256)
+                    )
+                    pattern = field["pattern"]
+                    assert isinstance(pattern, str)
+                    self.assertIsNotNone(re.search(pattern, "-"))
+                    self.assertIsNotNone(re.search(pattern, "Az0_-" * 51 + "x"))
+                    for invalid in ("folder/id", "/folder", "folder/", "é"):
+                        self.assertIsNone(re.search(pattern, invalid))
                 else:
                     self.assertEqual((field["type"], field["maxLength"]), ("string", 8192))
         config = self.fixture.config

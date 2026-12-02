@@ -27,6 +27,8 @@ MAX_UNITS = 4096
 DEFAULT_INSPECT_CHARS = 12_000
 MAX_INSPECT_CHARS = 48_000
 SOURCE_TITLE_CHARS = 256
+MAX_GOOGLE_ID_CHARS = 256
+GOOGLE_RESOURCE_ID = re.compile(rf"[A-Za-z0-9_-]{{1,{MAX_GOOGLE_ID_CHARS}}}")
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _HASH = re.compile(r"[a-f0-9]{64}")
 _ANCHOR = re.compile(r"u[1-9][0-9]{0,8}")
@@ -444,7 +446,7 @@ class SheetExcerpt:
     def __post_init__(self) -> None:
         if (
             not isinstance(self.source_id, str)
-            or re.fullmatch(r"[A-Za-z0-9_-]{1,256}", self.source_id) is None
+            or GOOGLE_RESOURCE_ID.fullmatch(self.source_id) is None
             or not isinstance(self.sheet_id, str)
             or re.fullmatch(r"0|[1-9][0-9]{0,19}", self.sheet_id) is None
         ):
