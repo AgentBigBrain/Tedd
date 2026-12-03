@@ -494,7 +494,7 @@ def _render_pixels(
                 raise SourceArchiveError()
             left, top, right, bottom = rectangle
             if not (0 <= left < right <= width and 0 <= top < bottom <= height):
-                raise SourceArchiveError()
+                raise SourceArchiveError("invalid_request")
             if right - left > 2048 or bottom - top > 2048:
                 raise SourceArchiveError("limit_exceeded")
             selected = frames.enter_context(closing(image.crop(rectangle)))

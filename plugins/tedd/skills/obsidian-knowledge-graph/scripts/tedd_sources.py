@@ -422,6 +422,13 @@ def check_capture_origin(path: Path, archive: Archive, config: Mapping[str, obje
         raise SourceArchiveError("scope_denied")
 
 
+class _InvalidImageCrop(SourceArchiveError):
+    """Carry a rejected worker crop separately from damage to the saved source.
+
+    Older intake and owner-view calls retain their existing source_corrupt reply.
+    """
+
+
 def host_reading_response(
     payload: bytes, reader_python: object, worker_name: str, *worker_args: str
 ) -> dict[str, object]:
@@ -458,6 +465,12 @@ def host_reading_response(
     result = cast(dict[str, object], value)
     if completed.returncode != 0 or result.get("status") != "text_screened":
         code = result.get("status")
+        if (
+            code == "invalid_request"
+            and worker_args[:1] == ("image",)
+            and "--rectangle" in worker_args
+        ):
+            raise _InvalidImageCrop()
         if code not in (
             "source_corrupt",
             "privacy_rejected",
@@ -1039,17 +1052,20 @@ def render_image(
     archive: Archive, args: RenderImageRequest, host: SourceHost | None = None
 ) -> dict[str, object]:
     ref = args.source_ref
-    payload, png, selected, preview, gaps = _saved_image(
-        archive,
-        ref,
-        args.helpers.reader_python,
-        args.image_rectangle,
-        operation="render",
-        view=args.image_view,
-        svg=_svg_renderer(args.helpers),
-        av1=_av1_validator(args.helpers),
-        host=host,
-    )
+    try:
+        payload, png, selected, preview, gaps = _saved_image(
+            archive,
+            ref,
+            args.helpers.reader_python,
+            args.image_rectangle,
+            operation="render",
+            view=args.image_view,
+            svg=_svg_renderer(args.helpers),
+            av1=_av1_validator(args.helpers),
+            host=host,
+        )
+    except _InvalidImageCrop as error:
+        raise SourceArchiveError("invalid_request") from error
     archive.verify_refs((ref,), operation="render")
     return {
         "status": "rendered",

@@ -36,16 +36,7 @@ from tedd_knowledge_graph.source_mcp import SourceTurn
 from tedd_knowledge_graph.v4_application_contracts import JsonObject, JsonValue
 from tedd_sources_mcp import SourceOperations
 
-INVALID_FOLDER_ID_SPELLINGS = (
-    "folder/id",
-    "/folder",
-    "folder/",
-    "ÃƒÂ©",
-    "a.b",
-    "a b",
-    "a?b",
-    "a=b",
-)
+INVALID_FOLDER_ID_SPELLINGS = ("folder/id", "/folder", "folder/", "é", "a.b", "a b", "a?b", "a=b")
 
 
 class SourceIntakeTests(unittest.TestCase):
@@ -855,6 +846,31 @@ class SourceIntakeCommandTests(unittest.TestCase):
                     {"status": "invalid_request"},
                 )
 
+    def test_render_image_rejects_empty_reversed_and_negative_crops(self) -> None:
+        self._start_source_endpoint()
+        uri = f"tedd-source://{'a' * 32}/{'b' * 64}/{'c' * 64}#u1"
+        expected = {"status": "invalid_request"}
+        for coords in ((-1, 0, 2, 1), (0, -1, 2, 1), (0, 0, 0, 1), (0, 2, 1, 1)):
+            with self.subTest(rectangle=coords):
+                flags = [
+                    *self.fixture.session,
+                    "--source-uri",
+                    uri,
+                    "--image-rectangle",
+                    *map(str, coords),
+                ]
+                self.assertEqual(
+                    self.fixture.invoke("render-image", *flags, success=False), expected
+                )
+                forms: tuple[JsonObject, ...] = (
+                    {"argv": [*flags]},
+                    {**self._render_image_inputs(uri), "image_rectangle": [*coords]},
+                )
+                for form in forms:
+                    self.assertEqual(
+                        self._source_call("render_image", form)["structuredContent"], expected
+                    )
+
     def test_render_image_overview_matches_cli_through_the_isolated_reader(self) -> None:
         import tedd_sources
         from tedd_knowledge_graph.source_contracts import SourceRef
@@ -905,14 +921,15 @@ class SourceIntakeCommandTests(unittest.TestCase):
         blocks = reply["content"]
         assert isinstance(blocks, list)
         self.assertIn(image, blocks)
-        selectors: tuple[JsonObject, ...] = (
-            {"image_view": "reconstruction"},
-            {"image_rectangle": [0, 0, 1, 1]},
+        unsupported: tuple[JsonObject, ...] = (
+            {**named, "image_view": "reconstruction"},
+            {"argv": [*flags, "--image-view", "reconstruction"]},
+            {**named, "image_rectangle": [0, 0, 1, 1]},
         )
-        for selector in selectors:
-            with self.subTest(selector=selector):
+        for form in unsupported:
+            with self.subTest(arguments=form):
                 self.assertEqual(
-                    self._source_call("render_image", {**named, **selector})["structuredContent"],
+                    self._source_call("render_image", form)["structuredContent"],
                     {"status": "capability_unavailable"},
                 )
 
@@ -1858,6 +1875,35 @@ class SourceIntakeCommandTests(unittest.TestCase):
         self.assertEqual(rendered["original_sha256"], digest(raw))
         self.assertEqual(rendered["output_size"], [4, 2])
         self.assertEqual(rendered["rectangle"], [2, 1, 6, 3])
+
+        # This rectangle is well formed but extends beyond the saved 6 by 3 image.
+        outside = [
+            *self.fixture.session,
+            "--source-uri",
+            uri,
+            "--image-rectangle",
+            "2",
+            "1",
+            "7",
+            "3",
+        ]
+        expected_error = {"status": "invalid_request"}
+        self.assertEqual(
+            self.fixture.invoke("render-image", *outside, *cli_helpers, success=False),
+            expected_error,
+        )
+        forms: tuple[JsonObject, ...] = (
+            {"argv": [*outside]},
+            {**detail, "image_rectangle": [2, 1, 7, 3]},
+        )
+        for form in forms:
+            refused = self._source_call("render_image", form)
+            self.assertEqual(refused["structuredContent"], expected_error)
+            self.assertEqual(
+                refused["content"], [{"type": "text", "text": '{"status":"invalid_request"}'}]
+            )
+        denied = self._source_call("render_image", {**forms[1], "task_id": "other-task"})
+        self.assertEqual(denied["structuredContent"], {"status": "scope_denied"})
 
     def _reviewed_image_source_flow(
         self, raw: bytes, *, svg: bool = False, av1: bool = False

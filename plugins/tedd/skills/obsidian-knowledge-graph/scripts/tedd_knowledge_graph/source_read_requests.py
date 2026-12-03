@@ -244,6 +244,12 @@ class RenderImageRequest(ScopedSourceRequest):
     image_view: str
     helpers: IntakeHelpers
 
+    def __post_init__(self) -> None:
+        if self.image_rectangle is not None:
+            left, top, right, bottom = self.image_rectangle
+            if not (0 <= left < right and 0 <= top < bottom):
+                raise SourceArchiveError("invalid_request")
+
     @classmethod
     def from_cli(
         cls, args: Namespace, *, host_helpers: IntakeHelpers | None = None

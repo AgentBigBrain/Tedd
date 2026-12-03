@@ -211,7 +211,10 @@ To render a saved image unit, send `render_image`<!-- mcp:source --> the six tas
 fields and its exact `source_uri`<!-- mcp:source.render_image -->. The default view is
 `presentation`. Use `image_view`<!-- mcp:source.render_image --> set to `reconstruction` for a
 supported uncropped container view. Omit the rectangle for an overview. A successful
-call returns a PNG image block and its metadata. A malformed URI returns `invalid_request`.
+call returns a PNG image block and its metadata. A malformed URI or a rectangle with
+negative coordinates, zero area, reversed edges, or edges outside the oriented image
+returns `invalid_request`. An in-bounds crop wider or taller than 2,048 pixels
+returns `limit_exceeded`.
 
 Configuration and helper executables are fixed
 by the host. `acknowledge_review`<!-- mcp:source --> instead takes a

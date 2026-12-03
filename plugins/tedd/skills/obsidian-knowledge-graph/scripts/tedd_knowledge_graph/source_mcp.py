@@ -258,7 +258,7 @@ class CodexSourceLifecycle:
         # remains the caller's job; a positive purpose cannot clear these denials.
         deny_retention = (
             re.search(
-                r"\b(?:do not|don't|donâ€™t|never)\s+(?:save|retain|remember|archive|store)\b|"
+                r"\b(?:do not|don['\u2019]t|never)\s+(?:save|retain|remember|archive|store)\b|"
                 r"\b(?:use[ -]once|temporary[ -]only)\b|\buse\b[^\n]{0,4096}\bonce\b",
                 _direct_prompt(prompt, keep_inline=True),
                 re.IGNORECASE,
@@ -498,6 +498,7 @@ _READ_SCHEMAS = {
                 "type": "string",
                 "enum": ["presentation", "reconstruction"],
                 "default": "presentation",
+                "description": "Use presentation for the displayed image, or reconstruction for a supported uncropped container view.",
             },
         },
         required=("source_uri",),
@@ -579,7 +580,9 @@ _IMAGE_SELECTOR_DESCRIPTION = (
     "at most 2048 pixels. An overview does not establish readable inspection of small text."
 )
 _COMMAND_DESCRIPTIONS = {
-    "render_image": "Render the exact saved image unit in the authorized scope. Use named inputs or the older argv array.",
+    "render_image": "Render the exact saved image unit in the authorized scope. Omit image_rectangle "
+    "for an overview, or pass [left, top, right, bottom] as four integers for detail. "
+    "The older argv form is also supported.",
     "list_google": "List one page of linked Google Drive folder metadata. Use named inputs or the older argv array.",
     "lookup": "Search saved source metadata in the authorized scope. Use the named inputs. "
     "Older callers may still send the CLI flags in argv.",
