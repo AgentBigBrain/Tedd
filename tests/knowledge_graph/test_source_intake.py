@@ -810,7 +810,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
             [],
             [1, 2, 3],
             [1, 2, 3, 4, 5],
-            [1, 2, True, 4],
+            [0, 0, True, 1],
             [1, 2, "3", 4],
             [1, 2, 3.5, 4],
         )
@@ -850,7 +850,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
         self._start_source_endpoint()
         uri = f"tedd-source://{'a' * 32}/{'b' * 64}/{'c' * 64}#u1"
         expected = {"status": "invalid_request"}
-        for coords in ((-1, 0, 2, 1), (0, -1, 2, 1), (0, 0, 0, 1), (0, 2, 1, 1)):
+        for coords in ((-1, 0, 2, 1), (0, -1, 2, 1), (0, 0, 0, 1), (0, 0, 1, 0), (0, 2, 1, 1)):
             with self.subTest(rectangle=coords):
                 flags = [
                     *self.fixture.session,
