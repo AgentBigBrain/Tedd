@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, ClassVar, Literal, TypedDict
 
 from .source_contracts import (
     DEFAULT_INSPECT_CHARS,
+    GOOGLE_RESOURCE_ID,
     MAX_INSPECT_CHARS,
     SourceArchiveError,
     SourceDiscovery,
@@ -159,6 +160,32 @@ class InspectRequest(ScopedSourceRequest):
         )
         return cls._from_fields(
             scope, _string(values["source_uri"]), values.get("max_chars", DEFAULT_INSPECT_CHARS)
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ListGoogleRequest(ScopedSourceRequest):
+    command: ClassVar[Literal["list-google"]] = "list-google"
+    folder_id: str
+    page_token: str
+
+    def __post_init__(self) -> None:
+        if GOOGLE_RESOURCE_ID.fullmatch(self.folder_id) is None:
+            raise SourceArchiveError("invalid_request")
+
+    @classmethod
+    def from_cli(cls, args: Namespace) -> ListGoogleRequest:
+        return cls(**_cli_scope(args), folder_id=args.folder_id, page_token=args.page_token)
+
+    @classmethod
+    def from_named(cls, config: Path, values: JsonObject) -> ListGoogleRequest:
+        scope = _named_scope(
+            config, values, extra_required=("folder_id",), optional=("page_token",)
+        )
+        return cls(
+            **scope,
+            folder_id=_string(values["folder_id"]),
+            page_token=_string(values.get("page_token", "")),
         )
 
 

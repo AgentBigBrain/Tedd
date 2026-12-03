@@ -18,7 +18,13 @@ from urllib.parse import urlencode, urlsplit
 
 from .legacy_values import utc_now
 from .source_authority import AccessDecision, access_binding
-from .source_contracts import SourceArchiveError, SourceMetadata, SourceScope, parse_json
+from .source_contracts import (
+    GOOGLE_RESOURCE_ID,
+    SourceArchiveError,
+    SourceMetadata,
+    SourceScope,
+    parse_json,
+)
 from .source_google_connection import ConnectionStamp, GoogleConnection
 
 DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
@@ -159,7 +165,7 @@ class GoogleSourceSession:
         self.folder_ids = frozenset()
 
     def _metadata(self, resource: str) -> dict[str, object]:
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", resource):
+        if not GOOGLE_RESOURCE_ID.fullmatch(resource):
             raise SourceArchiveError("scope_denied")
         fields = (
             "id,mimeType,version,trashed,parents,"
@@ -253,7 +259,7 @@ class GoogleSourceSession:
                 or item.get("parents") != [resource]
                 or item.get("trashed") is not False
                 or not isinstance(item.get("id"), str)
-                or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", item["id"])
+                or not GOOGLE_RESOURCE_ID.fullmatch(item["id"])
                 or not isinstance(item.get("name"), str)
                 or len(item["name"]) > 1024
                 or not isinstance(item.get("mimeType"), str)
@@ -295,7 +301,7 @@ class GoogleSourceSession:
             or time.monotonic() >= self.expires_at
             or source.scope != self.scope
             or (source.source_id not in self.selected_ids and not self.folder_ids)
-            or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", source.source_id)
+            or not GOOGLE_RESOURCE_ID.fullmatch(source.source_id)
             or source.kind not in _KINDS
             or details is None
             or details.provider != "google"

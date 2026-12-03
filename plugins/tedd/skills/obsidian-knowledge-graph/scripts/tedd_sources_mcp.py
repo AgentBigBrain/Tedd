@@ -37,6 +37,7 @@ from tedd_knowledge_graph.source_mcp import SOURCE_COMMANDS, SourceMcpServer, So
 from tedd_knowledge_graph.source_read_requests import (
     CheckMemoryRequest,
     InspectRequest,
+    ListGoogleRequest,
     LookupRequest,
     ScopedSourceRequest,
     SourceReadRequest,
@@ -49,6 +50,8 @@ from tedd_knowledge_graph.source_review import ReviewRendering, SourceProgress
 from tedd_knowledge_graph.v4_application_contracts import GraphReadSession, JsonObject
 from tedd_knowledge_graph.v4_mcp_contracts import MAX_RESPONSE_BYTES
 from tedd_knowledge_graph.v4_mcp_stdio import serve, stdio_streams
+
+CommandRequest = argparse.Namespace | IntakeFileRequest | SourceReadRequest | ListGoogleRequest
 
 
 def load_mac_reader(path: Path) -> ReaderCoordinator:
@@ -269,8 +272,6 @@ class SourceOperations:
     def _apply_helper_policy(self, command: str, args: argparse.Namespace) -> None:
         for apply in self._HELPER_RULES.get(command, ()):
             apply(self, args)
-        if command in {"capture-google", "list-google"} and self._client is None:
-            raise SourceArchiveError("capability_unavailable")
 
     def _google_session(
         self, command: str, turn: SourceTurn, scope: SourceScope, resource: str
@@ -410,7 +411,7 @@ class SourceOperations:
 
     def _request(
         self, command: str, arguments: list[str] | JsonObject, turn: SourceTurn
-    ) -> argparse.Namespace | IntakeFileRequest | SourceReadRequest | CheckMemoryRequest:
+    ) -> CommandRequest | CheckMemoryRequest:
         if command == "lookup":
             return self.lookup_request(arguments)
         if command == "inspect":
@@ -421,6 +422,10 @@ class SourceOperations:
             if isinstance(arguments, dict):
                 return CheckMemoryRequest.from_named(self._config, arguments)
             return CheckMemoryRequest.from_cli(self._parse(command, arguments))
+        if command == "list-google":
+            if isinstance(arguments, dict):
+                return ListGoogleRequest.from_named(self._config, arguments)
+            return ListGoogleRequest.from_cli(self._parse(command, arguments))
         if isinstance(arguments, dict):
             raise SourceArchiveError("invalid_request")
         args = self._parse(command, arguments)
@@ -443,6 +448,8 @@ class SourceOperations:
         turn.local_delivery_hold = None
         _require_active(turn)
         args = self._request(command, argv, turn)
+        if command in {"capture-google", "list-google"} and self._client is None:
+            raise SourceArchiveError("capability_unavailable")
         collecting = _collection_guard(command, args, turn)
         _require_active(turn)
         try:
@@ -620,9 +627,7 @@ def _run_bind_memory(
     return dict(response)
 
 
-def _run_command(
-    request: argparse.Namespace | IntakeFileRequest | SourceReadRequest, host: SourceHost
-) -> dict[str, object]:
+def _run_command(request: CommandRequest, host: SourceHost) -> dict[str, object]:
     import tedd_sources
 
     return tedd_sources.execute(request, host=host)
