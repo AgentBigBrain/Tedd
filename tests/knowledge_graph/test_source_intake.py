@@ -36,6 +36,8 @@ from tedd_knowledge_graph.source_mcp import SourceTurn
 from tedd_knowledge_graph.v4_application_contracts import JsonObject, JsonValue
 from tedd_sources_mcp import SourceOperations
 
+INVALID_FOLDER_ID_SPELLINGS = ("folder/id", "/folder", "folder/", "é", "a.b", "a b", "a?b", "a=b")
+
 
 class SourceIntakeTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -2805,7 +2807,12 @@ class SourceIntakeCommandTests(unittest.TestCase):
                 "tedd_knowledge_graph.source_google.GoogleSourceSession.list_folder"
             ) as listing,
         ):
-            for invalid in (f"https://drive.google.com/drive/folders/{folder}", "a" * 257, ""):
+            for invalid in (
+                f"https://drive.google.com/drive/folders/{folder}",
+                "a" * 257,
+                "",
+                *INVALID_FOLDER_ID_SPELLINGS,
+            ):
                 forms: tuple[JsonObject, ...] = (
                     {"argv": ["--folder-id", invalid, *fixture.session]},
                     {**named, "folder_id": invalid},
@@ -2874,8 +2881,8 @@ class SourceIntakeCommandTests(unittest.TestCase):
                     assert isinstance(pattern, str)
                     self.assertIsNotNone(re.search(pattern, "-"))
                     self.assertIsNotNone(re.search(pattern, "Az0_-" * 51 + "x"))
-                    for invalid in ("folder/id", "/folder", "folder/", "é"):
-                        self.assertIsNone(re.search(pattern, invalid))
+                    for invalid in INVALID_FOLDER_ID_SPELLINGS:
+                        self.assertIsNone(re.search(pattern, invalid), invalid)
                 else:
                     self.assertEqual((field["type"], field["maxLength"]), ("string", 8192))
         config = self.fixture.config
