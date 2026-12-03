@@ -730,6 +730,260 @@ class SourceIntakeCommandTests(unittest.TestCase):
             self._source_call("inspect", named)["structuredContent"], {"status": "scope_denied"}
         )
 
+    @staticmethod
+    def _render_image_inputs(uri: str) -> JsonObject:
+        return {
+            "consumer_id": "consumer",
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+            "subscription_id": "subscription",
+            "subject_id": ["entity_task"],
+            "source_uri": uri,
+        }
+
+    def test_render_image_schema_and_host_helper_boundaries(self) -> None:
+        import tedd_sources
+        from tedd_knowledge_graph.source_intake import IntakeHelpers
+        from tedd_knowledge_graph.source_read_requests import RenderImageRequest
+
+        self._start_source_endpoint()
+        uri = f"tedd-source://{'a' * 32}/{'b' * 64}/{'c' * 64}#u1"
+        named = self._render_image_inputs(uri)
+        schema = self._tool_schema("render_image")
+        props = schema["properties"]
+        assert isinstance(props, dict)
+        self.assertEqual(set(props), named.keys() | {"image_rectangle", "image_view", "argv"})
+        rect, view, legacy = props["image_rectangle"], props["image_view"], props["argv"]
+        assert isinstance(rect, dict) and isinstance(view, dict) and isinstance(legacy, dict)
+        self.assertEqual(
+            (rect["type"], rect["minItems"], rect["maxItems"], rect["items"]),
+            ("array", 4, 4, {"type": "integer"}),
+        )
+        self.assertEqual(
+            (view["enum"], view["default"]), (["presentation", "reconstruction"], "presentation")
+        )
+        self.assertIs(legacy["deprecated"], True)
+        forms = schema["oneOf"]
+        assert isinstance(forms, list) and isinstance(forms[0], dict)
+        required = forms[0]["required"]
+        assert isinstance(required, list)
+        self.assertCountEqual(required, named)
+        self.assertIs(schema["additionalProperties"], False)
+        self.assertEqual(forms[0]["not"], {"required": ["argv"]})
+        self.assertIn({"required": ["argv"], "maxProperties": 1}, forms)
+        for field in (*named, "argv"):
+            spec = props[field]
+            assert isinstance(spec, dict)
+            if field in ("subject_id", "argv"):
+                self.assertEqual((spec["type"], spec["maxItems"]), ("array", 64))
+                self.assertEqual(spec["items"], {"type": "string", "maxLength": 8192})
+            else:
+                self.assertEqual((spec["type"], spec["maxLength"]), ("string", 8192))
+        subjects = props["subject_id"]
+        assert isinstance(subjects, dict)
+        self.assertEqual(subjects["minItems"], 1)
+        self.assertEqual(view["type"], "string")
+        config = self.fixture.config
+        cli = tedd_sources.parser().parse_args(
+            [
+                "--config",
+                str(config),
+                "render-image",
+                *self.fixture.session,
+                "--subject-id",
+                "second",
+                "--source-uri",
+                uri,
+            ]
+        )
+        request = RenderImageRequest.from_named(
+            config, {**named, "subject_id": ["entity_task", "second"]}, host_helpers=IntakeHelpers()
+        )
+        self.assertEqual(request, RenderImageRequest.from_cli(cli))
+        self.assertEqual(request.subject_ids, ("entity_task", "second"))
+        self.assertEqual((request.image_view, request.image_rectangle), (view["default"], None))
+        bad: list[JsonObject] = [{k: v for k, v in named.items() if k != key} for key in named]
+        malformed_rectangles: tuple[JsonValue, ...] = (
+            None,
+            "1,2,3,4",
+            [],
+            [1, 2, 3],
+            [1, 2, 3, 4, 5],
+            [0, 0, True, 1],
+            [1, 2, "3", 4],
+            [1, 2, 3.5, 4],
+        )
+        for value in malformed_rectangles:
+            bad.append({**named, "image_rectangle": value})
+        bad.extend(
+            [
+                {**named, "image_view": None},
+                {**named, "image_view": "other"},
+                {**named, "source_uri": 12},
+                {**named, "argv": []},
+                {**named, "config": "other"},
+            ]
+        )
+        for helper in ("reader_python", "av1_validator", "svg_renderer", "svg_font"):
+            bad.append({**named, helper: "caller"})
+            argv = [
+                *self.fixture.session,
+                "--source-uri",
+                uri,
+                "--" + helper.replace("_", "-"),
+                "caller",
+            ]
+            with self.subTest(argv_helper=helper):
+                self.assertEqual(
+                    self._source_call("render_image", {"argv": [*argv]})["structuredContent"],
+                    {"status": "scope_denied"},
+                )
+        for args in bad:
+            with self.subTest(arguments=args):
+                self.assertEqual(
+                    self._source_call("render_image", args)["structuredContent"],
+                    {"status": "invalid_request"},
+                )
+
+    def test_render_image_rejects_empty_reversed_and_negative_crops(self) -> None:
+        self._start_source_endpoint()
+        uri = f"tedd-source://{'a' * 32}/{'b' * 64}/{'c' * 64}#u1"
+        expected = {"status": "invalid_request"}
+        for coords in ((-1, 0, 2, 1), (0, -1, 2, 1), (0, 0, 0, 1), (0, 0, 1, 0), (0, 2, 1, 1)):
+            with self.subTest(rectangle=coords):
+                flags = [
+                    *self.fixture.session,
+                    "--source-uri",
+                    uri,
+                    "--image-rectangle",
+                    *map(str, coords),
+                ]
+                self.assertEqual(
+                    self.fixture.invoke("render-image", *flags, success=False), expected
+                )
+                forms: tuple[JsonObject, ...] = (
+                    {"argv": [*flags]},
+                    {**self._render_image_inputs(uri), "image_rectangle": [*coords]},
+                )
+                for form in forms:
+                    self.assertEqual(
+                        self._source_call("render_image", form)["structuredContent"], expected
+                    )
+
+    def test_render_image_overview_matches_cli_through_the_isolated_reader(self) -> None:
+        import tedd_sources
+        from tedd_knowledge_graph.source_contracts import SourceRef
+
+        from tests.knowledge_graph.test_source_reader_contracts import PNG, _image_response
+        from tests.knowledge_graph.test_source_reader_integration import ContractReader
+
+        fixture = self.fixture
+        capture = fixture._document_args("image", PNG)
+        fixture.invoke("configure", "--allow-local-documents", *fixture.session)
+        reader = ContractReader()
+        self._serve(SourceOperations(fixture.config, reader=reader))
+        intake = [
+            *capture[1:],
+            "--purpose",
+            "keep",
+            "--whole-file-reason",
+            "Keep this synthetic image",
+        ]
+        reviewed = self._source_content(
+            self._source_call(
+                "intake_file", {"argv": [*intake, "--review-only", "--image-unit", "1"]}
+            )
+        )
+        self._source_content(
+            self._source_call("acknowledge_review", {"review_id": reviewed["review_id"]})
+        )
+        saved = self._source_content(self._source_call("intake_file", {"argv": [*intake]}))["ref"]
+        assert isinstance(saved, dict)
+        uri = SourceRef(
+            *(str(saved[k]) for k in ("archive_id", "scope_id", "manifest_sha256", "anchor_id"))
+        ).as_uri()
+        flags = ["--source-uri", uri, *fixture.session]
+        named = self._render_image_inputs(uri)
+        self._begin_source_turn("render")
+        with mock.patch.object(
+            tedd_sources, "host_reading_response", return_value=_image_response(rendered=True)
+        ):
+            args = tedd_sources.parser().parse_args(
+                ["--config", str(fixture.config), "render-image", *flags]
+            )
+            expected = tedd_sources.execute_cli(args)
+        image = {"type": "image", "mimeType": "image/png", "data": expected.pop("png_base64")}
+        reply = self._source_call("render_image", named)
+        self.assertEqual(reply, self._source_call("render_image", {"argv": [*flags]}))
+        self.assertEqual(self._source_content(reply), expected)
+        self.assertEqual(expected["original_sha256"], digest(PNG))
+        blocks = reply["content"]
+        assert isinstance(blocks, list)
+        self.assertIn(image, blocks)
+        unsupported: tuple[JsonObject, ...] = (
+            {**named, "image_view": "reconstruction"},
+            {"argv": [*flags, "--image-view", "reconstruction"]},
+            {**named, "image_rectangle": [0, 0, 1, 1]},
+        )
+        for form in unsupported:
+            with self.subTest(arguments=form):
+                self.assertEqual(
+                    self._source_call("render_image", form)["structuredContent"],
+                    {"status": "capability_unavailable"},
+                )
+
+        def cancel_after_read(event: threading.Event | None) -> None:
+            assert event is not None
+            event.set()
+
+        reader.after_read = cancel_after_read
+        forms: tuple[tuple[str, JsonObject], ...] = (("named", named), ("argv", {"argv": [*flags]}))
+        for label, form in forms:
+            with self.subTest(cancelled=label):
+                self._begin_source_turn(label)
+                denied = self._source_call("render_image", form)
+                self.assertEqual(denied["structuredContent"], {"status": "scope_denied"})
+                self.assertEqual(
+                    denied["content"], [{"type": "text", "text": '{"status":"scope_denied"}'}]
+                )
+
+    def test_render_image_distinguishes_caller_uri_scope_and_stored_damage(self) -> None:
+        fixture = self.fixture
+        fixture._capture_chat_fixture()
+        self._start_source_endpoint()
+        entries = fixture.invoke("lookup", *fixture.session)["sources"]
+        assert isinstance(entries, list)
+        uri = entries[0]["source_uri"]
+        ref = parse_source_uri(uri)
+
+        def check(selected: str, status: str) -> None:
+            argv = [*fixture.session, "--source-uri", selected]
+            expected = {"status": status}
+            self.assertEqual(fixture.invoke("render-image", *argv, success=False), expected)
+            forms: tuple[JsonObject, JsonObject] = (
+                {"argv": [*argv]},
+                self._render_image_inputs(selected),
+            )
+            for arguments in forms:
+                with self.subTest(uri=selected, status=status, form=list(arguments)):
+                    result = self._source_call("render_image", arguments)
+                    self.assertEqual(result["structuredContent"], expected)
+                    self.assertEqual(
+                        result["content"], [{"type": "text", "text": encode(expected).decode()}]
+                    )
+
+        wrong_task = {**self._render_image_inputs(uri), "task_id": "other-task"}
+        denied = self._source_call("render_image", wrong_task)
+        self.assertEqual(denied["structuredContent"], {"status": "scope_denied"})
+        self.assertEqual(denied["content"], [{"type": "text", "text": '{"status":"scope_denied"}'}])
+        check("bad-uri", "invalid_request")
+        check(replace(ref, scope_id="0" * 64).as_uri(), "scope_denied")
+        check(uri, "source_unavailable")  # An intact chat unit has no pixels.
+        manifest = next(fixture.archive_root.rglob(ref.manifest_sha256))
+        source_files.write_bytes(manifest, b"damaged synthetic manifest", overwrite=True)
+        check(uri, "source_corrupt")
+
     def test_larger_inspect_budget_includes_later_source_units(self) -> None:
         fixture = self.fixture
         marker = b"Decision in the last paragraph."
@@ -1575,6 +1829,82 @@ class SourceIntakeCommandTests(unittest.TestCase):
         self.assertEqual(self.archive_bytes(), archived)
         self.assertEqual(fixture.store.read_bytes(), before[1])
 
+    def _assert_saved_image_detail(self, uri: str, raw: bytes, *, svg: bool, av1: bool) -> None:
+        with mock.patch.object(
+            source_files, "read_input", side_effect=AssertionError("reacquired original")
+        ):
+            flags = [
+                "--source-uri",
+                uri,
+                "--image-rectangle",
+                "2",
+                "1",
+                "6",
+                "3",
+                *self.fixture.session,
+            ]
+            detail: JsonObject = {
+                **self._render_image_inputs(uri),
+                "image_rectangle": [2, 1, 6, 3],
+                "image_view": "presentation",
+            }
+            reply = self._source_call("render_image", detail)
+            self.assertEqual(reply, self._source_call("render_image", {"argv": [*flags]}))
+            cli_helpers = ["--reader-python", sys.executable]
+            if svg:
+                cli_helpers.extend(
+                    [
+                        "--svg-renderer",
+                        os.environ["TEDD_TEST_SVG_RENDERER"],
+                        "--svg-font",
+                        os.environ["TEDD_TEST_SVG_FONT"],
+                    ]
+                )
+            if av1:
+                cli_helpers.extend(["--av1-validator", os.environ["TEDD_TEST_AV1_VALIDATOR"]])
+            expected = self.fixture.invoke("render-image", *flags, *cli_helpers)
+            pixels = expected.pop("png_base64")
+            rendered = self._source_content(reply)
+            self.assertEqual(rendered, expected)
+            blocks = reply["content"]
+            assert isinstance(blocks, list)
+            self.assertEqual(
+                [b for b in blocks if isinstance(b, dict) and b.get("type") == "image"],
+                [{"type": "image", "mimeType": "image/png", "data": pixels}],
+            )
+        self.assertEqual(rendered["original_sha256"], digest(raw))
+        self.assertEqual(rendered["output_size"], [4, 2])
+        self.assertEqual(rendered["rectangle"], [2, 1, 6, 3])
+
+        # This rectangle is well formed but extends beyond the saved 6 by 3 image.
+        outside = [
+            *self.fixture.session,
+            "--source-uri",
+            uri,
+            "--image-rectangle",
+            "2",
+            "1",
+            "7",
+            "3",
+        ]
+        expected_error = {"status": "invalid_request"}
+        self.assertEqual(
+            self.fixture.invoke("render-image", *outside, *cli_helpers, success=False),
+            expected_error,
+        )
+        forms: tuple[JsonObject, ...] = (
+            {"argv": [*outside]},
+            {**detail, "image_rectangle": [2, 1, 7, 3]},
+        )
+        for form in forms:
+            refused = self._source_call("render_image", form)
+            self.assertEqual(refused["structuredContent"], expected_error)
+            self.assertEqual(
+                refused["content"], [{"type": "text", "text": '{"status":"invalid_request"}'}]
+            )
+        denied = self._source_call("render_image", {**forms[1], "task_id": "other-task"})
+        self.assertEqual(denied["structuredContent"], {"status": "scope_denied"})
+
     def _reviewed_image_source_flow(
         self, raw: bytes, *, svg: bool = False, av1: bool = False
     ) -> None:
@@ -1635,38 +1965,18 @@ class SourceIntakeCommandTests(unittest.TestCase):
         # A genuinely new source turn has no review receipts. Historical rendering
         # uses the immutable original, never the still-present selected input.
         self._begin_source_turn("second")
-        with mock.patch.object(
-            source_files, "read_input", side_effect=AssertionError("reacquired original")
-        ):
-            rendered = content(
-                call(
-                    "render_image",
-                    {
-                        "argv": [
-                            "--source-uri",
-                            reference.as_uri(),
-                            "--image-rectangle",
-                            "2",
-                            "1",
-                            "6",
-                            "3",
-                            *fixture.session,
-                        ]
-                    },
-                )
-            )
-        self.assertEqual(rendered["original_sha256"], digest(raw))
-        self.assertEqual(rendered["output_size"], [4, 2])
-        self.assertEqual(rendered["rectangle"], [2, 1, 6, 3])
+        self._assert_saved_image_detail(reference.as_uri(), raw, svg=svg, av1=av1)
         self.assertEqual(self.archive_bytes(), saved_archive)
 
         # Revoke after real preparation but before the transport callback. A
         # fresh-call refusal alone cannot prove the prepared image was fenced.
         execute_source = tedd_sources.execute
-        for name, arguments in (
+        deliveries: tuple[tuple[str, JsonObject], ...] = (
             ("intake_file", {"argv": [*argv, "--review-only", "--image-unit", "1"]}),
             ("render_image", {"argv": ["--source-uri", reference.as_uri(), *fixture.session]}),
-        ):
+            ("render_image", self._render_image_inputs(reference.as_uri())),
+        )
+        for name, arguments in deliveries:
             with self.subTest(delivery=name):
                 prepared, release = threading.Event(), threading.Event()
                 failures: queue.Queue[BaseException] = queue.Queue()
@@ -1705,7 +2015,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
                 worker.start()
                 try:
                     with mock.patch.object(tedd_sources, "execute", paused_execute):
-                        denied = call(name, {"argv": [*arguments["argv"]]})
+                        denied = call(name, arguments)
                 finally:
                     release.set()
                     worker.join(15)
@@ -1715,7 +2025,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
                 fixture.invoke("configure", "--allow-local-documents", *fixture.session)
                 self.assertTrue(denied.get("isError", False), denied)
                 self.assertNotIn(b'"type":"image"', encode(denied))
-                content(call(name, {"argv": [*arguments["argv"]]}))
+                content(call(name, arguments))
 
         # Owner-only review uses the same actual endpoint but a separate audience.
         # This adapter test controls the UI response; native pixels/button behavior

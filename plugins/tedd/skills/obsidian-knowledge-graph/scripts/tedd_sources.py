@@ -75,6 +75,7 @@ from tedd_knowledge_graph.source_read_requests import (
     InspectRequest,
     ListGoogleRequest,
     LookupRequest,
+    RenderImageRequest,
     SourceReadRequest,
 )
 from tedd_knowledge_graph.source_reader_contracts import ReaderRequest
@@ -421,6 +422,13 @@ def check_capture_origin(path: Path, archive: Archive, config: Mapping[str, obje
         raise SourceArchiveError("scope_denied")
 
 
+class _InvalidImageCrop(SourceArchiveError):
+    """Carry a rejected worker crop separately from damage to the saved source.
+
+    Older intake and owner-view calls retain their existing source_corrupt reply.
+    """
+
+
 def host_reading_response(
     payload: bytes, reader_python: object, worker_name: str, *worker_args: str
 ) -> dict[str, object]:
@@ -457,6 +465,12 @@ def host_reading_response(
     result = cast(dict[str, object], value)
     if completed.returncode != 0 or result.get("status") != "text_screened":
         code = result.get("status")
+        if (
+            code == "invalid_request"
+            and worker_args[:1] == ("image",)
+            and "--rectangle" in worker_args
+        ):
+            raise _InvalidImageCrop()
         if code not in (
             "source_corrupt",
             "privacy_rejected",
@@ -1035,20 +1049,23 @@ def _image_geometry(preview: ReviewRendering | None) -> dict[str, object]:
 
 
 def render_image(
-    archive: Archive, args: argparse.Namespace, host: SourceHost | None = None
+    archive: Archive, args: RenderImageRequest, host: SourceHost | None = None
 ) -> dict[str, object]:
-    ref = parse_source_uri(args.source_uri)
-    payload, png, selected, preview, gaps = _saved_image(
-        archive,
-        ref,
-        args.reader_python,
-        args.image_rectangle,
-        operation="render",
-        view=args.image_view,
-        svg=_svg_renderer(args),
-        av1=_av1_validator(args),
-        host=host,
-    )
+    ref = args.source_ref
+    try:
+        payload, png, selected, preview, gaps = _saved_image(
+            archive,
+            ref,
+            args.helpers.reader_python,
+            args.image_rectangle,
+            operation="render",
+            view=args.image_view,
+            svg=_svg_renderer(args.helpers),
+            av1=_av1_validator(args.helpers),
+            host=host,
+        )
+    except _InvalidImageCrop as error:
+        raise SourceArchiveError("invalid_request") from error
     archive.verify_refs((ref,), operation="render")
     return {
         "status": "rendered",
@@ -1321,12 +1338,12 @@ def _execute(
                 if len(encode(inspection).decode("utf-8")) + 1 > args.max_chars:
                     raise SourceArchiveError("limit_exceeded")
                 return inspection
+            if isinstance(args, RenderImageRequest):
+                return render_image(archive, args, host)
             if isinstance(args, IntakeFileRequest) or args.command.startswith("capture-"):
                 return capture(archive, args, scope, session, host=host)
             if args.command == "render-page":
                 return render_page(archive, args, host)
-            if args.command == "render-image":
-                return render_image(archive, args, host)
             if args.command == "render-document":
                 return render_document(archive, args, host)
             if args.command == "recover":
@@ -1427,7 +1444,9 @@ def execute(
         return _read_source(LookupRequest.from_cli(args), host)
     if args.command == "inspect":
         return _read_source(InspectRequest.from_cli(args), host)
-    if args.command in ("render-page", "render-image", "render-document"):
+    if args.command == "render-image":
+        return _read_source(RenderImageRequest.from_cli(args), host)
+    if args.command in ("render-page", "render-document"):
         return _read_source(args, host)
     return _execute(args, host=host)
 
@@ -1473,7 +1492,7 @@ def _read_source(
         else:
             ref = (
                 args.source_ref
-                if isinstance(args, InspectRequest)
+                if isinstance(args, (InspectRequest, RenderImageRequest))
                 else parse_source_uri(args.source_uri)
             )
             refs = (ref,)

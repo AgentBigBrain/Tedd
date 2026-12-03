@@ -197,8 +197,9 @@ An overview fits within 2048 × 2048 pixels. It is useful for layout, but does n
 prove that small wording or numbers were read. Request native detail with
 `--image-rectangle left top right bottom`: zero-based coordinates in the oriented
 image, including the left/top edges and excluding the right/bottom edges. Keep
-each detail view within 2048 pixels per dimension, and send the four coordinates
-as separate `argv`<!-- mcp:source.render_image --> strings. Review the detail needed to interpret small text or
+each detail view within 2048 pixels per dimension. For a saved image, send four
+integers in `image_rectangle`<!-- mcp:source.render_image --> or four separate strings after the flag
+in `argv`<!-- mcp:source.render_image -->. Review the detail needed to interpret small text or
 symbols; an acknowledged overview alone does not prove they were read. Check
 the returned `output_size`: an overview can shrink to fit the PNG budget. Native
 detail is not silently rescaled and can be refused by PNG or MCP response byte

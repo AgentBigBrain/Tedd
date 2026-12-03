@@ -61,8 +61,10 @@ Every retained constituent and required uncropped view needs a separate review
 receipt; decoding or displaying it is not approval. Image positions use one-based
 `--image-unit` values. Native detail uses `--image-rectangle left top right bottom`
 in the oriented image's zero-based coordinates, including left/top and excluding
-right/bottom. Pass the four coordinates as separate MCP `argv`<!-- mcp:source.render_image --> strings. Use
-`--image-view reconstruction` for a required uncropped container view.
+right/bottom. For a saved image, pass the four coordinates in the
+`image_rectangle`<!-- mcp:source.render_image --> array, for example `[10, 20, 110, 220]`.
+When using the older `argv`<!-- mcp:source.render_image --> form, send four separate strings after the flag.
+Use `--image-view reconstruction` for a required uncropped container view.
 
 | Image boundary | Hard maximum |
 | --- | --- |
@@ -204,6 +206,15 @@ as the page token for the same folder. Each page contains metadata for up to
 100 entries. Listing creates no archived copy. The host may open browser consent.
 The standalone CLI returns `capability_unavailable` for a valid listing request
 because the Google connection comes from the host.
+
+To render a saved image unit, send `render_image`<!-- mcp:source --> the six task and scope
+fields and its exact `source_uri`<!-- mcp:source.render_image -->. The default view is
+`presentation`. Use `image_view`<!-- mcp:source.render_image --> set to `reconstruction` for a
+supported uncropped container view. Omit the rectangle for an overview. A successful
+call returns a PNG image block and its metadata. A malformed URI or a rectangle with
+negative coordinates, zero area, reversed edges, or edges outside the oriented image
+returns `invalid_request`. An in-bounds crop wider or taller than 2,048 pixels
+returns `limit_exceeded`.
 
 Configuration and helper executables are fixed
 by the host. `acknowledge_review`<!-- mcp:source --> instead takes a

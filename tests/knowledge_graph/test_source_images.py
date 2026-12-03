@@ -1934,6 +1934,9 @@ class RasterHelperTests(unittest.TestCase):
         detail = render_raster(raw, "png", 0, rectangle=(2, 1, 6, 3))
         self.assertEqual(struct.unpack("!2I", overview[16:24]), (4, 2))
         self.assertEqual(struct.unpack("!2I", detail[16:24]), (4, 2))
+        wide = png_image(width=2049, height=1)
+        with self.assertRaisesRegex(SourceArchiveError, "^limit_exceeded$"):
+            render_raster(wide, "png", 0, rectangle=(0, 0, 2049, 1))
         for options in (
             {"rectangle": (2, 1, 7, 3)},
             {"rectangle": (0, 0, 2, 2), "size": (1, 1)},

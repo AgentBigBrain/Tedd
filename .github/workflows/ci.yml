@@ -148,10 +148,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           choco install poppler --version=26.9.0 --yes --no-progress
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m pip install --disable-pip-version-check openpyxl==3.1.5 python-pptx==1.0.2 python-docx==1.2.0 pdfplumber==0.11.9 pypdf==6.10.0
+          python -m pip install --disable-pip-version-check openpyxl==3.1.5 python-pptx==1.0.2 Pillow==12.3.0 python-docx==1.2.0 pdfplumber==0.11.9 pypdf==6.10.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Run unskipped live Office regressions
+      - name: Run unskipped Office and PNG regressions
         shell: pwsh
         run: |
           $converter = "${env:ProgramFiles}\LibreOffice\program\soffice.com"
@@ -171,18 +171,19 @@ jobs:
           for variable in ("TEDD_TEST_OFFICE_CONVERTER", "TEDD_TEST_PDF_RENDERER"):
               if not os.environ.get(variable):
                   raise SystemExit(f"Missing test helper: {variable}")
-          for module in ("openpyxl", "pptx", "docx", "pdfplumber", "pypdf"):
+          for module in ("openpyxl", "pptx", "docx", "pdfplumber", "pypdf", "PIL.Image"):
               if importlib.util.find_spec(module) is None:
                   raise SystemExit(f"Missing Python test helper: {module}")
           names = [
               "tests.knowledge_graph.test_source_office.OfficeTests.test_real_sheet_and_slide_layouts_keep_exact_original_and_clean_staging",
               "tests.knowledge_graph.test_source_intake.SourceIntakeCommandTests.test_real_document_pages_review_capture_and_offline_read",
+              "tests.knowledge_graph.test_source_intake.SourceIntakeCommandTests.test_png_source_mcp_requires_delivered_review_and_renders_saved_bytes_in_new_turn",
           ]
           result = unittest.TextTestRunner(verbosity=2).run(
               unittest.defaultTestLoader.loadTestsFromNames(names)
           )
           if not result.wasSuccessful() or result.testsRun != len(names) or result.skipped:
-              raise SystemExit("Live Office regressions failed or were skipped")
+              raise SystemExit("Office or PNG regressions failed or were skipped")
           '@ | python -
 
   quality:
