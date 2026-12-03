@@ -9,6 +9,10 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Render an exact saved image with named parameters in the source MCP `render_image` tool.
+  Pass a four-integer rectangle for native detail or omit it for an overview.
+  The CLI and older `argv` form also return `invalid_request` for a malformed source URI.
+
 - List one page of a linked Google Drive folder with named inputs in the source
   MCP `list_google` tool. Both named inputs and the existing `argv` form use the
   host's Google connection and task scope. A malformed folder ID now returns

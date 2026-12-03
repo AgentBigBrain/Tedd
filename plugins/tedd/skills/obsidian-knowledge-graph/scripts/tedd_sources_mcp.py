@@ -13,7 +13,7 @@ import argparse
 import time
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import cast
@@ -39,6 +39,7 @@ from tedd_knowledge_graph.source_read_requests import (
     InspectRequest,
     ListGoogleRequest,
     LookupRequest,
+    RenderImageRequest,
     ScopedSourceRequest,
     SourceReadRequest,
 )
@@ -102,10 +103,14 @@ class SourceOperations:
             svg_renderer is not None and reader_python is None
         ):
             raise SourceArchiveError("capability_unavailable")
-        self._svg_renderer, self._svg_font = svg_renderer, svg_font
         if av1_validator is not None and reader_python is None:
             raise SourceArchiveError("capability_unavailable")
-        self._av1_validator = av1_validator
+        self._image_reader = IntakeHelpers(
+            reader_python=_path_argument(reader_python),
+            svg_renderer=_path_argument(svg_renderer),
+            svg_font=_path_argument(svg_font),
+            av1_validator=_path_argument(av1_validator),
+        )
         if (office_converter is None) != (office_work_root is None) or (
             office_converter is not None and (reader_python is None or renderer is None)
         ):
@@ -184,11 +189,8 @@ class SourceOperations:
         from tedd_sources import intake_file_request
 
         page = args.document_page
-        helpers = IntakeHelpers(
-            reader_python=_path_argument(self._reader_python),
-            svg_renderer=_path_argument(self._svg_renderer),
-            svg_font=_path_argument(self._svg_font),
-            av1_validator=_path_argument(self._av1_validator),
+        helpers = replace(
+            self._image_reader,
             renderer=_path_argument(self._renderer) if page is not None else None,
             office_converter=_path_argument(self._office_converter) if page is not None else None,
             office_work_root=_path_argument(self._office_work_root) if page is not None else None,
@@ -221,9 +223,9 @@ class SourceOperations:
             or args.av1_validator is not None
         ):
             raise SourceArchiveError("scope_denied")
-        args.svg_renderer = _path_argument(self._svg_renderer)
-        args.svg_font = _path_argument(self._svg_font)
-        args.av1_validator = _path_argument(self._av1_validator)
+        args.svg_renderer = self._image_reader.svg_renderer
+        args.svg_font = self._image_reader.svg_font
+        args.av1_validator = self._image_reader.av1_validator
 
     def _office_helpers(self, args: argparse.Namespace) -> None:
         if args.office_converter is not None or args.office_work_root is not None:
@@ -263,7 +265,6 @@ class SourceOperations:
 
     # Apply each command's checks in order so a refusal keeps its original cause.
     _HELPER_RULES = {
-        "render-image": (_image_helpers, _reader_helper),
         "render-document": (_office_helpers, _document_renderer, _reader_helper),
         "owner-view": (_image_helpers, _office_helpers, _viewer_helpers),
         "import-exports": (_reader_helper,),
@@ -414,6 +415,14 @@ class SourceOperations:
     ) -> CommandRequest | CheckMemoryRequest:
         if command == "lookup":
             return self.lookup_request(arguments)
+        if command == "render-image":
+            if isinstance(arguments, dict):
+                return RenderImageRequest.from_named(
+                    self._config, arguments, host_helpers=self._image_reader
+                )
+            return RenderImageRequest.from_cli(
+                self._parse(command, arguments), host_helpers=self._image_reader
+            )
         if command == "inspect":
             if isinstance(arguments, dict):
                 return InspectRequest.from_named(self._config, arguments)

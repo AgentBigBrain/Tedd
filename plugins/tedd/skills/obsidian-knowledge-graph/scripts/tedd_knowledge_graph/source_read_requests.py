@@ -5,7 +5,7 @@ from __future__ import annotations
 from argparse import Namespace
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar, Literal, TypedDict
+from typing import TYPE_CHECKING, ClassVar, Literal, TypedDict, cast
 
 from .source_contracts import (
     DEFAULT_INSPECT_CHARS,
@@ -17,6 +17,7 @@ from .source_contracts import (
     parse_source_uri,
     positive,
 )
+from .source_intake import IntakeHelpers
 from .v4_application_contracts import GraphReadSession, JsonObject
 
 if TYPE_CHECKING:
@@ -134,6 +135,13 @@ class LookupRequest(ScopedSourceRequest):
         )
 
 
+def _request_ref(uri: str) -> SourceRef:
+    try:
+        return parse_source_uri(uri)
+    except SourceArchiveError as error:
+        raise SourceArchiveError("invalid_request") from error
+
+
 @dataclass(frozen=True, kw_only=True)
 class InspectRequest(ScopedSourceRequest):
     command: ClassVar[Literal["inspect"]] = "inspect"
@@ -143,11 +151,10 @@ class InspectRequest(ScopedSourceRequest):
     @classmethod
     def _from_fields(cls, scope: _ScopeFields, uri: str, budget: object) -> InspectRequest:
         try:
-            ref = parse_source_uri(uri)
             max_chars = positive(budget, maximum=MAX_INSPECT_CHARS)
         except SourceArchiveError as error:
             raise SourceArchiveError("invalid_request") from error
-        return cls(**scope, source_ref=ref, max_chars=max_chars)
+        return cls(**scope, source_ref=_request_ref(uri), max_chars=max_chars)
 
     @classmethod
     def from_cli(cls, args: Namespace) -> InspectRequest:
@@ -189,9 +196,6 @@ class ListGoogleRequest(ScopedSourceRequest):
         )
 
 
-SourceReadRequest = LookupRequest | InspectRequest
-
-
 @dataclass(frozen=True, kw_only=True)
 class CheckMemoryRequest(ScopedSourceRequest):
     record_id: str
@@ -230,3 +234,68 @@ class CheckMemoryRequest(ScopedSourceRequest):
             max_chars=integer(values.get("max_chars", 12_000)),
             max_versions=integer(values.get("max_versions", 5)),
         )
+
+
+@dataclass(frozen=True, kw_only=True)
+class RenderImageRequest(ScopedSourceRequest):
+    command: ClassVar[Literal["render-image"]] = "render-image"
+    source_ref: SourceRef
+    image_rectangle: tuple[int, int, int, int] | None
+    image_view: str
+    helpers: IntakeHelpers
+
+    @classmethod
+    def from_cli(
+        cls, args: Namespace, *, host_helpers: IntakeHelpers | None = None
+    ) -> RenderImageRequest:
+        helpers = IntakeHelpers(
+            reader_python=args.reader_python,
+            av1_validator=args.av1_validator,
+            svg_renderer=args.svg_renderer,
+            svg_font=args.svg_font,
+        )
+        if host_helpers is not None and helpers != IntakeHelpers():
+            raise SourceArchiveError("scope_denied")
+        return cls(
+            **_cli_scope(args),
+            source_ref=_request_ref(args.source_uri),
+            image_rectangle=tuple(args.image_rectangle)
+            if args.image_rectangle is not None
+            else None,
+            image_view=args.image_view,
+            helpers=helpers if host_helpers is None else host_helpers,
+        )
+
+    @classmethod
+    def from_named(
+        cls, config: Path, values: JsonObject, *, host_helpers: IntakeHelpers
+    ) -> RenderImageRequest:
+        scope = _named_scope(
+            config,
+            values,
+            extra_required=("source_uri",),
+            optional=("image_rectangle", "image_view"),
+        )
+        rectangle = None
+        if "image_rectangle" in values:
+            coords = values["image_rectangle"]
+            if (
+                not isinstance(coords, list)
+                or len(coords) != 4
+                or any(type(coord) is not int for coord in coords)
+            ):
+                raise SourceArchiveError("invalid_request")
+            rectangle = cast(tuple[int, int, int, int], tuple(coords))
+        view = values.get("image_view", "presentation")
+        if not isinstance(view, str) or view not in ("presentation", "reconstruction"):
+            raise SourceArchiveError("invalid_request")
+        return cls(
+            **scope,
+            source_ref=_request_ref(_string(values["source_uri"])),
+            image_rectangle=rectangle,
+            image_view=view,
+            helpers=host_helpers,
+        )
+
+
+SourceReadRequest = LookupRequest | InspectRequest | RenderImageRequest
