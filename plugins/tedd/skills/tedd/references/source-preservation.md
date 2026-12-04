@@ -344,8 +344,8 @@ Office intake call to inspect one page before saving. Repeat for the pages neede
 to check the evidence. Rendering alone does not approve preservation; the same
 exact-byte visual review and retention requirements still apply.
 
-For a saved Office source, source MCP `render_document`<!-- mcp:source --> accepts its exact
-`--source-uri`, `--document-page` and session/scope flags. It reads the archived
+To render a saved Office page, give `render_document`<!-- mcp:source --> its exact `source_uri`<!-- mcp:source.render_document -->, the one-based `document_page`<!-- mcp:source.render_document -->
+and the six task and scope fields. The older flag array uses `--source-uri` and `--document-page`. It reads the archived
 original, even if the external file was deleted. The response names the selected
 page and page count separately from the original source reference. That page is
 a **LibreOffice rendering**, not a saved Office page anchor or a new original.

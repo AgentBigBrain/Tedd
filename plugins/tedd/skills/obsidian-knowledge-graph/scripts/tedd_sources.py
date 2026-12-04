@@ -75,6 +75,7 @@ from tedd_knowledge_graph.source_read_requests import (
     InspectRequest,
     ListGoogleRequest,
     LookupRequest,
+    RenderDocumentRequest,
     RenderImageRequest,
     SourceReadRequest,
 )
@@ -1213,7 +1214,7 @@ def _render_office_png(payload: bytes, kind: str, selected: SourceUnit, reader: 
 
 def _office_document_page(
     archive: Archive,
-    args: argparse.Namespace | IntakeFileRequest,
+    args: argparse.Namespace | IntakeFileRequest | RenderDocumentRequest,
     payload: bytes,
     kind: str,
     host: SourceHost | None,
@@ -1238,7 +1239,7 @@ def _office_document_page(
     require_worker_boundary()
     from tedd_knowledge_graph.source_office_host import document_page
 
-    helpers = args.helpers if isinstance(args, IntakeFileRequest) else args
+    helpers = args if isinstance(args, argparse.Namespace) else args.helpers
     page = args.document_page
     if (
         page is None
@@ -1266,9 +1267,10 @@ def _office_document_page(
 
 
 def render_document(
-    archive: Archive, args: argparse.Namespace, host: SourceHost | None
+    archive: Archive, args: RenderDocumentRequest, host: SourceHost | None
 ) -> dict[str, object]:
-    ref = parse_source_uri(args.source_uri)
+    """Render the requested page and recheck its source before returning the pixels."""
+    ref = args.source_ref
     payload, kind = archive.office_document(ref)
     result = _office_document_page(archive, args, payload, kind, host)
     archive.verify_refs((ref,), operation="render")
@@ -1457,14 +1459,14 @@ def _execute(
                 if len(encode(inspection).decode("utf-8")) + 1 > args.max_chars:
                     raise SourceArchiveError("limit_exceeded")
                 return inspection
+            if isinstance(args, RenderDocumentRequest):
+                return render_document(archive, args, host)
             if isinstance(args, RenderImageRequest):
                 return render_image(archive, args, host)
             if isinstance(args, IntakeFileRequest) or args.command.startswith("capture-"):
                 return capture(archive, args, scope, session, host=host)
             if args.command == "render-page":
                 return render_page(archive, args, host)
-            if args.command == "render-document":
-                return render_document(archive, args, host)
             if args.command == "recover":
                 archive.recover()
                 return {"status": "recovered"}
@@ -1569,7 +1571,9 @@ def execute(
         return _read_source(InspectRequest.from_cli(args), host)
     if args.command == "render-image":
         return _read_source(RenderImageRequest.from_cli(args), host)
-    if args.command in ("render-page", "render-document"):
+    if args.command == "render-document":
+        return _read_source(RenderDocumentRequest.from_cli(args), host)
+    if args.command == "render-page":
         return _read_source(args, host)
     return _execute(args, host=host)
 
@@ -1627,7 +1631,7 @@ def _read_source(
         else:
             ref = (
                 args.source_ref
-                if isinstance(args, (InspectRequest, RenderImageRequest))
+                if isinstance(args, SourceReadRequest)
                 else parse_source_uri(args.source_uri)
             )
             refs = (ref,)

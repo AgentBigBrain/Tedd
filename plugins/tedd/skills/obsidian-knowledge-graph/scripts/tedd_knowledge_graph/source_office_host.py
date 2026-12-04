@@ -64,6 +64,7 @@ def document_page(
     """Parent-owned private staging and process-tree lifetime for one selected page."""
     from tedd_knowledge_graph import source_files
     from tedd_knowledge_graph.source_contracts import (
+        MAX_DOCUMENT_PAGE,
         READING_BYTES,
         SourceArchiveError,
         decoded_png,
@@ -73,7 +74,7 @@ def document_page(
     )
     from tedd_knowledge_graph.source_macos_host import require_worker_boundary
 
-    positive(page, maximum=256)
+    positive(page, maximum=MAX_DOCUMENT_PAGE)
     if kind not in ("docx", "xlsx", "pptx") or len(payload) > 64 * 1024**2:
         raise SourceArchiveError("source_unavailable")
     if any(not path.is_absolute() or not path.is_file() for path in (reader, converter, renderer)):
@@ -175,7 +176,7 @@ def document_page(
                 or result.get("resources") != "bounded"
             ):
                 raise SourceArchiveError()
-            if page > positive(result.get("page_count"), maximum=256):
+            if page > positive(result.get("page_count"), maximum=MAX_DOCUMENT_PAGE):
                 raise SourceArchiveError()
             decoded_png(result)
             return result
@@ -402,12 +403,17 @@ def render_document(
     The parent owns process-tree termination and cleanup even on worker timeout.
     """
     from tedd_knowledge_graph import source_files, source_pdf_host
-    from tedd_knowledge_graph.source_contracts import SourceArchiveError, digest, positive
+    from tedd_knowledge_graph.source_contracts import (
+        MAX_DOCUMENT_PAGE,
+        SourceArchiveError,
+        digest,
+        positive,
+    )
     from tedd_knowledge_graph.source_macos_host import require_worker_boundary
     from tedd_knowledge_graph.source_office import read_office
 
     require_worker_boundary()
-    positive(page, maximum=256)
+    positive(page, maximum=MAX_DOCUMENT_PAGE)
     reading = read_office(payload, kind, inspect_image=inspect_image, for_rendering=True)
     if any(not path.is_absolute() or not path.is_file() for path in (converter, renderer)):
         raise SourceArchiveError("capability_unavailable")
@@ -487,7 +493,7 @@ def render_document(
     screened = source_pdf_host.extract(pdf)
     if screened.get("status") != "text_screened":
         raise SourceArchiveError(str(screened.get("status", "capability_unavailable")))
-    count = positive(screened.get("page_count"), maximum=256)
+    count = positive(screened.get("page_count"), maximum=MAX_DOCUMENT_PAGE)
     if page > count:
         raise SourceArchiveError("source_unavailable")
     rendered = source_pdf_host.render(pdf, page, renderer)

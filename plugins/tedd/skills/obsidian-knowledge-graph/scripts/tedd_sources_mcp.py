@@ -39,6 +39,7 @@ from tedd_knowledge_graph.source_read_requests import (
     InspectRequest,
     ListGoogleRequest,
     LookupRequest,
+    RenderDocumentRequest,
     RenderImageRequest,
     ScopedSourceRequest,
     SourceReadRequest,
@@ -231,8 +232,8 @@ class SourceOperations:
             office_work_root=_path_argument(self._office_work_root) if page is not None else None,
         )
         request = intake_file_request(args, host_helpers=helpers)
-        if page is not None and self._reader is None and self._office_converter is None:
-            raise SourceArchiveError("capability_unavailable")
+        if page is not None:
+            self._require_document_reader()
         turn.authorize_local(request.input)
         return request
 
@@ -283,23 +284,42 @@ class SourceOperations:
         if args.office_converter is not None or args.office_work_root is not None:
             raise SourceArchiveError("scope_denied")
         if args.document_page is not None:
-            if self._reader is None and (
-                self._office_converter is None or self._office_work_root is None
-            ):
-                raise SourceArchiveError("capability_unavailable")
+            self._require_document_reader()
             args.office_converter = _path_argument(self._office_converter)
             args.office_work_root = _path_argument(self._office_work_root)
 
-    def _document_renderer(self, args: argparse.Namespace) -> None:
-        """Reject a caller-selected renderer before binding the host setting for a page.
+    def _require_document_reader(self) -> None:
+        """Raise ``capability_unavailable`` unless the host has a reader or Office converter."""
+        if self._reader is None and self._office_converter is None:
+            raise SourceArchiveError("capability_unavailable")
 
-        Raises:
-            SourceArchiveError: ``scope_denied`` if the caller supplied a renderer.
+    def _render_document_request(self, arguments: list[str] | JsonObject) -> RenderDocumentRequest:
+        """Bind a page request to the host's Office helpers.
+
+        Named helper fields raise ``invalid_request``. With argv, caller-supplied
+        helper paths raise ``scope_denied``. If the host lacks a reader or converter,
+        ``capability_unavailable`` takes precedence over renderer or interpreter overrides.
         """
-        if args.renderer is not None:
+        request = (
+            RenderDocumentRequest.from_named(self._config, arguments)
+            if isinstance(arguments, dict)
+            else RenderDocumentRequest.from_cli(self._parse("render-document", arguments))
+        )
+        helpers = request.helpers
+        if helpers.office_converter is not None or helpers.office_work_root is not None:
             raise SourceArchiveError("scope_denied")
-        if args.document_page is not None:
-            args.renderer = str(self._renderer)
+        self._require_document_reader()
+        if helpers.renderer is not None or helpers.reader_python is not None:
+            raise SourceArchiveError("scope_denied")
+        return replace(
+            request,
+            helpers=IntakeHelpers(
+                reader_python=_path_argument(self._reader_python),
+                renderer=_path_argument(self._renderer),
+                office_converter=_path_argument(self._office_converter),
+                office_work_root=_path_argument(self._office_work_root),
+            ),
+        )
 
     def _reader_helper(self, args: argparse.Namespace) -> None:
         """Bind the host reader interpreter or raise SourceArchiveError with ``scope_denied``.
@@ -332,7 +352,6 @@ class SourceOperations:
 
     # Apply each command's checks in order so a refusal keeps its original cause.
     _HELPER_RULES = {
-        "render-document": (_office_helpers, _document_renderer, _reader_helper),
         "owner-view": (_image_helpers, _office_helpers, _viewer_helpers),
         "import-exports": (_reader_helper,),
     }
@@ -508,7 +527,7 @@ class SourceOperations:
     ) -> CommandRequest | CheckMemoryRequest:
         """Build one source command request with the host's configuration and helper policy.
 
-        Lookup, image rendering, inspection, evidence checking and Google folder
+        Lookup, image and document rendering, inspection, evidence checking and Google folder
         listing accept named fields or CLI arguments. Other commands use CLI arguments.
         File intake also checks the input against this turn's local selection.
 
@@ -517,6 +536,8 @@ class SourceOperations:
         """
         if command == "lookup":
             return self.lookup_request(arguments)
+        if command == "render-document":
+            return self._render_document_request(arguments)
         if command == "render-image":
             if isinstance(arguments, dict):
                 return RenderImageRequest.from_named(
