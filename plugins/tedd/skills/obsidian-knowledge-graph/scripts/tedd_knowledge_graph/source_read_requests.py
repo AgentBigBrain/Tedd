@@ -12,8 +12,8 @@ archive it is given, nothing here reads the archive, authorizes a read or contac
 provider. Callers do that.
 
 The request classes are ``LookupRequest``, ``InspectRequest``, ``ListGoogleRequest``,
-``CheckMemoryRequest`` and ``RenderImageRequest``; ``ScopedSourceRequest`` holds the
-fields they share.
+``CheckMemoryRequest``, ``RenderImageRequest`` and ``RenderDocumentRequest``.
+``ScopedSourceRequest`` holds the fields they share.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, ClassVar, Literal, TypedDict, cast
 from .source_contracts import (
     DEFAULT_INSPECT_CHARS,
     GOOGLE_RESOURCE_ID,
+    MAX_DOCUMENT_PAGE,
     MAX_INSPECT_CHARS,
     SourceArchiveError,
     SourceDiscovery,
@@ -181,6 +182,13 @@ def _request_ref(uri: str) -> SourceRef:
         raise SourceArchiveError("invalid_request") from error
 
 
+def _request_positive(value: object, *, maximum: int) -> int:
+    try:
+        return positive(value, maximum=maximum)
+    except SourceArchiveError as error:
+        raise SourceArchiveError("invalid_request") from error
+
+
 @dataclass(frozen=True, kw_only=True)
 class InspectRequest(ScopedSourceRequest):
     """Request to read one saved source, named by its source URI, within a character budget.
@@ -197,10 +205,7 @@ class InspectRequest(ScopedSourceRequest):
 
     @classmethod
     def _from_fields(cls, scope: _ScopeFields, uri: str, budget: object) -> InspectRequest:
-        try:
-            max_chars = positive(budget, maximum=MAX_INSPECT_CHARS)
-        except SourceArchiveError as error:
-            raise SourceArchiveError("invalid_request") from error
+        max_chars = _request_positive(budget, maximum=MAX_INSPECT_CHARS)
         return cls(**scope, source_ref=_request_ref(uri), max_chars=max_chars)
 
     @classmethod
@@ -410,4 +415,42 @@ class RenderImageRequest(ScopedSourceRequest):
         )
 
 
-SourceReadRequest = LookupRequest | InspectRequest | RenderImageRequest
+@dataclass(frozen=True, kw_only=True)
+class RenderDocumentRequest(ScopedSourceRequest):
+    """Render one numbered page from the saved Office source identified by its URI."""
+
+    command: ClassVar[Literal["render-document"]] = "render-document"
+    source_ref: SourceRef
+    document_page: int
+    helpers: IntakeHelpers
+
+    @classmethod
+    def from_cli(cls, args: Namespace) -> RenderDocumentRequest:
+        """Read the selected page and conversion settings from parsed CLI arguments."""
+        return cls(
+            **_cli_scope(args),
+            source_ref=_request_ref(args.source_uri),
+            document_page=_request_positive(args.document_page, maximum=MAX_DOCUMENT_PAGE),
+            helpers=IntakeHelpers(
+                reader_python=args.reader_python,
+                renderer=args.renderer,
+                office_converter=args.office_converter,
+                office_work_root=args.office_work_root,
+            ),
+        )
+
+    @classmethod
+    def from_named(cls, config: Path, values: JsonObject) -> RenderDocumentRequest:
+        """Require a saved source URI and a one-based page. The host supplies the helpers."""
+        scope = _named_scope(
+            config, values, extra_required=("source_uri", "document_page"), optional=()
+        )
+        return cls(
+            **scope,
+            source_ref=_request_ref(_string(values["source_uri"])),
+            document_page=_request_positive(values["document_page"], maximum=MAX_DOCUMENT_PAGE),
+            helpers=IntakeHelpers(),
+        )
+
+
+SourceReadRequest = LookupRequest | InspectRequest | RenderImageRequest | RenderDocumentRequest

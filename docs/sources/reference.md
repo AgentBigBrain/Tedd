@@ -216,6 +216,13 @@ negative coordinates, zero area, reversed edges, or edges outside the oriented i
 returns `invalid_request`. An in-bounds crop wider or taller than 2,048 pixels
 returns `limit_exceeded`.
 
+To read a page from a saved Office document, call `render_document`<!-- mcp:source -->
+with the six task and scope fields, the saved `source_uri`<!-- mcp:source.render_document -->
+and an integer `document_page`<!-- mcp:source.render_document --> from 1 to 256.
+The host supplies the Office reader and returns the page as a PNG. An invalid URI
+or a page outside this range returns `invalid_request`. A valid page number beyond
+the end of the document returns `source_unavailable` on the conversion route.
+
 Configuration and helper executables are fixed
 by the host. `acknowledge_review`<!-- mcp:source --> instead takes a
 `review_id`<!-- mcp:source.acknowledge_review -->; `disconnect_google`<!-- mcp:source --> and `reconnect_google`<!-- mcp:source --> take empty objects and

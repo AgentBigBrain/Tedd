@@ -9,6 +9,11 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Render a numbered page of a saved Office document with named inputs in the source
+  MCP `render_document` tool. The existing `argv` form still works. A malformed
+  source URI or a page outside 1 to 256 now returns `invalid_request` in both
+  forms and on the command line.
+
 - Render an exact saved image with named parameters in the source MCP `render_image` tool.
   Pass a four-integer rectangle for native detail or omit it for an overview.
   Named inputs, the CLI, and the older `argv` form return `invalid_request` for a

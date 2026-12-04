@@ -731,7 +731,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
         )
 
     @staticmethod
-    def _render_image_inputs(uri: str) -> JsonObject:
+    def _source_read_inputs(uri: str) -> JsonObject:
         return {
             "consumer_id": "consumer",
             "producer_agent_id": "agent",
@@ -749,7 +749,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
 
         self._start_source_endpoint()
         uri = f"tedd-source://{'a' * 32}/{'b' * 64}/{'c' * 64}#u1"
-        named = self._render_image_inputs(uri)
+        named = self._source_read_inputs(uri)
         schema = self._tool_schema("render_image")
         props = schema["properties"]
         assert isinstance(props, dict)
@@ -864,7 +864,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
                 )
                 forms: tuple[JsonObject, ...] = (
                     {"argv": [*flags]},
-                    {**self._render_image_inputs(uri), "image_rectangle": [*coords]},
+                    {**self._source_read_inputs(uri), "image_rectangle": [*coords]},
                 )
                 for form in forms:
                     self.assertEqual(
@@ -904,7 +904,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
             *(str(saved[k]) for k in ("archive_id", "scope_id", "manifest_sha256", "anchor_id"))
         ).as_uri()
         flags = ["--source-uri", uri, *fixture.session]
-        named = self._render_image_inputs(uri)
+        named = self._source_read_inputs(uri)
         self._begin_source_turn("render")
         with mock.patch.object(
             tedd_sources, "host_reading_response", return_value=_image_response(rendered=True)
@@ -963,7 +963,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
             self.assertEqual(fixture.invoke("render-image", *argv, success=False), expected)
             forms: tuple[JsonObject, JsonObject] = (
                 {"argv": [*argv]},
-                self._render_image_inputs(selected),
+                self._source_read_inputs(selected),
             )
             for arguments in forms:
                 with self.subTest(uri=selected, status=status, form=list(arguments)):
@@ -973,7 +973,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
                         result["content"], [{"type": "text", "text": encode(expected).decode()}]
                     )
 
-        wrong_task = {**self._render_image_inputs(uri), "task_id": "other-task"}
+        wrong_task = {**self._source_read_inputs(uri), "task_id": "other-task"}
         denied = self._source_call("render_image", wrong_task)
         self.assertEqual(denied["structuredContent"], {"status": "scope_denied"})
         self.assertEqual(denied["content"], [{"type": "text", "text": '{"status":"scope_denied"}'}])
@@ -1844,7 +1844,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
                 *self.fixture.session,
             ]
             detail: JsonObject = {
-                **self._render_image_inputs(uri),
+                **self._source_read_inputs(uri),
                 "image_rectangle": [2, 1, 6, 3],
                 "image_view": "presentation",
             }
@@ -1974,7 +1974,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
         deliveries: tuple[tuple[str, JsonObject], ...] = (
             ("intake_file", {"argv": [*argv, "--review-only", "--image-unit", "1"]}),
             ("render_image", {"argv": ["--source-uri", reference.as_uri(), *fixture.session]}),
-            ("render_image", self._render_image_inputs(reference.as_uri())),
+            ("render_image", self._source_read_inputs(reference.as_uri())),
         )
         for name, arguments in deliveries:
             with self.subTest(delivery=name):
@@ -3224,26 +3224,136 @@ class SourceIntakeCommandTests(unittest.TestCase):
                     {"status": "invalid_request"},
                 )
 
+    def test_render_document_advertises_its_page_and_refuses_malformed_fields(self) -> None:
+        import tedd_sources
+        from tedd_knowledge_graph.source_read_requests import RenderDocumentRequest
+
+        self._start_source_endpoint()
+        uri = f"tedd-source://{'a' * 32}/{'b' * 64}/{'c' * 64}#u1"
+        named: JsonObject = {**self._source_read_inputs(uri), "document_page": 1}
+        schema = self._tool_schema("render_document")
+        props = schema["properties"]
+        assert isinstance(props, dict)
+        self.assertEqual(set(props), named.keys() | {"argv"})
+        page, argv = props["document_page"], props["argv"]
+        assert isinstance(page, dict) and isinstance(argv, dict)
+        self.assertEqual((page["type"], page["minimum"], page["maximum"]), ("integer", 1, 256))
+        self.assertIs(argv["deprecated"], True)
+        for key in (*named, "argv"):
+            field = props[key]
+            assert isinstance(field, dict)
+            if key in {"subject_id", "argv"}:
+                self.assertEqual((field["type"], field["maxItems"]), ("array", 64))
+                self.assertEqual(field["items"], {"type": "string", "maxLength": 8192})
+            elif key != "document_page":
+                self.assertEqual((field["type"], field["maxLength"]), ("string", 8192))
+        forms = schema["oneOf"]
+        assert isinstance(forms, list) and isinstance(forms[0], dict)
+        required = forms[0]["required"]
+        assert isinstance(required, list)
+        self.assertCountEqual(required, named)
+        self.assertIs(schema["additionalProperties"], False)
+        self.assertEqual(forms[0]["not"], {"required": ["argv"]})
+        self.assertIn({"required": ["argv"], "maxProperties": 1}, forms)
+        config = self.fixture.config
+        cli = tedd_sources.parser().parse_args(
+            [
+                "--config",
+                str(config),
+                "render-document",
+                *self.fixture.session,
+                "--subject-id",
+                "second",
+                "--source-uri",
+                uri,
+                "--document-page",
+                "256",
+            ]
+        )
+        request = RenderDocumentRequest.from_named(
+            config, {**named, "subject_id": ["entity_task", "second"], "document_page": 256}
+        )
+        self.assertEqual(request, RenderDocumentRequest.from_cli(cli))
+        self.assertEqual(request.subject_ids, ("entity_task", "second"))
+        malformed: list[JsonObject] = [
+            {k: v for k, v in named.items() if k != key} for key in named
+        ]
+        for key, value in (
+            ("document_page", True),
+            ("document_page", 1.5),
+            ("document_page", "1"),
+            ("source_uri", None),
+            ("argv", []),
+            ("config", "unknown"),
+        ):
+            malformed.append({**named, key: value})
+        for helper in ("reader_python", "renderer", "office_converter", "office_work_root"):
+            malformed.append({**named, helper: "caller"})
+        for arguments in malformed:
+            with self.subTest(arguments=arguments):
+                self.assertEqual(
+                    self._source_call("render_document", arguments)["structuredContent"],
+                    {"status": "invalid_request"},
+                )
+        for uri_input, page_input in ((uri, 0), (uri, 257), ("bad-uri", 1)):
+            with self.subTest(uri=uri_input, page=page_input):
+                flags = [
+                    *self.fixture.session,
+                    "--source-uri",
+                    uri_input,
+                    "--document-page",
+                    str(page_input),
+                ]
+                expected = {"status": "invalid_request"}
+                self.assertEqual(
+                    self.fixture.invoke("render-document", *flags, success=False), expected
+                )
+                self.assertEqual(
+                    self._source_call("render_document", {"argv": [*flags]})["structuredContent"],
+                    expected,
+                )
+                self.assertEqual(
+                    self._source_call(
+                        "render_document",
+                        {**self._source_read_inputs(uri_input), "document_page": page_input},
+                    )["structuredContent"],
+                    expected,
+                )
+        for page_input in (1, 256):
+            with self.subTest(valid_page=page_input):
+                self.assertEqual(
+                    self._source_call("render_document", {**named, "document_page": page_input})[
+                        "structuredContent"
+                    ],
+                    {"status": "capability_unavailable"},
+                )
+
+    def _save_office_source(self, payload: bytes) -> str:
+        import tedd_sources
+        from tedd_knowledge_graph.source_contracts import SourceRef
+
+        fixture = self.fixture
+        capture = fixture._document_args("docx", payload)
+        fixture.invoke("configure", "--allow-local-documents", *fixture.session)
+        args = tedd_sources.parser().parse_args(["--config", str(fixture.config), *capture])
+        with mock.patch.object(tedd_sources, "office_reading", self.in_process_office_reading):
+            saved = tedd_sources.execute_cli(args)
+        ref = saved["ref"]
+        assert isinstance(ref, dict)
+        return SourceRef(**ref).as_uri()
+
     def test_render_document_cli_and_mcp_deliver_the_same_saved_page(self) -> None:
         import json
         from contextlib import redirect_stdout
 
         import tedd_sources
-        from tedd_knowledge_graph.source_contracts import SourceRef
 
         from tests.knowledge_graph.test_source_office import png_image, word_document
 
         fixture = self.fixture
         payload, png = word_document(), png_image()
-        capture = fixture._document_args("docx", payload)
-        fixture.invoke("configure", "--allow-local-documents", *fixture.session)
-        parser = tedd_sources.parser()
+        uri = self._save_office_source(payload)
         config = ["--config", str(fixture.config)]
-        with mock.patch.object(tedd_sources, "office_reading", self.in_process_office_reading):
-            saved = tedd_sources.execute_cli(parser.parse_args([*config, *capture]))
-        ref = saved["ref"]
-        assert isinstance(ref, dict)
-        uri = SourceRef(**ref).as_uri()
         root = fixture.root / "conversion"
         reader = Path(sys.executable)
         converter = fixture.root / "office-converter"
@@ -3285,6 +3395,8 @@ class SourceIntakeCommandTests(unittest.TestCase):
                 output.seek(0)
                 expected = json.load(output)
             result = self._source_call("render_document", {"argv": [*argv]})
+            named = {**self._source_read_inputs(uri), "document_page": 2}
+            self.assertEqual(self._source_call("render_document", named), result)
             if sys.platform == "darwin":
                 self.assertEqual(code, 1)
                 self.assertTrue(result["isError"])
@@ -3307,7 +3419,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
                     work_root=root,
                     cancelled=mock.ANY,
                 )
-                self.assertEqual(render.call_args_list, [expected_call, expected_call])
+                self.assertEqual(render.call_args_list, [expected_call] * 3)
                 content = result["content"]
                 assert isinstance(content, list)
                 self.assertEqual(
@@ -3319,6 +3431,64 @@ class SourceIntakeCommandTests(unittest.TestCase):
                     [{"type": "image", "mimeType": "image/png", "data": encoded}],
                 )
         self.assertEqual((self.archive_bytes(), fixture.store.read_bytes()), before)
+        for flag in ("--reader-python", "--renderer", "--office-converter", "--office-work-root"):
+            with self.subTest(flag=flag):
+                self.assertEqual(
+                    self._source_call("render_document", {"argv": [*argv, flag, "caller"]})[
+                        "structuredContent"
+                    ],
+                    {"status": "scope_denied"},
+                )
+
+    def test_render_document_withholds_cancelled_out_of_scope_and_damaged_pages(self) -> None:
+        from tedd_knowledge_graph.source_reader_contracts import ReaderRequest
+
+        from tests.knowledge_graph.test_source_office import png_image, word_document
+
+        fixture = self.fixture
+        payload = word_document()
+        uri = self._save_office_source(payload)
+        named = {**self._source_read_inputs(uri), "document_page": 2}
+        argv = [*fixture.session, "--source-uri", uri, "--document-page", "2"]
+        forms: tuple[JsonObject, ...] = (named, {"argv": [*argv]})
+
+        def render_then_cancel(
+            request: ReaderRequest, original: bytes, event: threading.Event | None
+        ) -> dict[str, object]:
+            self.assertEqual((request, original), (ReaderRequest("docx-page", 2), payload))
+            assert event is not None
+            event.set()
+            return {"page": 2, "png_base64": base64.b64encode(png_image()).decode("ascii")}
+
+        reader = mock.Mock()
+        reader.read.side_effect = render_then_cancel
+        self._serve(SourceOperations(fixture.config, reader=reader))
+
+        def assert_refused(arguments: JsonObject, status: str) -> None:
+            reply = self._source_call("render_document", arguments)
+            self.assertTrue(reply["isError"])
+            self.assertEqual(reply["structuredContent"], {"status": status})
+            self.assertEqual(
+                reply["content"],
+                [{"type": "text", "text": encode({"status": status}).decode("utf-8")}],
+            )
+
+        assert_refused({**named, "subject_id": ["elsewhere"]}, "scope_denied")
+        assert_refused({"argv": [*argv, "--subject-id", "elsewhere"]}, "scope_denied")
+
+        for index, arguments in enumerate(forms):
+            self._begin_source_turn(f"cancel-document-{index}")
+            assert_refused(arguments, "scope_denied")
+        self.assertEqual(reader.read.call_count, 2)
+
+        self._begin_source_turn("damaged-document")
+        manifest = next(fixture.archive_root.rglob(parse_source_uri(uri).manifest_sha256))
+        source_files.write_bytes(manifest, b"damaged synthetic manifest", overwrite=True)
+        for arguments in forms:
+            assert_refused(arguments, "source_corrupt")
+        self.assertEqual(
+            fixture.invoke("render-document", *argv, success=False), {"status": "source_corrupt"}
+        )
 
     def test_cli_skip_never_reads_a_missing_source_or_publishes_history(self) -> None:
         fixture = self.fixture

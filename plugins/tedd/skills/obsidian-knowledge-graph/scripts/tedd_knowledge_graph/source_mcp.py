@@ -21,6 +21,7 @@ from urllib.request import url2pathname
 from .source_contracts import (
     DEFAULT_INSPECT_CHARS,
     GOOGLE_RESOURCE_ID,
+    MAX_DOCUMENT_PAGE,
     MAX_GOOGLE_ID_CHARS,
     MAX_INSPECT_CHARS,
     SourceArchiveError,
@@ -534,6 +535,18 @@ _READ_SCHEMAS = {
             },
         }
     ),
+    "render_document": _read_schema(
+        {
+            "source_uri": _SOURCE_URI,
+            "document_page": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_DOCUMENT_PAGE,
+                "description": "One-based page number in the rendered Office document.",
+            },
+        },
+        required=("source_uri", "document_page"),
+    ),
     "render_image": _read_schema(
         {
             "source_uri": _SOURCE_URI,
@@ -641,6 +654,8 @@ _IMAGE_SELECTOR_DESCRIPTION = (
     "at most 2048 pixels. An overview does not establish readable inspection of small text."
 )
 _COMMAND_DESCRIPTIONS = {
+    "render_document": "Render one page of a saved Office document. Pass its source URI, "
+    "page number and task scope as named inputs, or use the older argv array alone.",
     "render_image": "Render the saved standalone or embedded image at the exact unit anchor. "
     "For detail on a supported standalone image, pass [left, top, right, bottom] as four integers "
     "in image_rectangle. Omit it for an overview. The older argv form is also supported.",
