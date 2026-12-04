@@ -54,6 +54,7 @@ def _records(graph: JsonObject, collection: str) -> list[JsonObject]:
 
 
 def recall_index_path(store_path: Path) -> Path:
+    """Return the recall index path for a store: its file name plus ``.index.sqlite3``."""
     return store_path.with_name(f"{store_path.name}.index.sqlite3")
 
 
@@ -64,6 +65,24 @@ def create_recall_index(
     *,
     dependencies: LegacyQueryIndexDependencies,
 ) -> JsonObject:
+    """Build the SQLite recall index of a valid graph and put it at ``index_path``.
+
+    The index is built in a temporary file in the same directory, set to mode 0600
+    and moved over ``index_path`` through ``dependencies.replace_file_atomically``,
+    so an existing index is replaced. The temporary file is removed when the build
+    fails. Each record from ``dependencies.query.iter_graph_records`` is stored with
+    its search text and a content hash; journal entries and redacted records are
+    left out of the full-text table. The metadata binds the index to
+    ``canonical_digest``, the committed watermark and the index and graph schema
+    versions.
+
+    Returns:
+        A mapping with ``status`` set to ``rebuilt``, the index path, the committed
+        watermark and the record count.
+
+    Raises:
+        ValueError: When the graph fails validation; nothing is written then.
+    """
     query = dependencies.query
     validation = query.validate_graph(graph)
     if not validation["valid"]:
@@ -250,6 +269,12 @@ def read_recall_index_meta(
     *,
     sqlite_readonly_uri: Callable[[Path], str],
 ) -> dict[str, str]:
+    """Return the rows of the index ``meta`` table as a dict of strings.
+
+    Returns:
+        An empty dict when the index file does not exist or SQLite reports an error
+        while reading it.
+    """
     if not index_path.is_file():
         return {}
     try:
@@ -271,6 +296,12 @@ def recall_index_healthy(
     full: bool,
     sqlite_readonly_uri: Callable[[Path], str],
 ) -> bool:
+    """Return whether the index file opens and has every table the queries use.
+
+    False when the file is missing, a required table is absent, the full-text table
+    cannot be read or SQLite reports any other error. With ``full`` set,
+    ``PRAGMA quick_check`` must also answer ``ok``.
+    """
     if not index_path.is_file():
         return False
     required_tables = {
@@ -314,6 +345,18 @@ def ensure_recall_index(
     *,
     dependencies: LegacyQueryIndexDependencies,
 ) -> JsonObject:
+    """Reuse the recall index when it matches the graph, otherwise rebuild it.
+
+    The index is reused, with status ``current``, when ``force`` is false, it is
+    healthy and its metadata records the expected index schema version, graph schema
+    version, ``canonical_digest`` and committed watermark. Otherwise the lock for
+    the index path is taken, the store is loaded again, the same test is repeated
+    and, when it still fails, the index is rebuilt from the reloaded graph.
+
+    Raises:
+        ValueError: When the reloaded store no longer has ``canonical_digest``.
+    """
+
     def metadata_int(metadata: dict[str, str], key: str, default: int = 0) -> int:
         try:
             return int(metadata.get(key, str(default)))
@@ -375,6 +418,21 @@ def indexed_recall_candidates(
     mode: str,
     dependencies: LegacyQueryIndexDependencies,
 ) -> set[str]:
+    """Return the IDs of indexed records that may answer a recall query.
+
+    Candidates are a record whose ID equals the query; entities whose name or alias
+    equals the query after key normalization; and full-text matches on any query
+    token, best first, cut to the larger of 200 and 30 times ``limit`` unless
+    ``exhaustive`` is set. For the entities among them the set also takes in their
+    redirect targets, every record indexed under those entities, and every record
+    indexed under an entity one relation away. In ``review_safe`` mode only
+    relations marked visible for that mode are followed.
+
+    Raises:
+        ValueError: When ``mode`` is neither ``review_safe`` nor ``operator_full``,
+            or when ``expected_canonical_digest`` is given and the index metadata
+            holds a different digest.
+    """
     if mode not in {"review_safe", "operator_full"}:
         raise ValueError("Recall mode must be review_safe or operator_full")
     query = dependencies.query

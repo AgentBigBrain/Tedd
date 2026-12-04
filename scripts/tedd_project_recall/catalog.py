@@ -1,9 +1,9 @@
-"""Frozen synthetic projects that are larger than one recall.
+"""Synthetic project histories for testing how much a bounded recall retrieves.
 
-Every project is generated from fixed text tables and SHA-256 choices, so the
-catalog is identical on every supported interpreter and platform.  Records are
-authored oldest first; the sandbox writes one mutation per record, so position
-in a project is its recency order.
+project_cases builds oversized projects and controls, including a small project
+that fits the default budget. The sandbox seeds the records oldest first, one
+mutation per record. validate_cases checks their judgments and placement.
+full_context measures the authored payloads for comparison with observed reads.
 """
 
 from __future__ import annotations
@@ -333,6 +333,11 @@ class SyntheticProject:
         next_action: str,
         resolved: bool,
     ) -> Placed:
+        """Build a project-owned loop with its checkpoint seven days after creation.
+
+        A resolved loop records its resolution at the same project moment as creation.
+        The search text includes the title, summary, and next action in either state.
+        """
         fields: dict[str, object] = {
             "kind": "open_loop",
             "title": title,
@@ -500,6 +505,11 @@ def _old_decision() -> ProjectCase:
 
 
 def _decisions_over_time() -> ProjectCase:
+    """Build the confirmation case requiring three sign-in decisions from distinct dates.
+
+    The required records cover session expiry, password reset links, and rollout.
+    The case places all three outside the recent recall window.
+    """
     project = SyntheticProject("decisions_over_time", 650)
     sessions = project.decision(
         project.position(6),
@@ -539,6 +549,11 @@ def _decisions_over_time() -> ProjectCase:
 
 
 def _replaced_decision() -> ProjectCase:
+    """Build a case requiring the current cache interval ahead of its stale predecessor.
+
+    The superseded decision keeps its earlier decision date but occupies the slot
+    after the replacement, so recency order alone favors the stale record.
+    """
     project = SyntheticProject("replaced_decision", 300)
     replaced_at = project.position(42)
     current = project.decision(
@@ -573,6 +588,11 @@ def _replaced_decision() -> ProjectCase:
 
 
 def _open_commitment() -> ProjectCase:
+    """Build a critical case requiring the older of three planted open commitments.
+
+    Only the promise to the reviewer answers the question. The two newer open
+    loops concern other people and compete for space in the same project's context.
+    """
     project = SyntheticProject("open_commitment", 250)
     promised = project.loop(
         project.position(22),
@@ -732,12 +752,17 @@ def _placement_holds(case: ProjectCase) -> bool:
 
 
 def validate_cases(cases: Sequence[ProjectCase]) -> None:
-    """Reject ambiguous judgments and projects outside their declared size regime.
+    """Check the project fixtures, retrieval judgments and declared placement.
+
+    Record IDs must be unique within each case. Case, subject and record IDs
+    must be disjoint across cases. The synthetic prefix applies to subject and
+    record IDs. Placement uses fixture order and the lab's size estimates
+    against its standard and default budgets.
 
     Raises:
-        ValueError: If IDs collide or leave the synthetic namespace, a label
-            names an unknown record, an assertion disagrees with its fixture,
-            or required records do not sit where the case's placement says.
+        ValueError: If these ID checks fail, a fixture belongs to another subject,
+            the query or judgments are incomplete, or the partition, replacement
+            pairs, payload assertions or placement disagree with the case.
     """
 
     seen: set[str] = set()
@@ -780,13 +805,11 @@ def validate_cases(cases: Sequence[ProjectCase]) -> None:
 
 
 def full_context(case: ProjectCase) -> FullContext:
-    """Measure handing over every authored record of one project.
+    """Compute the full-project reference from the authored fixture payloads.
 
-    The size is computed from the authored payloads with the lab's canonical
-    serialization.  The run checks that every payload a read returns matches
-    its authored payload, so this equals what full review-safe reads would
-    return for these non-sensitive records.  The project's own entity record
-    is not counted.
+    Count records, canonical JSON characters and evaluator tokens, excluding
+    the project's entity and response envelopes. The run separately compares
+    payloads actually returned by its reads with the corresponding fixtures.
     """
 
     payloads = tuple(canonical_payload_json(item.payload) for item in case.scenario.records)

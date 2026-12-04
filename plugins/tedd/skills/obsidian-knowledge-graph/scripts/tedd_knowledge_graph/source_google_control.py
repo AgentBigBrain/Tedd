@@ -62,6 +62,28 @@ def disconnect_google(
     *,
     sender: Callable[[bytes], str] = revoke_saved_grant,
 ) -> JsonObject:
+    """Disable local Google access after owner confirmation and report revocation separately.
+
+    A recorded disconnect returns its current report. For a new operation, cancellation
+    before approval returns ``google_disconnect_cancelled``. After approval, the
+    connection records the disable before removing credentials. A removal failure can
+    therefore leave access disabled and produce ``google_disconnect_incomplete``.
+
+    The operation that owns revocation may send the saved credential once. A retired
+    sender cannot send again. Cancellation before dispatch or a missing credential can
+    produce ``proven_not_sent``. Confirmation and provider requests occur outside the
+    credential lock.
+
+    Returns:
+        The cancellation status, or a report with the operation ID, local disable and
+        credential-removal flags, and the recorded provider revocation outcome.
+
+    Raises:
+        SourceArchiveError: ``scope_denied`` for an invalid account or client label,
+            ``reauthentication_required`` for a disabled connection without a matching
+            disconnect, or ``source_corrupt`` for a malformed new operation ID.
+        OSError: If disabling fails before a disconnect outcome can be recovered.
+    """
     stamp, history = connection.history()
     previous = next((item for item in history if item.intent.operation_id == operation_id), None)
     if previous is None and not stamp.enabled:
@@ -108,6 +130,30 @@ def reconnect_google(
     cancelled: Event,
     confirm: Callable[[str, str], bool],
 ) -> JsonObject:
+    """Reopen a disconnected Google connection for a fresh sign-in after confirmation.
+
+    Nothing is done when the connection is enabled. Otherwise every recorded
+    disconnect whose sender is not yet retired is retired first, which takes that
+    sender's lock. Then ``confirm`` is called with a description naming the account
+    and the OAuth client and with the action ``reconnect``. On approval
+    ``connection.reopen`` deletes any saved credentials and enables a new
+    generation. No credentials are stored here: access resumes only after a new
+    Google consent.
+
+    Returns:
+        An object whose ``status`` is ``google_recovery_not_required`` when the
+        connection is enabled, ``google_recovery_cancelled`` when ``cancelled`` is
+        set or ``confirm`` returns false (senders retired before the question stay
+        retired), or ``google_recovery_awaiting_consent``. The last also carries
+        ``earlier_revocation_uncertain``, true when a recorded revocation is
+        ``uncertain``.
+
+    Raises:
+        SourceArchiveError: ``scope_denied`` when the connection stamp changed while
+            senders were being retired, or when ``account`` or ``client_id`` is
+            empty, longer than 1024 characters or holds a control character.
+            ``connection.retire`` and ``connection.reopen`` raise their own codes.
+    """
     stamp, history = connection.history()
     if stamp.enabled:
         return {"status": "google_recovery_not_required"}

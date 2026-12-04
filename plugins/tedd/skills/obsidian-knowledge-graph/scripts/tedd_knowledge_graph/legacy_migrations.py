@@ -56,6 +56,11 @@ def _stable_id(prefix: str, value: object) -> str:
 
 
 def journal_entry_hash(entry: JsonObject, previous_hash: str) -> str:
+    """Return the 64-character chain hash of a journal entry and its predecessor.
+
+    The hash covers ``previous_hash`` and every field of ``entry`` except its own
+    ``entry_hash``.
+    """
     payload = {key: value for key, value in entry.items() if key != "entry_hash"}
     return legacy_values.stable_hash(
         {"previous_hash": previous_hash, "entry": payload},
@@ -68,6 +73,12 @@ def legacy_surface_id(
     key: object,
     refs: Iterable[object],
 ) -> str:
+    """Return the deterministic claim-surface ID for a family, key and subject set.
+
+    Family and key are whitespace-normalized and case-folded, and the subject
+    references are de-duplicated and sorted, so inputs that differ only in those
+    respects give the same ID.
+    """
     return _stable_id(
         "surface",
         {

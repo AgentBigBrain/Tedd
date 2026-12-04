@@ -1,5 +1,5 @@
 #!/usr/local/bin/python3 -I
-"""Fixed entrypoint for the isolated macOS reader guest."""
+"""Linux arm64 guest entrypoint for the macOS reader-container spike."""
 
 from __future__ import annotations
 
@@ -59,7 +59,7 @@ _SPECIAL = frozenset({"office-page", "self-check"})
 
 
 def worker_argv(operation: str, python: str) -> tuple[str, ...] | None:
-    """Return the worker command for an operation."""
+    """Return a worker command, or None for self-check and office-page handled in process."""
 
     if not isinstance(operation, str):
         raise ValueError("invalid operation")
@@ -125,6 +125,25 @@ def _self_check() -> dict[str, object]:
 
 
 def _special(operation: str) -> int:
+    """Run ``self-check`` or ``office-page`` in this process and print its JSON result.
+
+    After importing the reader modules, limit CPU time to 30 seconds and address
+    space to 2 GiB for ``office-page`` or 512 MiB for ``self-check``. Then run the
+    selected operation. ``self-check`` reports the user ID, architecture,
+    Python version and four cgroup limits. ``office-page`` reads one document of
+    at most 64 MiB from standard input and passes it to ``document_page`` as a
+    ``docx`` document, page 1, with a temporary work folder under ``/work``.
+
+    Failures are printed as a status instead of raised: ``source_corrupt`` for
+    empty input, ``limit_exceeded`` for input over the limit, the code of a
+    ``SourceArchiveError`` when it is one of ``_ERROR_CODES``, and
+    ``capability_unavailable`` for a failed import, a page result whose status is
+    not ``text_screened``, any other code and any other exception. A result of
+    more than 32 MiB is replaced by the status ``limit_exceeded``.
+
+    Returns:
+        0 when the printed status is ``self_check`` or ``text_screened``, else 1.
+    """
     if _TRUSTED_SCRIPTS not in sys.path:
         sys.path.insert(0, _TRUSTED_SCRIPTS)
     try:

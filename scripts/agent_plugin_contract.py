@@ -1,5 +1,20 @@
 #!/usr/bin/env python3
-"""Validate Tedd's portable Agent Plugins manifest and fixed skill surface."""
+"""Validate Tedd's portable Agent Plugins manifest and fixed skill surface.
+
+The module checks the portable plugin package under one plugin root:
+``plugin.json`` (closed field set, schema URL, name rules and the metadata
+fields that must equal the Codex manifest), ``mcp.json`` (exactly the local
+stdio server ``tedd-graph`` with the reviewed launch profile) and the ``skills``
+folder (exactly the expected skill directories, each with a ``SKILL.md``). Each
+fixed entry must be a physical file or directory inside the root, with no
+symlink or reparse point on it or on its package-path ancestors.
+
+Problems are returned as lists of messages; an empty list means the part
+passed. The module only reads files: it fetches no schema and runs no command.
+The caller supplies the Codex manifest and the expected skill names and decides
+what to do with the errors. Main entry points: ``portable_plugin_errors`` and
+``portable_mcp_errors``.
+"""
 
 from __future__ import annotations
 

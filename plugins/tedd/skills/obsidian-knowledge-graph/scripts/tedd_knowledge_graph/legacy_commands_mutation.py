@@ -1,4 +1,9 @@
-"""Capture and maintenance mutation handlers for legacy and v4 stores."""
+"""Run capture and maintenance commands selected by the graph CLI.
+
+``capture_response`` handles legacy packet capture. ``mutation_response`` and
+``v4_mutation_response`` handle maintenance in their respective store formats.
+The caller selects the store and provides the storage and projection operations.
+"""
 
 from __future__ import annotations
 
@@ -44,6 +49,18 @@ def v4_mutation_response(
     bindings: V4Bindings,
     dependencies: LegacyDispatchDependencies,
 ) -> CommandResponse:
+    """Run ``redact`` or ``resolve-loop`` on a version-4 store and build the response.
+
+    ``redact`` calls ``bindings.redact``; any other command calls
+    ``bindings.resolve_loop``. With ``--project`` the store is then projected into
+    the configured vault. Last, the store is opened read-only and validated with
+    ``full=False``.
+
+    Returns:
+        The binding's result plus ``validation`` and ``projection`` (``None``
+        without ``--project``). The exit code is 1 when that validation reports the
+        store invalid.
+    """
     if args.command == "redact":
         result = bindings.redact(store_path, args)
     else:
@@ -79,6 +96,32 @@ def capture_response(
     store_path: Path,
     dependencies: LegacyDispatchDependencies,
 ) -> CommandResponse:
+    """Run the ``capture`` command on a version-3 store and build the response.
+
+    The packet is captured into a copy of the graph, the copy is validated, and it
+    is saved only when the run is not a dry run and the packet is not a duplicate.
+    A real run holds the store lock from load to save; a dry run takes no lock.
+    After a real run the recall index is refreshed, where a failure is reported as
+    ``index`` status ``degraded`` instead of being raised, and the store is
+    projected when ``--project`` was given.
+
+    Returns:
+        The capture result plus ``dry_run``, ``validation``, ``index`` and
+        ``projection``. A dry run that would capture reports status
+        ``would_capture``. For a duplicate whose recall index is current the graph
+        is not validated again and ``validation`` is marked ``cached``.
+
+    Raises:
+        ValueError: When an option that needs a version-4 store is used (plan
+            output, expected plan file, handoff); when the stored schema version
+            is not the current one; when coverage, ``--allow-replace`` or
+            ``--allow-redirect`` is applied without both ``--expect-fingerprint``
+            and ``--expect-watermark``; when the expected watermark (unless the
+            packet is a duplicate) or the expected fingerprint does not match;
+            when the captured graph fails validation; or when projection fails
+            after the capture, in which case the message says whether the capture
+            was committed.
+    """
     if getattr(args, "plan_output", None) or getattr(args, "expect_plan_file", None):
         raise ValueError("--plan-output and --expect-plan-file require a v4 store")
     if getattr(args, "handoff", False) or getattr(args, "handoff_prompt_id", None):
@@ -207,6 +250,26 @@ def mutation_response(
     store_path: Path,
     dependencies: LegacyDispatchDependencies,
 ) -> CommandResponse:
+    """Run ``redact`` or ``resolve-loop`` on a version-3 store and build the response.
+
+    Under the store lock the graph is loaded, changed and validated; a journal
+    entry is added and the graph is saved only when something changed. The journal
+    entry's discovery kind defaults to ``redaction`` or ``loop_resolution``.
+    Afterwards the recall index is refreshed when something changed, where a
+    failure is reported as ``index`` status ``degraded`` instead of being raised,
+    and the store is projected when ``--project`` was given. Any other command is
+    passed to ``parser.error``.
+
+    Returns:
+        A payload with ``status`` (``updated`` or ``unchanged``), ``result``,
+        ``validation``, ``index`` and ``projection``.
+
+    Raises:
+        ValueError: When the stored schema version is not the current one, the
+            changed graph fails validation, or projection fails after the
+            mutation, in which case the message says whether the mutation was
+            committed.
+    """
     with dependencies.store_lock(store_path, args.lock_timeout):
         graph, _, stored_version = dependencies.load_graph_with_digest(store_path)
         dependencies.require_current_graph_schema(stored_version)

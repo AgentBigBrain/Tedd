@@ -117,6 +117,7 @@ class AnswersDocument:
 
 
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Build an answer object and raise AnswersError for a repeated field name."""
     result: dict[str, object] = {}
     for key, value in pairs:
         if key in result:
@@ -126,10 +127,12 @@ def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 
 def _reject_number(_raw: str) -> NoReturn:
+    """Raise AnswersError when the decoder encounters a fractional or non-finite number."""
     raise AnswersError("answers do not accept fractional or non-finite numbers")
 
 
 def _text(value: object, label: str, maximum: int) -> str:
+    """Normalize whitespace and raise AnswersError for nontext or an oversized result."""
     if not isinstance(value, str):
         raise AnswersError(f"{label} must be text")
     text = " ".join(value.split())
@@ -152,6 +155,10 @@ def _utc_time(value: object, label: str) -> str:
 
 
 def _owners(value: object, label: str, record_id: Callable[[object], str]) -> tuple[str, ...]:
+    """Require one to MAX_OWNERS distinct, validated owner IDs in the supplied order.
+
+    Raise AnswersError for a non-list, an out-of-range count, or a repeated ID.
+    """
     if not isinstance(value, list) or not 1 <= len(value) <= MAX_OWNERS:
         raise AnswersError(f"{label} must list 1 to {MAX_OWNERS} entity IDs")
     owners = tuple(record_id(item) for item in cast(list[object], value))
@@ -161,6 +168,25 @@ def _owners(value: object, label: str, record_id: Callable[[object], str]) -> tu
 
 
 def _decode_answer(raw: object, index: int, record_id: Callable[[object], str]) -> Answer:
+    """Decode one entry of the ``answers`` list into an ``Answer``.
+
+    The entry must be an object whose ``answer`` is one of the keys of
+    ``_ANSWER_FIELDS``. Besides ``id`` and ``answer`` it may hold only the fields
+    that answer uses, and it must hold the field ``_REQUIRED_FIELD`` names for it.
+    Text is trimmed, inner whitespace is collapsed and the length is limited to
+    ``MAX_ANSWER_TEXT`` characters. ``checkpoint_at`` must carry a UTC offset and is
+    returned in UTC. ``owner_refs`` must list 1 to ``MAX_OWNERS`` different IDs.
+
+    Args:
+        index: Position of the entry, used only in error messages.
+        record_id: Returns a validated record ID or raises ``ValueError``; that
+            error is not converted here.
+
+    Raises:
+        AnswersError: When a rule above is broken, when ``done`` has an empty
+            ``outcome`` or ``drop`` an empty ``reason``, or when ``superseded_by``
+            names the answered record itself.
+    """
     label = f"answers[{index}]"
     if not isinstance(raw, dict):
         raise AnswersError(f"{label} must be an object")
@@ -303,6 +329,11 @@ def _identity(record_id: str, payload: Mapping[str, JsonValue], time_field: str)
 
 
 def _loop_record(answer: Answer, payload: Mapping[str, JsonValue]) -> JsonObject:
+    """Build a capture record for an answer to an unfinished commitment.
+
+    Raise AnswersError for an unsupported ruling, a finished loop, or an acceptance
+    of a loop that is no longer a candidate.
+    """
     if answer.answer not in LOOP_ANSWERS:
         raise AnswersError(f"{answer.record_id}: a commitment accepts " + ", ".join(LOOP_ANSWERS))
     status = payload.get("status")
@@ -353,6 +384,12 @@ def _decision_record(
     records: Mapping[str, StoredRecord],
     rulings: Mapping[str, str],
 ) -> JsonObject:
+    """Build a decision capture record for a reviewed proposal or replacement.
+
+    Accept and reject apply to proposals. Replacement requires an unsettled
+    decision and an eligible successor decision in scope. Invalid rulings raise
+    AnswersError.
+    """
     if answer.answer not in DECISION_ANSWERS:
         raise AnswersError(f"{answer.record_id}: a decision accepts " + ", ".join(DECISION_ANSWERS))
     status = payload.get("status")

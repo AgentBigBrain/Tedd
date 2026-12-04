@@ -29,7 +29,7 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--config",
         type=Path,
-        help="secure graph configuration path (defaults to the graph CLI configuration)",
+        help="Use an existing configuration file. Omit for the graph CLI's default discovery.",
     )
     return parser.parse_args(argv)
 
@@ -44,8 +44,9 @@ class _ConfiguredGraph:
 def _configured_service(config_path: Path | None) -> GraphReadService:
     """Compose lazily so protocol setup is available without graph state.
 
-    Configuration, privacy validation, and store resolution occur once per
-    actual graph read, immediately before a readonly store can be opened.
+    Each read resolves the configured store and checks its privacy before opening
+    it read-only. An omitted path allows default discovery. If an explicit file
+    is missing, graph tools report ``unavailable_capability``.
     """
 
     def load_config() -> _ConfiguredGraph:

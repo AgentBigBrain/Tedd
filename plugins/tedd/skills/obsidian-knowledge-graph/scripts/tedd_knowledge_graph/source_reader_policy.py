@@ -1,4 +1,11 @@
-"""Immutable Docker policy for the optional isolated source reader."""
+"""Immutable Docker policy for the optional isolated source reader.
+
+ReaderRuntime identifies the daemon, image and private state paths.
+create_arguments builds the fixed command for a job and selection.
+validate_container checks Docker's inspection result against the job's
+ownership and isolation settings and returns the full container ID.
+The host coordinator executes commands and checks job lifecycle transitions.
+"""
 
 from __future__ import annotations
 

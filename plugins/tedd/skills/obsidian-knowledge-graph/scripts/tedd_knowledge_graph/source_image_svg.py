@@ -170,6 +170,8 @@ _COLOURS = frozenset(
 
 @dataclass(frozen=True, repr=False)
 class SvgInventory:
+    """Digest, pixel dimensions, font families and metadata categories of an admitted SVG."""
+
     source_sha256: str
     size: tuple[int, int]
     font_families: tuple[str, ...]
@@ -249,6 +251,10 @@ def _length(value: str) -> float:
 
 
 def _path(value: str) -> None:
+    """Check SVG path data for a leading move and complete groups of command arguments.
+
+    Arc radii must be nonnegative and both arc flags must be literal zeroes or ones.
+    """
     tokens: list[str] = []
     cursor = 0
     for match in _PATH_TOKEN.finditer(value):
@@ -326,6 +332,11 @@ def _colour(value: str) -> None:
 
 
 def _attribute(tag: str, name: str, value: str) -> tuple[str, frozenset[str]] | None:
+    """Check one permitted SVG attribute and identify any local reference it contains.
+
+    For a reference, return the target ID and the element kinds it may resolve to.
+    Other admitted values return ``None``. The caller checks that the target exists.
+    """
     if name == "id":
         if not re.fullmatch(_ID, value):
             raise SourceArchiveError()

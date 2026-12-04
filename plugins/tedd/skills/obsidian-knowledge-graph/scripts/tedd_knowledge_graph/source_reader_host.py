@@ -1,4 +1,11 @@
-"""Fail-closed coordinator for one bounded isolated reader job."""
+"""Fail-closed coordinator for one bounded isolated reader job.
+
+ReaderCoordinator.read qualifies the enrolled runtime, journals the job before
+creating a container, and checks the container against policy before sending
+source bytes. It returns a validated worker response after cleanup.
+ReaderCoordinator.recover reconciles an outstanding receipt on a running
+runtime. Callers supply the runtime and its warm binding or cold entitlement.
+"""
 
 from __future__ import annotations
 
@@ -151,6 +158,16 @@ def _cleanup_receipt(
     receipt: dict[str, object],
     deadline: float,
 ) -> None:
+    """Reconcile a journaled job against its daemon while the caller holds the job lock.
+
+    Remove a matching container only after verifying its ownership and policy.
+    Clear the receipt once the job name is absent and, for a bound job, its
+    recorded container ID is absent too.
+
+    Raises:
+        SourceArchiveError: ``cleanup_incomplete`` if the daemon, removal, absence
+            checks or journal update cannot be verified.
+    """
     try:
         client.daemon(deadline)
         job_id = receipt.get("job_id")
@@ -220,6 +237,16 @@ class ReaderCoordinator:
         cold: MacColdEntitlement | None = None,
         profile_owners: ProfileOwners | None = None,
     ) -> None:
+        """Associate the coordinator with the runtime and its optional profile authority.
+
+        Warm binding and cold entitlement are mutually exclusive. A dedicated
+        profile requires matching profile owners, including a matching authority
+        for cold starts. Host qualification happens at read or recovery time.
+
+        Raises:
+            SourceArchiveError: ``source_corrupt`` for an invalid runtime type or
+                ``capability_unavailable`` for incompatible enrollment arguments.
+        """
         if not isinstance(runtime, ReaderRuntime):
             raise SourceArchiveError()
         if binding is not None and cold is not None:
@@ -282,6 +309,11 @@ class ReaderCoordinator:
         return MacColdSession(cold, cold._snapshot(deadline, cancelled))
 
     def recover(self, cancelled: Event | None = None) -> None:
+        """Reconcile the running runtime's journaled container under its job lock.
+
+        Verify cleanup before clearing an active receipt. Recovery can inspect a
+        cold profile that is running but does not start a stopped profile.
+        """
         deadline = time.monotonic() + _CLEANUP_SECONDS
         if _stopped(deadline, cancelled):
             raise SourceArchiveError("source_unavailable")
@@ -301,6 +333,16 @@ class ReaderCoordinator:
         payload: bytes,
         cancelled: Event | None = None,
     ) -> dict[str, object]:
+        """Read the selected source bytes in an isolated job and return its validated response.
+
+        Reserve the profile when configured. After the created container passes
+        inspection, cleanup has its own deadline and continues on cancellation.
+
+        Raises:
+            SourceArchiveError: ``source_unavailable`` when the request stops on
+                expiry or cancellation. Failure to verify cleanup takes precedence
+                and raises ``cleanup_incomplete``.
+        """
         deadline = time.monotonic() + _REQUEST_SECONDS
         if _stopped(deadline, cancelled):
             raise SourceArchiveError("source_unavailable")
@@ -315,6 +357,20 @@ class ReaderCoordinator:
         cancelled: Event | None,
         reserved: ReaderJobs | None,
     ) -> dict[str, object]:
+        """Run the selected job and return the worker response bound to its source bytes.
+
+        Use the journal from the caller's profile reservation when supplied.
+        Recover prior work before creating a container, then record its identity
+        and verify the runtime before attaching the input. Check the terminal
+        state, remove the container and reap the client before accepting a
+        validated response. Once the created container passes inspection, cleanup
+        has a separate deadline.
+
+        Raises:
+            SourceArchiveError: ``cleanup_incomplete`` takes precedence if cleanup
+                fails. Once cleanup succeeds, expiry or cancellation can supersede
+                an earlier worker failure.
+        """
         validate_reader_input(request, payload)
         if self.cold is not None:
             jobs = reserved if reserved is not None else ReaderJobs(self.runtime)

@@ -27,6 +27,12 @@ class OwnerPreviewTransition:
     old_root_name: str | None = None
 
     def __post_init__(self) -> None:
+        """Check the old target and residual-copy flag against the transition policy.
+
+        Raises:
+            ValueError: If invalidation lacks the old target or residual-copy flag, or
+                an unchanged transition reports either.
+        """
         residual_target = self.old_vault_path is not None or self.old_root_name is not None
         if self.policy == "invalidated":
             if (
@@ -39,6 +45,7 @@ class OwnerPreviewTransition:
             raise ValueError("Unchanged preview approval cannot report residual target copies")
 
     def public_mapping(self) -> JsonObject:
+        """Return the transition for display, including the old target if copies may remain."""
         result: JsonObject = {
             "policy": self.policy,
             "old_target_copies_may_remain": self.old_target_copies_may_remain,
@@ -108,6 +115,12 @@ def resolve_store(
     config: JsonObject,
     dependencies: ConfigurationDependencies,
 ) -> Path:
+    """Return the canonical store path chosen by argument, configuration or default.
+
+    The first value set wins: the ``--store`` argument, the configured
+    ``store_path``, then ``default_unconfigured_store_path``. The result is what
+    ``dependencies.secure_state_path`` returns for that value.
+    """
     raw = getattr(args, "store", None) or config.get("store_path")
     if not raw:
         raw = str(default_unconfigured_store_path(dependencies))
@@ -212,6 +225,17 @@ def resolve_projection(
     config: JsonObject,
     dependencies: ConfigurationDependencies,
 ) -> tuple[Path, str]:
+    """Return the configured vault path and root name for a projection run.
+
+    The target comes from the configuration only: ``--vault`` and ``--root-name``
+    may repeat the configured target but cannot change it. A configuration without
+    ``root_name`` uses ``LEGACY_IMPLICIT_ROOT_NAME``.
+
+    Raises:
+        ValueError: When no vault is configured, when ``--vault`` resolves to a path
+            other than the configured vault, or when ``--root-name`` differs from
+            the configured root.
+    """
     configured_vault = dependencies.normalize_space(config.get("vault_path"))
     configured_root = (
         dependencies.normalize_space(config.get("root_name")) or LEGACY_IMPLICIT_ROOT_NAME

@@ -14,6 +14,13 @@ JsonObject = dict[str, object]
 
 @dataclass(frozen=True)
 class ParserPolicy:
+    """Defaults and allowed choices that ``build_parser`` writes into the legacy parser.
+
+    ``discovery_kinds`` are the choices for ``--discovery-kind`` and ``source_tiers``
+    the choices for ``--authority-ceiling``. ``build_parser`` does not read
+    ``default_root_name``.
+    """
+
     description: str | None
     default_config_path: Path
     default_lock_timeout_seconds: float
@@ -53,7 +60,8 @@ def build_parser(
     parser.add_argument(
         "--config",
         default=str(policy.default_config_path),
-        help="Configuration JSON path",
+        help="Use an existing configuration JSON file, or create one with configure. "
+        "Omit for default store discovery.",
     )
     parser.add_argument(
         "--lock-timeout",
@@ -63,7 +71,9 @@ def build_parser(
     )
     sub = parser.add_subparsers(dest="command", required=True, parser_class=parser_type)
 
-    configure_parser = sub.add_parser("configure", help="Configure the Obsidian projection")
+    configure_parser = sub.add_parser(
+        "configure", help="Set the canonical store path and Obsidian projection target"
+    )
     configure_parser.add_argument("--vault", required=True)
     configure_parser.add_argument(
         "--root-name",
@@ -74,7 +84,9 @@ def build_parser(
     for name in ("doctor", "validate"):
         sub.add_parser(name).add_argument("--store")
 
-    migrate_parser = sub.add_parser("migrate", help="Review or apply a canonical schema migration")
+    migrate_parser = sub.add_parser(
+        "migrate", help="Review or apply a legacy JSON schema migration"
+    )
     migrate_parser.add_argument("--store")
     migrate_parser.add_argument("--dry-run", action="store_true")
     migrate_parser.add_argument(
@@ -92,8 +104,8 @@ def build_parser(
     _add_provenance_arguments(migrate_parser, policy.discovery_kinds)
 
     for name, help_text in (
-        ("reindex", "Build or refresh the disposable SQLite/FTS recall index"),
-        ("index-status", "Inspect recall-index freshness without rebuilding it"),
+        ("reindex", "Refresh the legacy recall index or rebuild the v4 full-text index"),
+        ("index-status", "Inspect legacy recall-index freshness or v4 index health"),
     ):
         item = sub.add_parser(name, help=help_text)
         item.add_argument("--store")
@@ -101,7 +113,7 @@ def build_parser(
             item.add_argument(
                 "--force",
                 action="store_true",
-                help="Atomically rebuild even when digest-bound metadata appears current",
+                help="Rebuild a current legacy index. V4 always rebuilds its index.",
             )
 
     get_parser = sub.add_parser("get", help="Retrieve one exact opaque record ID")
@@ -165,27 +177,27 @@ def build_parser(
     recall_parser.add_argument(
         "--since-watermark",
         type=int,
-        help="Return records changed after this committed journal watermark",
+        help="Return legacy graph changes after this watermark. For v4 use the changes command.",
     )
     recall_parser.add_argument(
         "--through-watermark",
         type=int,
-        help="Pin a paginated change feed to the snapshot watermark returned by its first page",
+        help="Pin the legacy change feed to the snapshot watermark from its first page",
     )
     recall_parser.add_argument(
         "--change-cursor",
-        help="Opaque continuation cursor returned by the previous mutation-feed page",
+        help="Continue the legacy change feed with the cursor from its previous page",
     )
     recall_parser.add_argument(
         "--change-limit",
         type=int,
         default=50,
-        help="Mutation-feed page size (1-500); independent of ranked recall --limit",
+        help="Legacy change-feed page size (1-500), independent of ranked recall --limit",
     )
     recall_parser.add_argument(
         "--no-index",
         action="store_true",
-        help="Use the validated JSON scan backend for diagnostics",
+        help="Scan the validated legacy JSON graph for diagnostics",
     )
     recall_parser.add_argument(
         "--mode", default="review_safe", choices=["review_safe", "operator_full"]
@@ -246,6 +258,13 @@ def read_packet(path: str, *, stdin: BinaryIO, max_capture_bytes: int) -> JsonOb
 
 
 def require_current_graph_schema(stored_version: str, *, current_version: str) -> None:
+    """Refuse a write when the stored graph is not at the current schema version.
+
+    Raises:
+        ValueError: When the versions differ. Run ``migrate --dry-run`` and pass
+            its digest and fingerprint to ``migrate`` with ``--expect-sha256``
+            and ``--expect-migration-fingerprint`` before writing.
+    """
     if stored_version != current_version:
         raise ValueError(
             f"Canonical graph is stored as {stored_version!r}; run migrate --dry-run "

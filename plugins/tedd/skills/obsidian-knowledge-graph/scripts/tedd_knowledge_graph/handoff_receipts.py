@@ -75,6 +75,13 @@ def validate_prompt_id(value: object) -> str:
 
 @dataclass(frozen=True)
 class HandoffIdentity:
+    """Consumer, agent, task and prompt identifiers that name one handoff.
+
+    Construction raises ``HandoffError`` when any of the four values is not a string
+    of 1 to 200 characters that starts with an ASCII letter or digit and continues
+    with ASCII letters, digits, ``.``, ``_``, ``:``, ``/`` or ``-``.
+    """
+
     consumer_id: str
     agent_id: str
     task_id: str
@@ -86,6 +93,13 @@ class HandoffIdentity:
 
 
 class ReceiptStore(Protocol):
+    """Structural type of the graph store that receipt reconstruction reads.
+
+    ``state()`` must provide ``store_id`` and ``generation``. ``connection`` is queried
+    for the ``consumers``, ``mutations`` and ``mutation_changes`` tables, and every
+    query of one reconstruction runs inside a single ``read_snapshot()`` block.
+    """
+
     @property
     def connection(self) -> sqlite3.Connection: ...
 
@@ -95,6 +109,10 @@ class ReceiptStore(Protocol):
 
 
 def handoff_directory() -> Path:
+    """Return the ``.codex/tedd/handoffs`` folder under the current home folder.
+
+    The path is computed only; the folder is neither created nor checked.
+    """
     return Path.home() / ".codex" / "tedd" / "handoffs"
 
 

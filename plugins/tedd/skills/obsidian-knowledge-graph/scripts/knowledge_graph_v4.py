@@ -11,7 +11,7 @@ Public API
 
 ``detect_store(path)``
     Return ``missing``, ``sqlite_v4``, ``sqlite_other``, ``json_v3``,
-    ``json_other``, or ``unknown`` without mutating the path.
+    ``json_other``, or ``unknown``. The SQLite probe opens the database read-only.
 
 ``inspect_store_path(path)``
     Return a local/cloud/network safety assessment. ``create_store`` and
@@ -191,6 +191,7 @@ def normalize_key(value: object) -> str:
 
 
 def canonical_json(value: object) -> str:
+    """Return compact, sorted-key JSON text, raising ValueError for nonfinite numbers."""
     return _v4_contracts.canonical_json(value)
 
 
@@ -199,6 +200,7 @@ def sha256_text(value: str) -> str:
 
 
 def stable_hash(value: object) -> str:
+    """Return the SHA-256 hex digest of the value's canonical JSON encoded as UTF-8."""
     return sha256_text(canonical_json(value))
 
 
@@ -288,6 +290,7 @@ def inspect_store_path(path: str | Path) -> StorePathAssessment:
 
 
 def _assert_safe_path(path: Path) -> Path:
+    """Return the assessed store path or raise PathSafetyError on a rejected location."""
     return _v4_store.assert_safe_path(
         path,
         inspect_path=inspect_store_path,
@@ -296,6 +299,7 @@ def _assert_safe_path(path: Path) -> Path:
 
 
 def _ensure_private_directory(path: Path) -> None:
+    """Create or check the private store directory under the platform's ownership policy."""
     _v4_store.ensure_private_directory(
         path,
         dependencies=_v4_store.PrivateDirectoryDependencies(
@@ -308,6 +312,7 @@ def _ensure_private_directory(path: Path) -> None:
 
 
 def _fsync_parent(path: Path) -> None:
+    """Synchronize changes to the supplied directory on platforms that support it."""
     _fsync_directory(
         path,
         os_module=os,
@@ -346,6 +351,10 @@ def _stage_bytes(path: Path, content: bytes, mode: int = 0o600) -> Path:
 
 
 def _atomic_bytes(path: Path, content: bytes, mode: int = 0o600, *, overwrite: bool = True) -> None:
+    """Stage and synchronize bytes before publishing them and syncing their parent directory.
+
+    With overwrite disabled, an existing destination causes publication to fail.
+    """
     _v4_store.atomic_bytes(
         path,
         content,
@@ -407,7 +416,11 @@ def _sha256_verified_published_file(
 
 
 def detect_store(path: str | Path) -> str:
-    """Detect a canonical store format without writing or opening WAL files."""
+    """Detect the file format and, for SQLite, read the stored schema version.
+
+    The database is opened read-only. For a WAL database, SQLite may open or
+    create the adjacent ``-wal`` and ``-shm`` files during that read.
+    """
     return _v4_store.detect_store(
         path,
         dependencies=_v4_store.DetectStoreDependencies(
@@ -469,6 +482,23 @@ class RecordChange:
 
 
 def _coerce_change(raw: RecordChange | Mapping[str, object]) -> RecordChange:
+    """Return ``raw`` as a ``RecordChange``, building one from a mapping when needed.
+
+    A ``RecordChange`` is returned unchanged. A mapping may carry ``record_id`` (or
+    ``id``), ``collection``, ``payload``, ``change_kind`` (default ``upsert``),
+    ``refs``, ``semantic_keys``, ``search_text`` and ``expected_revision``. A missing
+    ``expected_revision`` key becomes the unset sentinel; an explicit ``None`` is
+    kept. A missing record ID or collection becomes an empty string. Falsy
+    ``payload``, ``refs`` and ``semantic_keys`` values become empty containers
+    before their types are checked.
+
+    Raises:
+        TypeError: When ``raw`` is neither type, the normalized payload is not a
+            mapping, or the normalized references or semantic keys are not
+            sequences. Text and byte strings are refused as nonempty sequences,
+            each reference must be a mapping, and supplied search text must be a
+            string or ``None``.
+    """
     if isinstance(raw, RecordChange):
         return raw
     if not isinstance(raw, Mapping):
@@ -508,6 +538,7 @@ def _coerce_change(raw: RecordChange | Mapping[str, object]) -> RecordChange:
 
 
 def _valid_record_id(value: object) -> str:
+    """Return a normalized opaque record ID or raise ValueError for invalid syntax."""
     record_id = normalize_space(value)
     if not SAFE_RECORD_ID.fullmatch(record_id):
         raise ValueError(f"Invalid opaque record ID: {record_id!r}")
@@ -525,6 +556,7 @@ def _validate_plan_key_stat(
     *,
     allow_publication_link: bool = False,
 ) -> None:
+    """Check the plan key's file type, ownership, permissions and allowed link count."""
     _v4_store.validate_plan_key_stat(
         key_path,
         key_stat,
@@ -579,6 +611,10 @@ def _connection_pragmas(
 def _load_or_create_plan_key(
     store_path: Path, supplied: bytes | str | None, *, create: bool
 ) -> bytes | None:
+    """Load the private plan key, creating it without replacement when requested.
+
+    Without a supplied or existing key, read-only lookup returns None.
+    """
     return _v4_store.load_or_create_plan_key(
         store_path,
         supplied,
@@ -628,6 +664,30 @@ def _payload_search_text(collection: str, payload: Mapping[str, object]) -> str:
 def _extract_refs(
     payload: Mapping[str, object], explicit: Sequence[Mapping[str, object]]
 ) -> list[dict[str, object]]:
+    """Return the outgoing references of one record as sorted rows without repeats.
+
+    References are read from the payload's list fields (``entity_refs``,
+    ``owner_refs``, ``subject_refs``, ``evidence_refs``, ``observation_refs``), its
+    single-ID fields (``source_ref``, ``surface_ref``, ``superseded_by``,
+    ``redirect_to``, ``redirect_source_ref``, ``source_entity_id``,
+    ``target_entity_id``), the ``evidence_refs`` of each ``identity_keys`` item
+    (kind ``identity_evidence``) and the ``explicit`` rows. Each payload field maps
+    to a fixed kind; an explicit row without a kind gets ``related``. Empty values
+    are skipped.
+
+    The same target under the same kind is kept once, the first occurrence winning.
+    An ordinal that is missing, or already taken within its kind, is replaced by a
+    free ordinal of that kind.
+
+    Returns:
+        Rows holding ``target_id``, ``kind`` and ``ordinal``, sorted by kind, then
+        ordinal, then target ID.
+
+    Raises:
+        ValueError: When a list field is not a list, a target is not a valid record
+            ID, an explicit row is not a mapping, or an explicit ordinal is not
+            numeric or is negative.
+    """
     raw_refs: list[tuple[str, str, int | None]] = []
     list_fields = {
         "entity_refs": "entity",
@@ -747,6 +807,7 @@ class KnowledgeGraphV4:
         readonly: bool,
         plan_hmac_key: bytes | None,
     ) -> None:
+        """Take ownership of an open connection and its read-only and plan-key settings."""
         self._session = _v4_store.StoreSession(
             path,
             connection,
@@ -761,6 +822,10 @@ class KnowledgeGraphV4:
     def create(
         cls, path: str | Path, plan_hmac_key: bytes | str | None = None
     ) -> "KnowledgeGraphV4":
+        """Create a private empty WAL store at a new path and return its writable handle.
+
+        An existing destination raises FileExistsError. The caller owns the handle.
+        """
         return create_store(path, plan_hmac_key=plan_hmac_key)
 
     @classmethod
@@ -770,6 +835,11 @@ class KnowledgeGraphV4:
         readonly: bool = False,
         plan_hmac_key: bytes | str | None = None,
     ) -> "KnowledgeGraphV4":
+        """Open an existing private v4 store and return a handle the caller must close.
+
+        A writable open may upgrade the supported previous schema and create the
+        plan key. Read-only mode permits inspection without provisioning that key.
+        """
         return open_store(path, readonly=readonly, plan_hmac_key=plan_hmac_key)
 
     @classmethod
@@ -780,20 +850,28 @@ class KnowledgeGraphV4:
         source_sha256: str,
         **kwargs: object,
     ) -> "KnowledgeGraphV4":
+        """Import the validated legacy graph into a new store and return its open handle.
+
+        The caller supplies the SHA-256 of the source bytes for the import record.
+        """
         importer = cast(_ImportV3Callable, import_v3_graph)
         return importer(graph, target_path, source_sha256, **kwargs)
 
     def __enter__(self) -> "KnowledgeGraphV4":
+        """Return this handle for a context that closes it on exit."""
         return self
 
     def __exit__(self, *_: object) -> None:
+        """Close the handle on context exit and let any exception propagate."""
         self.close()
 
     def close(self) -> None:
+        """Close this handle's SQLite connection. Repeated calls have no effect."""
         self._session.close()
 
     @property
     def connection(self) -> sqlite3.Connection:
+        """Return the owned SQLite connection or raise V4Error after close."""
         return self._session.connection(closed_error_type=V4Error)
 
     def read_snapshot(self) -> AbstractContextManager[None]:
@@ -816,6 +894,10 @@ class KnowledgeGraphV4:
         )
 
     def state(self) -> _v4_queries.GraphState:
+        """Return store identity, generation, committed watermark and journal bounds.
+
+        A missing singleton state row raises StoreFormatError.
+        """
         return _v4_queries.state(
             self.connection,
             dependencies=self._query_dependencies(),
@@ -823,11 +905,16 @@ class KnowledgeGraphV4:
 
     @property
     def watermark(self) -> int:
+        """Return the graph's committed mutation watermark."""
         return int(self.state()["watermark"])
 
     def current_revisions(
         self, record_ids: Iterable[str]
     ) -> dict[str, _v4_queries.CurrentRevision | None]:
+        """Map up to 2,000 distinct record IDs to revision metadata in first-seen order.
+
+        An unknown ID maps to None. Exceeding the distinct-ID limit raises ValueError.
+        """
         return _v4_queries.current_revisions(
             self.connection,
             record_ids,
@@ -835,6 +922,10 @@ class KnowledgeGraphV4:
         )
 
     def get_record(self, record_id: str, revision: int | None = None) -> _v4_queries.RecordSnapshot:
+        """Return the current or requested record revision. Raise KeyError for a missing one.
+
+        A retained header can have a missing payload, reported by payload_available.
+        """
         return _v4_queries.get_record(
             self.connection,
             record_id,
@@ -843,6 +934,10 @@ class KnowledgeGraphV4:
         )
 
     def get_records(self, record_ids: Iterable[str]) -> list[_v4_queries.RecordSnapshot]:
+        """Return current records in first-requested order, skipping duplicates and missing IDs.
+
+        More than 2,000 distinct IDs raises ValueError.
+        """
         return _v4_queries.get_records(
             self.connection,
             record_ids,
@@ -856,6 +951,11 @@ class KnowledgeGraphV4:
         limit: int = 100,
         before_revision: int | None = None,
     ) -> _v4_queries.HistoryResult:
+        """Return revisions newest first, excluding before_revision and any newer revisions.
+
+        Use next_before_revision to fetch older entries. Unknown records yield an
+        empty history and revisions with erased payloads retain their headers.
+        """
         return _v4_queries.history(
             self.connection,
             record_id,
@@ -873,6 +973,10 @@ class KnowledgeGraphV4:
         names: Sequence[str] = (),
         limit: int = 100,
     ) -> list[_v4_queries.RecordSnapshot]:
+        """Find identity-key or alias matches within one read snapshot.
+
+        Combine and sort matching IDs, cap the candidates, then filter by entity type.
+        """
         with self.read_snapshot():
             return _v4_queries.find_entities(
                 self.connection,
@@ -892,6 +996,11 @@ class KnowledgeGraphV4:
         ref_kinds: Iterable[str] | None = None,
         limit: int = 500,
     ) -> list[_v4_queries.RecordSnapshot]:
+        """Find current revisions referencing any supplied target, newest watermark first.
+
+        Supply up to 500 distinct target IDs. Optional reference kinds restrict
+        matches, and the result limit is clamped to 1 through 2,000.
+        """
         with self.read_snapshot():
             return _v4_queries.records_referencing(
                 self.connection,
@@ -912,6 +1021,11 @@ class KnowledgeGraphV4:
         subject_ids: Sequence[str] | None = None,
         limit: int = 100,
     ) -> list[_v4_queries.RecordSnapshot]:
+        """Return surfaces matching all supplied filters, ordered by surface ID.
+
+        Supply at least one predicate. Subject IDs take precedence over an explicit
+        subject signature.
+        """
         with self.read_snapshot():
             return _v4_queries.find_claim_surfaces(
                 self.connection,
@@ -928,6 +1042,10 @@ class KnowledgeGraphV4:
     def current_claims(
         self, surface_ids: Iterable[str], *, limit: int = 500
     ) -> list[_v4_queries.RecordSnapshot]:
+        """Return registered claims with current lifecycle for up to 500 distinct surfaces.
+
+        Results are ordered by descending change watermark and then by record ID.
+        """
         return _v4_queries.current_claims(
             self.connection,
             surface_ids,
@@ -936,6 +1054,7 @@ class KnowledgeGraphV4:
         )
 
     def semantic_key_owner(self, collection: str, key_kind: str, key: str) -> str | None:
+        """Return the record ID that owns this collection-scoped key, or None if unclaimed."""
         return _v4_queries.semantic_key_owner(
             self.connection,
             collection,
@@ -945,10 +1064,12 @@ class KnowledgeGraphV4:
         )
 
     def _require_writable(self) -> None:
+        """Raise ``V4Error`` before a mutation on a read-only store."""
         if self.readonly:
             raise V4Error("Store was opened read-only")
 
     def _require_token_key(self) -> bytes:
+        """Return the session's plan signing key or raise ``PlanTokenError`` if it is unavailable."""
         if self._session.plan_hmac_key is None:
             raise PlanTokenError(
                 f"No plan key is available; supply it or restore {_key_path(self.path)}"
@@ -1006,6 +1127,11 @@ class KnowledgeGraphV4:
     def _verify_capture_plan(
         self, token: str, fingerprint: str, state: Mapping[str, object]
     ) -> dict[str, object]:
+        """Authenticate the plan for this store, generation and packet fingerprint.
+
+        Return the signed payload if its read set and uniqueness expectations still
+        hold. A change to either after review raises ConcurrencyConflict.
+        """
         return _v4_registry.verify_capture_plan(
             token,
             fingerprint,
@@ -1020,6 +1146,11 @@ class KnowledgeGraphV4:
         normalization: str = "binary",
         governed: bool = False,
     ) -> _v4_registry.IdentitySchemeResult:
+        """Persist the scheme's binary or casefold normalization and its governance flag.
+
+        Repeating the same policy succeeds. A different registered policy raises
+        IdentityConflict. The handle must be writable.
+        """
         self._require_writable()
         return _v4_registry.register_identity_scheme(
             self.connection,
@@ -1057,6 +1188,7 @@ class KnowledgeGraphV4:
         watermark: int,
         pending_payloads: Mapping[str, Mapping[str, object]] | None = None,
     ) -> None:
+        """Update identity keys, aliases and redirects in the caller's write transaction."""
         _v4_registry.apply_entity_registry(
             self.connection,
             record_id,
@@ -1069,6 +1201,7 @@ class KnowledgeGraphV4:
     def _apply_surface_registry(
         self, record_id: str, payload: Mapping[str, object], watermark: int
     ) -> None:
+        """Record the surface signature and ordered subjects in the caller's transaction."""
         _v4_registry.apply_surface_registry(
             self.connection,
             record_id,
@@ -1084,6 +1217,7 @@ class KnowledgeGraphV4:
         semantic_keys: Sequence[object],
         watermark: int,
     ) -> None:
+        """Bind collection-scoped uniqueness keys to the record in the caller's transaction."""
         _v4_registry.apply_semantic_registry(
             self.connection,
             record_id,
@@ -1176,6 +1310,11 @@ class KnowledgeGraphV4:
         collections: Iterable[str] | None = None,
         subject_ids: Iterable[str] = (),
     ) -> dict[str, object]:
+        """Search current revisions by exact record ID and ranked full-text matches.
+
+        Collection and subject filters apply to both lookups. This unscoped API
+        applies no sensitivity or lifecycle filter. Results include the snapshot watermark.
+        """
         with self.read_snapshot():
             return cast(
                 dict[str, object],
@@ -1430,6 +1569,10 @@ class KnowledgeGraphV4:
         parent_task_id: str | None = None,
         metadata: Mapping[str, object] | None = None,
     ) -> dict[str, object]:
+        """Create or refresh a consumer registration on a writable store.
+
+        The same agent and task may refresh it. A different owner raises SubscriptionError.
+        """
         self._require_writable()
         return _v4_coordination.register_consumer(
             self.connection,
@@ -1479,6 +1622,11 @@ class KnowledgeGraphV4:
         subscription_id: str | None = None,
         start_watermark: int | None = None,
     ) -> dict[str, object]:
+        """Save a new selector version and return its active subscription and starting cursor.
+
+        The consumer must be registered. The cursor defaults to the committed
+        watermark and must fall between the journal anchor and that watermark.
+        """
         self._require_writable()
         return _v4_coordination.subscribe(
             self.connection,
@@ -1498,6 +1646,7 @@ class KnowledgeGraphV4:
         )
 
     def _subscription(self, subscription_id: str) -> sqlite3.Row:
+        """Return the active subscription row or raise SubscriptionError when absent."""
         return _v4_coordination.subscription(
             self.connection,
             subscription_id,
@@ -1522,6 +1671,11 @@ class KnowledgeGraphV4:
         cursor: str | None = None,
         through_watermark: int | None = None,
     ) -> dict[str, object]:
+        """Read a page of matching mutations after the subscription's acknowledged watermark.
+
+        Only a complete delivery receives a signed acknowledgement token. Reading
+        leaves the cursor in place.
+        """
         with self.read_snapshot():
             subscription = self._subscription(subscription_id)
             return _v4_coordination.inbox(
@@ -1549,6 +1703,12 @@ class KnowledgeGraphV4:
         ack_token: str | None = None,
         force: bool = False,
     ) -> dict[str, object]:
+        """Advance the subscription cursor and return its acknowledged watermark.
+
+        Advancing requires the matching inbox token unless force is set. A target
+        outside the current cursor and committed watermark raises SubscriptionError.
+        Repeating the current acknowledgement is a no-op.
+        """
         self._require_writable()
         subscription = self._subscription(subscription_id)
         return _v4_coordination.ack(
@@ -1575,6 +1735,12 @@ class KnowledgeGraphV4:
         max_items: int = 100,
         max_chars: int = 50_000,
     ) -> dict[str, object]:
+        """Return a snapshot of the active subscription's selected current records.
+
+        Results include the watermark and truncation flag. The character budget
+        counts stored JSON payloads and admits the first record even if it exceeds
+        the budget. Reading leaves the subscription cursor in place.
+        """
         with self.read_snapshot():
             subscription = self._subscription(subscription_id)
             return _v4_coordination.context_pack(
@@ -1675,6 +1841,11 @@ class KnowledgeGraphV4:
             )
 
     def checkpoint(self, mode: str = "PASSIVE") -> dict[str, object]:
+        """Run a SQLite WAL checkpoint on a writable handle and report its outcome.
+
+        Accept PASSIVE, FULL, RESTART or TRUNCATE. Return the busy flag, WAL and
+        checkpointed page counts, and the observed WAL file size in bytes.
+        """
         self._require_writable()
         return cast(
             dict[str, object],
@@ -1689,6 +1860,12 @@ class KnowledgeGraphV4:
     def create_audit_checkpoint(
         self, *, backup_manifest_hash: str | None = None
     ) -> dict[str, object]:
+        """Record the journal head and state root at the current committed watermark.
+
+        Requires a writable handle outside a transaction and a nonempty journal.
+        Reusing the same watermark with different state or a different backup
+        manifest hash raises ValidationError.
+        """
         self._require_writable()
         return cast(
             dict[str, object],
@@ -1810,6 +1987,7 @@ def open_store(
 
 
 def _validate_v3_import(graph: Mapping[str, object]) -> tuple[int, str, int, str]:
+    """Validate the legacy records and journal and return the source history bounds."""
     return _v4_import.validate_v3_import(
         graph,
         dependencies=_v4_import.V3ValidationDependencies(

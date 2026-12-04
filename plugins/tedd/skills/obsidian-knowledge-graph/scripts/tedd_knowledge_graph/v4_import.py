@@ -59,6 +59,8 @@ class ImportStore(Protocol):
 
 
 class CreateStore(Protocol):
+    """Call shape of the facade function that creates the new v4 store to import into."""
+
     def __call__(
         self,
         path: str | Path,
@@ -72,6 +74,11 @@ class ImportValidator(Protocol):
 
 
 class ReferenceExtractor(Protocol):
+    """Call shape of the facade function that derives reference rows from a payload.
+
+    Each returned row holds ``target_id``, ``kind`` and ``ordinal``.
+    """
+
     def __call__(
         self,
         payload: Mapping[str, object],
@@ -80,6 +87,8 @@ class ReferenceExtractor(Protocol):
 
 
 class PathFactory(Protocol):
+    """Call shape that builds a ``Path`` from text or a path; the facade supplies it."""
+
     def __call__(self, value: str | Path) -> Path: ...
 
 
@@ -192,7 +201,31 @@ def _copy_legacy_journal(
     now: str,
     dependencies: ImportDependencies,
 ) -> None:
+    """Insert every v3 journal entry into ``mutations`` as a legacy header row.
+
+    Each row keeps the entry's watermark, previous hash and entry hash, is marked
+    with discovery kind ``legacy`` and the legacy hash algorithm, and stores the
+    whole original entry as canonical JSON in ``legacy_header_json``. Missing or
+    blank fields get individual defaults. The action defaults to ``capture``, the
+    fingerprint to a hash of the legacy watermark, the fingerprint version to
+    ``v1`` and the capture time to ``now``. A
+    ``coverage`` object on the entry is reduced to its structural fields and stored
+    under ``details.coverage``.
+
+    Only ``mutations`` rows are written; no record, payload or change rows. The
+    statements run on the caller's open transaction and are not committed here.
+    The entry shapes are those ``import_v3_graph`` validated before calling this;
+    apart from the entry ID they are not checked again.
+    """
+
     def structural_coverage(value: Mapping[str, object]) -> JsonObject:
+        """Return a deep copy of a coverage object limited to its structural fields.
+
+        The top level keeps ``version``, ``coverage_digest``, ``disposition_counts``
+        and ``category_counts``. Each object in ``items`` keeps ``category``,
+        ``disposition``, ``path``, ``record_id``, ``record_ids`` and ``reason``.
+        Other keys, and items that are not objects, are dropped.
+        """
         structural: JsonObject = {
             key: copy.deepcopy(value[key])
             for key in (
@@ -307,6 +340,19 @@ def _insert_record_revisions(
     parent_task_id: str | None,
     dependencies: ImportDependencies,
 ) -> list[ImportDescriptor]:
+    """Insert each imported record as revision 1 and return its change descriptors.
+
+    For every record this writes one row to ``records``, one to
+    ``record_revision_headers`` (change kind ``legacy_import``, discovery kind
+    ``migration``, based on the legacy watermark) and one to
+    ``record_revision_payloads`` holding the payload as canonical JSON. The first
+    and last watermark of each record are both ``baseline_watermark``. References,
+    registries and search rows are not written here, and nothing is committed.
+
+    Returns:
+        One descriptor per record, in input order, whose ``ordinal`` is the
+        record's position in ``records``.
+    """
     descriptors: list[ImportDescriptor] = []
     for ordinal, (record_id, collection, payload) in enumerate(records):
         encoded = dependencies.canonical_json(payload)
@@ -378,6 +424,14 @@ def _rebuild_record_indexes(
     baseline_watermark: int,
     dependencies: ImportDependencies,
 ) -> None:
+    """Write reference rows, registry entries and search rows for imported records.
+
+    For revision 1 of every record this inserts its ``revision_refs`` rows and one
+    ``records_fts`` row. An entity also gets a ``self`` reference to itself and is
+    passed to the store's entity registry; a claim surface is passed to the
+    store's surface registry. The ``records`` rows must already exist, because the
+    search row reuses each record's rowid. Nothing is committed here.
+    """
     connection = store.connection
     for record_id, collection, payload in records:
         refs = dependencies.extract_refs(payload, ())
@@ -414,6 +468,18 @@ def _rebuild_current_claim_registry(
     baseline_watermark: int,
     dependencies: ImportDependencies,
 ) -> None:
+    """Register each active current claim as the current claim of its surface.
+
+    Only claims whose ``active`` is truthy and whose lifecycle is ``current`` get a
+    ``claim_current_registry`` row; every other record is skipped. The surface
+    constraints must already be registered, which ``_rebuild_record_indexes``
+    does. Nothing is committed here.
+
+    Raises:
+        dependencies.validation_error_type: When a claim names a surface without
+            a constraint row, or when a second current claim is found for one
+            surface.
+    """
     for record_id, collection, payload in records:
         if collection != "claims" or not (
             bool(payload.get("active"))
@@ -457,6 +523,20 @@ def _publish_migration_mutation(
     now: str,
     dependencies: ImportDependencies,
 ) -> str:
+    """Record the import as one ``migrate_storage`` mutation and return its entry hash.
+
+    The mutation is written at ``baseline_watermark`` and chained to
+    ``legacy_head``, the head hash of the v3 journal. Besides the
+    ``mutations`` row this inserts one ``mutation_changes`` row per descriptor, the
+    idempotency key ``migrate_storage:`` followed by the source digest, one
+    ``schema_migrations`` row and four ``migration_metadata`` values, and it sets
+    the committed watermark and journal head in ``graph_state``. The metadata
+    records ``legacy_revision_history_available`` as false. A blank
+    ``discovery_kind`` becomes ``migration``. Nothing is committed here.
+
+    Returns:
+        The entry hash of the new mutation, which is also the new journal head.
+    """
     fingerprint = dependencies.stable_hash(
         {
             "transform": dependencies.transform_version,

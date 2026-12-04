@@ -27,12 +27,21 @@ class CurrentRevision(TypedDict):
 
 
 class IdentitySchemeResult(TypedDict):
+    """An identity scheme as registered: its name, normalization and governed flag."""
+
     scheme: str
     normalization: str
     governed: bool
 
 
 class CurrentRevisionsLoader(Protocol):
+    """Call shape of the lookup from record IDs to their current revisions.
+
+    Every requested ID must be a key of the result. A record that exists maps to
+    an object with ``revision`` and ``payload_hash``; one that does not maps to
+    ``None``.
+    """
+
     def __call__(self, record_ids: Iterable[str]) -> Mapping[str, Mapping[str, object] | None]: ...
 
 
@@ -49,6 +58,8 @@ class TokenVerifier(Protocol):
 
 
 class JsonLoader(Protocol):
+    """Call shape of the decoder that turns stored JSON payload text into a value."""
+
     def __call__(self, payload: str) -> object: ...
 
 

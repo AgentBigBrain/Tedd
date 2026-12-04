@@ -36,7 +36,7 @@ _ERROR_CODES = frozenset(
 
 
 def host_argv(arguments: tuple[str, ...]) -> tuple[str, ...] | None:
-    """Map a validated operation to a trusted sibling host command."""
+    """Return a fixed sibling command, or None to render a DOCX page in this process."""
 
     operation, page = parse_arguments(arguments)
     package = Path(__file__).resolve().parent
@@ -83,6 +83,12 @@ def _respond(result: dict[str, object]) -> int:
 
 
 def _docx_page(page: int) -> int:
+    """Render one DOCX page from standard input and write a bounded JSON response.
+
+    Read at most 64 MiB of input plus one byte to detect overflow. Conversion
+    uses a temporary directory under the worker's work root. Return zero for
+    a text-screened result or one after emitting an error status.
+    """
     from tedd_knowledge_graph.source_contracts import SourceArchiveError
     from tedd_knowledge_graph.source_office_host import document_page
     from tedd_knowledge_graph.source_pdf_host import limit_worker

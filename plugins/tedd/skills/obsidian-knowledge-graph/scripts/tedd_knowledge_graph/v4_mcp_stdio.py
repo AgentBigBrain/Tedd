@@ -1,4 +1,20 @@
-"""Read-only MCP lifecycle and stdio dispatch over ``GraphReadService``."""
+"""Read-only MCP lifecycle and stdio dispatch over ``GraphReadService``.
+
+``McpLifecycle`` implements the JSON-RPC lifecycle that MCP endpoints share:
+``initialize`` first, then ``ping``, ``tools/list`` and ``tools/call``, with
+notifications left unanswered. ``McpServer`` is the graph endpoint. It offers
+the four tools in ``TOOLS`` (``brain_status``, ``recall_context``,
+``search_memory``, ``pull_changes``), checks their arguments and forwards them
+to the read service it was given. ``serve`` reads newline-delimited requests
+from a binary stream and writes each response as one line; ``stdio_streams``
+returns the process streams for it.
+
+This module opens no store and reads no configuration; the caller builds the
+read service. A refused tool argument or a ``GraphReadError`` is returned as a
+tool result marked ``isError`` with a category and a short message, not as a
+protocol error. Request decoding, size limits and response encoding are in
+``v4_mcp_contracts``.
+"""
 
 from __future__ import annotations
 
@@ -78,9 +94,9 @@ TOOLS: tuple[JsonObject, ...] = (
         "name": "recall_context",
         "description": (
             "Read the existing exact subscription context without creating state: stated "
-            "preferences, current claims with the date each was last confirmed, counts of "
-            "waiting commitments and proposals, recent records and overdue items. A section "
-            "marked omitted is missing information, not an empty result. Read-only."
+            "preferences, current claims dated by confirming evidence or assertion, counts of "
+            "waiting commitments, proposals and unfolded notes, recent records and overdue "
+            "items. A section marked omitted is missing information, not an empty result. Read-only."
         ),
         "inputSchema": _schema(
             {
@@ -102,10 +118,12 @@ TOOLS: tuple[JsonObject, ...] = (
             "Find saved memories in an existing exact subscription. Supplement recent context; "
             "use specific words, not FTS operators. An unquoted ASCII word "
             "of at least four letters/digits may end with one * for explicit prefix matching. "
-            "Records containing every term come first: exact IDs lead, then matched recency. "
-            "If none contains every term, match_mode is any_terms and results are partial: "
-            "ranked by distinct terms matched, each listing matched_terms; a partial match "
-            "does not establish the unmatched words. Set match to all to refuse partial results. "
+            "By default, search returns all_terms matches, ordered by exact ID then recency. "
+            "On a miss, a query with multiple distinct terms falls back to any_terms if any remain "
+            "after dropping common function words and single characters. That mode ranks "
+            "by distinct terms matched and lists matched_terms on each result. Set match "
+            "to all for strict search or any to rank by matched terms directly. A partial result "
+            "supports only the terms it matched. "
             "Results retain authority/lifecycle; no matches do not prove no memory. "
             "Read-only: no source bytes, acknowledgement or scope expansion."
         ),
@@ -156,6 +174,18 @@ class McpLifecycle(ABC):
         self._initialized = False
 
     def dispatch_line(self, line: bytes) -> JsonObject | None:
+        """Decode one request line, dispatch it and return the response, if there is one.
+
+        A request without an ``id`` is a notification and returns ``None``. Only
+        ``notifications/initialized`` is passed on to dispatch, and an error it raises
+        is discarded; every other notification is ignored without looking at its
+        parameters.
+
+        Failures are returned as JSON-RPC error messages instead of raised: a line that
+        cannot be decoded and a ``McpProtocolError`` from dispatch keep their own code
+        and message, and any other exception becomes ``INTERNAL_ERROR`` with a fixed
+        message.
+        """
         try:
             request = decode_request_line(line)
         except McpProtocolError as error:
@@ -187,6 +217,7 @@ class McpLifecycle(ABC):
         return response
 
     def receive_line(self, line: bytes, reply: Callable[[JsonObject], None]) -> None:
+        """Dispatch one input line and invoke the reply callback only when a response is due."""
         response = self.dispatch_line(line)
         if response is not None:
             reply(response)
@@ -198,6 +229,11 @@ class McpLifecycle(ABC):
     def _dispatch(
         self, request_id: str | int | None, method: str, params: JsonValue | None
     ) -> JsonObject | None:
+        """Dispatch an initialized session or require the initialize method for its first request.
+
+        The initialized notification produces no reply. Unsupported methods raise
+        McpProtocolError with METHOD_NOT_FOUND.
+        """
         if not self._initialized:
             if method != "initialize":
                 raise McpProtocolError(INITIALIZATION_REQUIRED, "initialization is required")
@@ -217,6 +253,11 @@ class McpLifecycle(ABC):
         raise McpProtocolError(METHOD_NOT_FOUND, "method is not supported")
 
     def _initialize(self, request_id: str | int | None, params: JsonValue | None) -> JsonObject:
+        """Negotiate the protocol version and mark the lifecycle initialized.
+
+        Use the requested version if supported, otherwise return the first supported
+        version. Malformed parameters raise McpProtocolError with INVALID_PARAMS.
+        """
         values = self._params(params)
         self._closed_protocol(values, {"protocolVersion", "clientInfo", "capabilities"})
         version = values.get("protocolVersion")
@@ -245,6 +286,10 @@ class McpLifecycle(ABC):
 
     @staticmethod
     def _params(params: JsonValue | None) -> JsonObject:
+        """Return the parameter object, treating absent or null parameters as empty.
+
+        Raise McpProtocolError with INVALID_PARAMS for other values.
+        """
         if params is None:
             return {}
         if not isinstance(params, dict):
@@ -252,10 +297,16 @@ class McpLifecycle(ABC):
         return params
 
     def _require_empty_params(self, params: JsonValue | None) -> None:
+        """Accept omitted parameters or an object containing only permitted request metadata."""
         self._closed_protocol(self._params(params), set())
 
     @staticmethod
     def _closed_protocol(values: JsonObject, allowed: set[str]) -> None:
+        """Check the allowed request fields and the optional protocol metadata.
+
+        Raise McpProtocolError with INVALID_PARAMS for an unknown top-level field,
+        non-object metadata, or a progress token other than a string or nonboolean number.
+        """
         if set(values) - (allowed | {"_meta"}):
             raise McpProtocolError(INVALID_PARAMS, "request contains unsupported fields")
         if "_meta" not in values:
@@ -288,6 +339,11 @@ class McpServer(McpLifecycle):
         self._service = service
 
     def _call_tool(self, request_id: str | int | None, params: JsonValue | None) -> JsonObject:
+        """Run a declared graph tool and return its payload or a categorized tool error.
+
+        Unknown tools and malformed protocol parameters raise McpProtocolError. A graph
+        read failure or invalid tool input instead becomes an error in the result.
+        """
         values = self._params(params)
         self._closed_protocol(values, {"name", "arguments"})
         name = values.get("name")
@@ -312,6 +368,27 @@ class McpServer(McpLifecycle):
             )
 
     def _tool_payload(self, name: str, values: JsonObject) -> JsonObject:
+        """Check the arguments of one declared tool, call the service, return its payload.
+
+        ``brain_status`` accepts only an optional ``consumer_id`` and reads in global
+        scope without a session identity. The other tools read in subscription scope
+        and require ``subscription_id``, ``consumer_id``, ``agent_id`` and ``task_id``;
+        ``run_id`` is optional. An identifier is non-empty text of at most 512
+        characters without leading or trailing whitespace.
+
+        Defaults and ranges: ``recall_context`` takes ``max_items`` 100 (1 to 500) and
+        ``max_chars`` 50000 (1 to 100000); ``search_memory`` takes ``limit`` 10 (1 to
+        100), ``max_chars`` 12000 (2 to 100000) and ``match`` ``auto``;
+        ``pull_changes`` takes ``limit`` 100 (1 to 500). Any ``name`` other than the
+        first three is handled as ``pull_changes``, so the caller must have checked it
+        against ``TOOLS``.
+
+        Raises:
+            ValueError: When ``values`` holds a field the tool does not declare, a
+                required identifier is missing, or a value has the wrong type or is
+                out of range.
+            GraphReadError: When the read service refuses or fails the request.
+        """
         if name == "brain_status":
             self._closed(values, {"consumer_id"})
             consumer_id = self._optional_identifier(values.get("consumer_id"), "consumer_id")
@@ -428,11 +505,13 @@ class McpServer(McpLifecycle):
 
     @staticmethod
     def _closed(values: JsonObject, allowed: set[str]) -> None:
+        """Raise ValueError if tool arguments contain a field outside the allowed set."""
         if set(values) - allowed:
             raise ValueError("request contains unsupported fields")
 
     @staticmethod
     def _integer(value: JsonValue, label: str, *, minimum: int, maximum: int | None = None) -> int:
+        """Accept an integer within inclusive bounds, raising ValueError for booleans or violations."""
         if (
             not isinstance(value, int)
             or isinstance(value, bool)
@@ -451,6 +530,7 @@ class McpServer(McpLifecycle):
 
     @staticmethod
     def _optional_string(value: JsonValue | None, label: str, *, maximum: int) -> str | None:
+        """Accept missing text or a string within the character limit, else raise ValueError."""
         if value is None:
             return None
         if not isinstance(value, str) or len(value) > maximum:
@@ -459,6 +539,10 @@ class McpServer(McpLifecycle):
 
     @classmethod
     def _identifier(cls, value: JsonValue | None, label: str) -> str:
+        """Require a nonempty identifier with no surrounding whitespace, up to 512 characters.
+
+        Raise ValueError if it is missing or malformed.
+        """
         result = cls._optional_identifier(value, label)
         if result is None:
             raise ValueError(f"{label} is required")
@@ -466,6 +550,7 @@ class McpServer(McpLifecycle):
 
     @staticmethod
     def _optional_identifier(value: JsonValue | None, label: str) -> str | None:
+        """Return None for an omitted ID and reject malformed or oversized text with ValueError."""
         if value is None:
             return None
         if not isinstance(value, str) or not value or value != value.strip() or len(value) > 512:
@@ -478,6 +563,7 @@ class McpServer(McpLifecycle):
         message: str,
         category: GraphReadErrorCategory,
     ) -> JsonObject:
+        """Return a tool error, replacing long or newline-containing messages with a fixed denial."""
         safe_message = (
             message if len(message) <= 160 and "\n" not in message else "tool request was denied"
         )
@@ -533,6 +619,7 @@ def serve(
 
 
 def stdio_streams() -> tuple[BinaryIO, BinaryIO, TextIO]:
+    """Return the binary stdin, binary stdout and text stderr of this process."""
     return sys.stdin.buffer, sys.stdout.buffer, sys.stderr
 
 

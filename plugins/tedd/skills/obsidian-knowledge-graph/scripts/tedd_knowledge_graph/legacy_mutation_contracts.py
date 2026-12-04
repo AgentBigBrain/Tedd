@@ -166,6 +166,11 @@ class CaptureDependencies:
 
 
 def _validate_json(value: object, *, label: str, depth: int = 0) -> None:
+    """Reject unsupported mutation values, non-string keys, or nesting deeper than 24.
+
+    Accept tuples as well as lists for sequences. Validation errors are ValueError
+    and include the caller's label.
+    """
     if depth > 24:
         raise ValueError(f"{label} exceeds the JSON nesting limit")
     if value is None or isinstance(value, (bool, int, float, str)):
@@ -194,6 +199,15 @@ def require_json_object(value: object, label: str) -> JsonObject:
 
 
 def _records(graph: JsonObject, collection: str) -> list[JsonObject]:
+    """Return one graph collection as its stored list of record objects.
+
+    The list is the graph's own list, not a copy, so appending to it changes the
+    graph.
+
+    Raises:
+        ValueError: When the collection is missing or not a list, or when one of
+            its items is not an object.
+    """
     value = graph.get(collection)
     if not isinstance(value, list):
         raise ValueError(f"{collection} must be a list")
@@ -204,30 +218,45 @@ def _records(graph: JsonObject, collection: str) -> list[JsonObject]:
 
 
 def _string(value: object) -> str:
+    """Narrow a value to ``str`` for the type checker; nothing is checked at run time."""
     return cast(str, value)
 
 
 def _optional_string(value: object) -> str | None:
+    """Narrow a value to ``str`` or ``None`` for the type checker, without a check."""
     return cast(str | None, value)
 
 
 def _objects(value: object) -> Iterable[object]:
+    """Narrow a value to an iterable of objects for the type checker, without a check."""
     return cast(Iterable[object], value)
 
 
 def _strings(value: object) -> Iterable[str]:
+    """Narrow a value to an iterable of strings for the type checker, without a check."""
     return cast(Iterable[str], value)
 
 
 def _object_records(value: object) -> Iterable[JsonObject]:
+    """Narrow a value to an iterable of JSON objects for the type checker, unchecked."""
     return cast(Iterable[JsonObject], value)
 
 
 def _mutable_object_records(value: object) -> list[JsonObject]:
+    """Narrow a value to a list of JSON objects for the type checker, without a check.
+
+    The same list is returned, so changes to it reach the caller's data.
+    """
     return cast(list[JsonObject], value)
 
 
 def _to_int(value: object) -> int:
+    """Return ``value`` converted with ``int()``.
+
+    Raises:
+        ValueError: When ``value`` is text that is not an integer.
+        TypeError: When ``value`` is of a type ``int()`` does not accept.
+    """
     return int(cast(str | bytes | bytearray | SupportsInt, value))
 
 

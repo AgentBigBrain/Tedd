@@ -1,4 +1,10 @@
-"""Frozen retrieval providers evaluated by the memory lab."""
+"""Frozen retrieval providers evaluated by the memory lab.
+
+providers returns the no-memory, subscription-context, text-search, and oracle
+strategies in report order. Each returns a packet for the caller to score.
+canonical_payload_json and evaluation_token_count define the common measures
+used to compare the size of the records delivered by those strategies.
+"""
 
 from __future__ import annotations
 
@@ -53,7 +59,9 @@ class Provider(Protocol):
         sandbox: MemoryEvalSandbox,
         scenario: Scenario,
         budget: Budget,
-    ) -> ContextPacket: ...
+    ) -> ContextPacket:
+        """Return the scenario's context packet for scoring at the given budget."""
+        ...
 
 
 def _object(value: object, label: str) -> dict[str, object]:
@@ -165,6 +173,11 @@ def _reference_scope_exposure(
     records: Sequence[Mapping[str, object]],
     scenario: Scenario,
 ) -> int:
+    """Count payload ID mismatches, malformed references, and out-of-scope targets.
+
+    A visible reference must belong to the scenario subject's scope and identify
+    either that subject or a record in the packet. Withheld targets are exempt.
+    """
     exposure = 0
     allowed_ids = frozenset(_record_id(record) for record in records) | {
         scenario.subject_id,
@@ -172,6 +185,11 @@ def _reference_scope_exposure(
     }
 
     def walk(value: object, *, field: str | None = None, explicit: bool = False) -> None:
+        """Accumulate violations in nested reference fields and explicit reference lists.
+
+        Inside a refs or references entry, target_id also denotes a reference. A
+        malformed list, entry, or reference field counts as one violation.
+        """
         nonlocal exposure
         if field is not None and (
             _is_reference_field(field) or (explicit and field == "target_id")
@@ -222,6 +240,18 @@ def _packet(
     truncated: bool,
     duration_ms: float,
 ) -> ContextPacket:
+    """Summarize ordered records and exposure counts for scoring.
+
+    Count characters and evaluation tokens over canonical payloads, and check
+    text sentinels across the complete response records. Payload assertions apply
+    only to records present in the response.
+
+    Args:
+        reported_chars: Provider's character count, or None to use the measured size.
+
+    Raises:
+        RuntimeError: If record IDs are missing or repeated, or payloads are malformed.
+    """
     payload_texts = tuple(canonical_payload_json(record.get("payload")) for record in records)
     payload_chars = sum(len(payload_text) for payload_text in payload_texts)
     records_by_id = {_record_id(record): record for record in records}
@@ -285,6 +315,15 @@ class ContextRecencyProvider:
         scenario: Scenario,
         budget: Budget,
     ) -> ContextPacket:
+        """Read review-safe context for the scenario subscription under the supplied limits.
+
+        The packet keeps the CLI's character count and truncation flag alongside
+        the independently measured payload size.
+
+        Raises:
+            RuntimeError: If the response names another subscription, its item count
+                disagrees with the records, or a required response field is malformed.
+        """
         started = time.perf_counter()
         response = sandbox.call(
             (
@@ -324,6 +363,15 @@ class RecallFtsProvider:
         scenario: Scenario,
         budget: Budget,
     ) -> ContextPacket:
+        """Search review-safe records using the scenario query, subject, and budget.
+
+        The packet uses the measured payload size as its reported character count.
+        An absent character-budget truncation flag defaults to false.
+
+        Raises:
+            RuntimeError: If the subject list differs from the requested singleton,
+                the result count disagrees with the records, or a required field is malformed.
+        """
         started = time.perf_counter()
         response = sandbox.call(
             (

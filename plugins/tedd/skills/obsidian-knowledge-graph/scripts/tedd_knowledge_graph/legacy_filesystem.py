@@ -1,4 +1,16 @@
-"""Filesystem trust, atomic publication, and lock policy for legacy stores."""
+"""Filesystem trust, atomic publication, and lock policy for legacy stores.
+
+The functions here decide whether a state path can be trusted
+(``secure_state_path``, ``ensure_private_directory``), report a configuration or
+store path that sits inside the Obsidian vault (``state_privacy_warnings``),
+write a file through a synced temporary file (``atomic_write``), and open and
+hold the lock file of a store (``open_private_lock_descriptor``, ``store_lock``).
+
+Platform-specific operations (the current-user owner check, permission changes,
+file locking, descriptor handling, clocks and sleeping) are not called here
+directly. The caller passes them as hooks in ``PathSecurityDependencies``,
+``AtomicWriteDependencies`` and ``LockDependencies``.
+"""
 
 from __future__ import annotations
 
@@ -109,6 +121,17 @@ def _descriptor_identity(stat_result: object) -> tuple[int, int]:
 
 
 def ensure_private_directory(path: Path, dependencies: PathSecurityDependencies) -> None:
+    """Create ``path`` as a private directory when it does not exist yet.
+
+    A new directory is created together with its missing parents; the directory
+    itself is set to mode 0700 through ``dependencies.set_private_path_mode`` and
+    then checked. An existing directory is accepted as it is: its permissions are
+    neither changed nor checked.
+
+    Raises:
+        ValueError: When ``path`` exists and is not a directory, or when the new
+            directory still grants a group or other permission.
+    """
     if path.exists():
         if not path.is_dir():
             raise ValueError(f"Expected a directory: {path}")
@@ -124,6 +147,24 @@ def secure_state_path(
     label: str,
     dependencies: PathSecurityDependencies,
 ) -> Path:
+    """Return the path of one private state file after checking that it can be trusted.
+
+    The value is made absolute and its parent is resolved; the result is the
+    resolved parent joined with the file name. Nothing is created or changed, and
+    the file itself does not have to exist.
+
+    Raises:
+        ValueError: When the path itself is a symlink or reparse point; when a
+            parent component is a symlink, unless POSIX permissions are in use, the
+            link is owned by root and the directory holding it is not group or
+            world writable; when an existing parent component is not owned by the
+            current user or root, or is group or world writable without being a
+            root-owned sticky directory; when the nearest existing parent is not a
+            directory, is not owned by the current user or is group or world
+            writable; or when the file exists and is not a regular file, is not
+            owned by the current user or grants any group or other permission.
+            Each message starts with ``label``.
+    """
     lexical = Path(dependencies.absolute_path(str(value)))
     if dependencies.is_link_or_reparse_point(lexical):
         raise ValueError(f"{label} path cannot be a symlink: {lexical}")
@@ -178,6 +219,7 @@ def secure_state_path(
 
 
 def path_is_within(path: Path, parent: Path) -> bool:
+    """Return whether ``path`` is ``parent`` or lies below it after both are resolved."""
     resolved_path = path.resolve()
     resolved_parent = parent.resolve()
     return resolved_path == resolved_parent or resolved_parent in resolved_path.parents
@@ -190,6 +232,13 @@ def state_privacy_warnings(
     *,
     normalize_space: Callable[[object], str],
 ) -> list[str]:
+    """Return warnings for a configuration or store path inside the Obsidian vault.
+
+    Returns:
+        One message for each of ``config_path`` and ``store_path`` that is the
+        configured ``vault_path`` or lies below it. Empty when no vault is
+        configured or neither path is inside it.
+    """
     raw_vault = normalize_space(config.get("vault_path"))
     if not raw_vault:
         return []
@@ -208,6 +257,15 @@ def atomic_write(
     mode: int,
     dependencies: AtomicWriteDependencies,
 ) -> None:
+    """Write ``content`` to ``path`` by replacing it with a synced temporary file.
+
+    The parent directory is prepared through
+    ``dependencies.ensure_private_directory``. The text is written to a temporary
+    file in that directory, flushed and synced, given ``mode``, and moved over
+    ``path`` with ``dependencies.replace_file_atomically``; then the parent
+    directory is synced. An existing file at ``path`` is replaced. The temporary
+    file is removed when a step fails.
+    """
     dependencies.ensure_private_directory(path.parent)
     descriptor, temp_name = dependencies.make_temp_file(f".{path.name}.", str(path.parent))
     temp_path = Path(temp_name)
@@ -230,6 +288,15 @@ def validate_open_lock_descriptor(
     label: str,
     dependencies: LockDependencies,
 ) -> None:
+    """Refuse an open lock descriptor that is not the regular file now at ``lock_path``.
+
+    Raises:
+        ValueError: When the descriptor or the path is not a regular file, when the
+            path is a symlink or reparse point, or when the descriptor's device and
+            inode differ from those of the path.
+        TypeError: When the descriptor's stat result lacks an integer mode, device
+            or inode.
+    """
     opened_stat = dependencies.descriptor_stat(descriptor)
     if not stat.S_ISREG(_descriptor_mode(opened_stat)):
         raise ValueError(f"{label} lock must be a regular file: {lock_path}")
@@ -248,6 +315,15 @@ def open_existing_lock_descriptor(
     flags: int,
     dependencies: LockDependencies,
 ) -> int:
+    """Open an existing lock file and return its descriptor after validating it.
+
+    The caller must close the returned descriptor. It is closed here when
+    ``dependencies.validate_open_lock_descriptor`` raises, and that error
+    propagates. Errors from the open call itself propagate unchanged.
+
+    Raises:
+        ValueError: When ``lock_path`` is a symlink or reparse point.
+    """
     if dependencies.is_link_or_reparse_point(lock_path):
         raise ValueError(f"{label} lock cannot be a symlink: {lock_path}")
     descriptor = dependencies.open_existing_descriptor(lock_path, flags)
@@ -265,6 +341,15 @@ def wait_before_lock_path_retry(
     acquisition_deadline: float,
     dependencies: LockDependencies,
 ) -> None:
+    """Sleep up to one poll interval before a lock path is tried again.
+
+    The sleep is cut short at ``acquisition_deadline``, a time on the
+    ``dependencies.monotonic`` clock.
+
+    Raises:
+        TimeoutError: When the deadline has passed before the sleep or is reached
+            after it.
+    """
     remaining = acquisition_deadline - dependencies.monotonic()
     if remaining <= 0:
         raise TimeoutError(
@@ -285,6 +370,21 @@ def wait_for_windows_lock_initialization(
     acquisition_deadline: float,
     dependencies: LockDependencies,
 ) -> int | None:
+    """Wait for a Windows lock file to show the current user as its owner.
+
+    ``descriptor`` is returned at once when POSIX permissions are in use, or when
+    the file's owner fails the owner check even with ``allow_root``. Otherwise the
+    descriptor is closed and the lock file is reopened once per poll interval until
+    its owner is the current user or fails the check with ``allow_root``. The wait
+    ends at the earlier of ``acquisition_deadline`` and the configured
+    initialization timeout.
+
+    Returns:
+        An open descriptor, which may be a reopened one and which the caller must
+        still check and close, or ``None`` when the wait ran out. The descriptor
+        passed in has then been closed. An open descriptor is also closed before an
+        exception propagates.
+    """
     current: int | None = descriptor
     try:
         assert current is not None
@@ -327,6 +427,20 @@ def open_private_lock_descriptor(
     acquisition_deadline: float,
     dependencies: LockDependencies,
 ) -> int:
+    """Create or open the lock file at ``lock_path`` and return a checked descriptor.
+
+    The file is created exclusively with mode 0600 or, when it already exists,
+    opened; both use the ``dependencies.open_no_follow`` flag. The descriptor's mode
+    is then set to 0600, its owner must be the current user, and it must be the
+    regular file at ``lock_path``. When the file disappears between the attempts the
+    open is retried until ``acquisition_deadline``. No file lock is taken here. The
+    caller must close the returned descriptor; on an error it is closed here.
+
+    Raises:
+        ValueError: When the lock file is not owned by the current user, also after
+            the Windows initialization wait, or when descriptor validation fails.
+        TimeoutError: When the lock path does not settle before the deadline.
+    """
     flags = dependencies.open_read_write | dependencies.open_no_follow
     while True:
         try:
@@ -380,6 +494,17 @@ def store_lock(
     timeout_seconds: float,
     dependencies: LockDependencies,
 ) -> Iterator[None]:
+    """Hold the file lock of a canonical store while the ``with`` block runs.
+
+    The lock file is the store path with ``.lock`` appended; its directory is
+    created when missing. While another holder has the lock, wait up to 0.05
+    seconds between attempts, bounded by the time left in ``timeout_seconds``.
+    A negative timeout counts as zero. The lock is released when the block ends.
+    The lock file is left in place.
+
+    Raises:
+        TimeoutError: When the lock is still held elsewhere at the deadline.
+    """
     lock_path = store_path.with_suffix(store_path.suffix + ".lock")
     dependencies.ensure_private_directory(lock_path.parent)
     deadline = dependencies.monotonic() + max(0.0, timeout_seconds)

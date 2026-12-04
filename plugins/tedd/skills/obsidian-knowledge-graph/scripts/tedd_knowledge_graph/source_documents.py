@@ -37,6 +37,16 @@ PLAIN_KINDS = frozenset({"text", "markdown", "code", "tool_result", "web"})
 
 @dataclass(frozen=True, repr=False)
 class DocumentReading:
+    """Reading units converted from one payload, bound to the SHA-256 of its bytes.
+
+    ``gaps`` holds labels for context the reading may lack. Construction raises
+    ``SourceArchiveError``: ``source_corrupt`` for a malformed digest, reader ID or
+    gap label, or for repeated anchor IDs; ``capability_unavailable`` for a ``kind``
+    that is neither a text kind nor a file kind; ``limit_exceeded`` when ``gaps`` is
+    not a tuple of at most 32 labels, or ``units`` is not a tuple of 1 to 4096 units
+    that encodes to at most 32 MiB.
+    """
+
     original_sha256: str
     units: tuple[SourceUnit, ...]
     reader_id: str
@@ -44,6 +54,11 @@ class DocumentReading:
     kind: str = "text"
 
     def __post_init__(self) -> None:
+        """Validate input identity, supported format, reader ID, gaps and encoded source units.
+
+        Raise SourceArchiveError with ``limit_exceeded`` if gaps are not a tuple of at
+        most 32 entries.
+        """
         sha256(self.original_sha256)
         ArchiveLimits().for_kind(self.kind)
         text(self.reader_id, maximum=256)
@@ -55,6 +70,15 @@ class DocumentReading:
 
 
 def _screen(value: str) -> str:
+    """Return ``value`` unchanged after refusing secrets and control characters.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` when the value is not a string, is
+            longer than ``CHAT_BYTES`` characters or cannot be encoded as UTF-8;
+            ``privacy_rejected`` when it matches a secret pattern or holds a control
+            character (code below 32, or code 127) other than tab, line feed or
+            carriage return.
+    """
     text(value, maximum=CHAT_BYTES, empty=True)
     if any((ord(char) < 32 and char not in "\t\n\r") or ord(char) == 127 for char in value):
         raise SourceArchiveError("privacy_rejected")
@@ -83,6 +107,23 @@ def _lines(value: str, *, maximum: int = UNIT_CHARS) -> tuple[tuple[str, int, in
 
 
 def _email(payload: bytes) -> tuple[SourceUnit, ...]:
+    """Convert one single-part text/plain email into message units.
+
+    Each unit holds the header lines, a line break and one chunk of whole body
+    lines, sized so the unit stays within ``UNIT_CHARS`` characters. Message-ID,
+    From, Date and In-Reply-To, when present, become each unit's source ID, speaker,
+    source time and reply target.
+
+    Raises:
+        SourceArchiveError: ``capability_unavailable`` for a multipart message, a
+            content type other than text/plain, an attachment disposition or a
+            filename; ``limit_exceeded`` for more than 64 headers, header text over
+            2000 characters, a body line too long for one unit or a body that needs
+            more than ``MAX_UNITS`` units; ``capture_incomplete`` for a blank body;
+            ``source_corrupt`` for a parser defect, an unknown charset or a body
+            that does not decode; ``privacy_rejected`` when ``_screen`` refuses the
+            headers or the body.
+    """
     # Do not retain opaque MIME parts under a claim that their bytes were screened.
     # Multipart/HTML acquisition remains unavailable until that route is qualified.
     try:
@@ -192,6 +233,17 @@ def _provider_json(payload: bytes) -> dict[str, object]:
 
 
 def _append(units: list[SourceUnit], value: str, kind: str, location: SourceLocation) -> None:
+    """Append ``value`` to ``units`` as the next numbered unit, skipping blank text.
+
+    The new unit gets anchor ``u<N>`` and position N, one more than the number of
+    units already in the list. Text that is empty or only whitespace adds nothing,
+    but ``_screen`` still checks it.
+
+    Raises:
+        SourceArchiveError: ``limit_exceeded`` when the text is longer than
+            ``UNIT_CHARS`` (6000) characters or the list already holds ``MAX_UNITS``
+            units; the codes of ``_screen`` for secrets and control characters.
+    """
     _screen(value)
     if not value.strip():
         return
@@ -257,6 +309,27 @@ def _doc_body(content: object, container: str, units: list[SourceUnit], gaps: se
 
 
 def _google_doc(value: dict[str, object]) -> tuple[tuple[SourceUnit, ...], tuple[str, ...]]:
+    """Convert a Google Docs document value into section units and gap labels.
+
+    Tabs are read in order, each tab before its child tabs; within a tab the body
+    comes first, then the footnotes. A tab may use the native shape
+    (``tabProperties`` and ``documentTab``) or carry ``tabId`` and ``body`` directly.
+    A unit's location is a UTF-16 range whose container is the tab ID or, for
+    footnote text, the tab ID, a colon and the footnote key.
+
+    Gap labels added here: ``unresolved_suggestions``,
+    ``footnote_availability_unknown`` (a tab without ``footnotes``) and
+    ``header_footer_context_requires_check``; ``_doc_body`` adds its own.
+
+    Returns:
+        The units and the sorted gap labels. The units may be empty.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` for a missing, repeated or overlong
+            tab ID; ``capture_incomplete`` when ``tabs`` or another expected object
+            or list is missing or has another type, or a list has more than
+            ``MAX_UNITS`` entries.
+    """
     units: list[SourceUnit] = []
     gaps: set[str] = set()
     if _has_suggestions(value):
@@ -289,6 +362,26 @@ def _google_doc(value: dict[str, object]) -> tuple[tuple[SourceUnit, ...], tuple
 
 
 def _cell(value: object, gaps: set[str]) -> str:
+    """Format a cell's values, number format and note for a Google Sheets row.
+
+    The parts are joined with ``; `` in this order, each only when present: the
+    entered value, the effective value, ``display:`` with the formatted value,
+    ``number format:`` and ``note:``. A cell with none of them reads ``blank``.
+    Formulas are kept as text and are not evaluated.
+
+    Two labels may be added to ``gaps``: ``formula_result_unavailable`` for a
+    formula in a cell without an effective value, and
+    ``external_formula_dependency`` when a formula contains one of five ``IMPORT``
+    functions, ``GOOGLEFINANCE(``, ``IMAGE(`` or an http or https URL. The second is
+    a bounded warning heuristic, not an exhaustive formula classifier.
+
+    Raises:
+        SourceArchiveError: ``capture_incomplete`` when the cell or one of its
+            nested objects is not a JSON object; ``source_corrupt`` when a value
+            object does not hold exactly one of ``stringValue``, ``numberValue``,
+            ``boolValue``, ``formulaValue`` or ``errorValue``, or the item has the
+            wrong type for that key.
+    """
     cell = _object(value)
     parts: list[str] = []
     for label, key in (("entered", "userEnteredValue"), ("effective", "effectiveValue")):
@@ -352,6 +445,32 @@ def _cell(value: object, gaps: set[str]) -> str:
 
 
 def _google_sheet(value: dict[str, object]) -> tuple[tuple[SourceUnit, ...], tuple[str, ...]]:
+    """Convert a Google Sheets spreadsheet value into one row unit per row with cells.
+
+    Each unit starts with a banner giving the sheet title, the one-based row number,
+    the hidden-sheet flag, the locale and the time zone, and says when the row is
+    hidden in the provider view. Each cell starts on a new line with its column
+    number. Line breaks within cell values and notes are preserved. When a data block starts
+    at the first row, that row's cells are repeated under ``Headers:`` in the
+    block's later rows. A unit's location is its cell range, with the sheet ID as
+    container.
+
+    Gap labels added here: ``filter_view_state_requires_check``,
+    ``sheet_visual_context_requires_check`` (charts, merges or conditional formats)
+    and ``header_context_unavailable`` (a data block that does not start at the
+    first row); ``_cell`` adds its own.
+
+    Returns:
+        The units and the sorted gap labels. The units may be empty.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` for a repeated or invalid sheet ID, a
+            missing sheet title or an invalid row or column index;
+            ``capture_incomplete`` when ``sheets`` or another expected object or
+            list is missing or has another type, or a list has more than
+            ``MAX_UNITS`` entries; ``limit_exceeded`` when a row's text is longer
+            than ``UNIT_CHARS`` characters or there are more than ``MAX_UNITS`` rows.
+    """
     units: list[SourceUnit] = []
     gaps: set[str] = set()
     workbook = _object(value.get("properties", {}))
@@ -414,6 +533,19 @@ def _google_sheet(value: dict[str, object]) -> tuple[tuple[SourceUnit, ...], tup
 
 
 def _slide_text(elements: object, gaps: set[str]) -> str:
+    """Collect slide text in element order, including shapes inside groups.
+
+    The text runs of a shape are concatenated and groups are read recursively.
+    Labels added to ``gaps``: ``visual_context_required`` for a shape that is neither
+    a text box nor a placeholder (its text, if any, is still kept), a shape without
+    text, or an element that is not a shape, a group or a Sheets chart;
+    ``linked_chart_unavailable`` for a Sheets chart.
+
+    Raises:
+        SourceArchiveError: ``capture_incomplete`` when ``elements`` or a nested
+            value is not the expected list or object; ``source_corrupt`` when a text
+            run's content is not a string of at most ``UNIT_CHARS`` characters.
+    """
     parts: list[str] = []
     for value in _array(elements):
         element = _object(value)
@@ -446,6 +578,29 @@ def _slide_text(elements: object, gaps: set[str]) -> str:
 
 
 def _google_slide(value: dict[str, object]) -> tuple[tuple[SourceUnit, ...], tuple[str, ...]]:
+    """Convert a Google Slides presentation value into one unit per slide.
+
+    A unit holds the slide's text from ``_slide_text`` and, when the notes page
+    contains the speaker-notes shape and it has text, a ``Speaker notes:`` section.
+    A slide without readable text gets the line ``No readable text; visual source
+    required.`` instead. A unit's location is the one-based slide number, with the
+    slide's object ID as container.
+
+    Gap labels added here: ``speaker_notes_unavailable`` (the notes page names a
+    speaker-notes shape that is not among its elements),
+    ``speaker_notes_availability_unknown`` (no ``notesPage``) and
+    ``visual_context_required`` (no readable text); ``_slide_text`` adds its own.
+
+    Returns:
+        The units and the sorted gap labels. The units may be empty.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` for a missing, repeated or overlong
+            slide object ID; ``capture_incomplete`` when ``slides`` or another
+            expected object or list is missing or has another type;
+            ``limit_exceeded`` when a slide's text is longer than ``UNIT_CHARS``
+            characters.
+    """
     units: list[SourceUnit] = []
     gaps: set[str] = set()
     seen: set[str] = set()
@@ -481,6 +636,30 @@ def _google_slide(value: dict[str, object]) -> tuple[tuple[SourceUnit, ...], tup
 
 
 def read_document(payload: bytes, kind: str, *, maximum_bytes: int = CHAT_BYTES) -> DocumentReading:
+    """Convert acquired bytes of one supported kind into a ``DocumentReading``.
+
+    ``email`` accepts a single-part text/plain message. ``google_doc``,
+    ``google_sheet`` and ``google_slide`` accept the provider's JSON. The plain kinds
+    (``text``, ``markdown``, ``code``, ``tool_result`` and ``web``) accept UTF-8 text
+    and split it into units of whole lines, at most ``UNIT_CHARS`` characters each,
+    located by line range. The reading records the SHA-256 of ``payload`` and the
+    reader ID; it does not hold the bytes.
+
+    Args:
+        maximum_bytes: Size ceiling for ``payload``, at most ``CHAT_BYTES``.
+
+    Raises:
+        SourceArchiveError: ``limit_exceeded`` when ``payload`` is not bytes or is
+            larger than ``maximum_bytes``, a plain-text line is longer than
+            ``UNIT_CHARS`` characters, or a Google document yields no units;
+            ``capability_unavailable`` for any other kind; ``scope_denied`` when
+            plain text contains a ``codex-generated:v2`` marker line, because a
+            copied generated note is a derivative; ``source_corrupt`` when plain
+            text is not valid UTF-8 or ``maximum_bytes`` is out of range;
+            ``capture_incomplete`` when plain text is blank; ``privacy_rejected``
+            when plain text matches a secret pattern or holds a control character.
+            The email and Google readers raise further codes of their own.
+    """
     positive(maximum_bytes, maximum=CHAT_BYTES)
     if not isinstance(payload, bytes) or len(payload) > maximum_bytes:
         raise SourceArchiveError("limit_exceeded")

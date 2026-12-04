@@ -52,6 +52,7 @@ class ProjectCase:
 
     @property
     def case_id(self) -> str:
+        """Return the scenario ID used to join this case to its measurements."""
         return self.scenario.case_id
 
     @property
@@ -61,17 +62,16 @@ class ProjectCase:
 
 @dataclass(frozen=True)
 class Delivery:
-    """Everything one arm put in front of an agent for one question.
+    """Measurements of one arm's responses to a synthetic project question.
 
     ``packet`` is the records list, measured by the memory evaluation lab's
-    frozen rules.  ``listed_ids`` are records that a reserved section of a
-    context response names by ID, in response order.  ``carried_ids`` are the
-    required records for which such a section also carries every asserted
-    field.  ``withheld_sections`` counts reserved sections whose items were left
-    out for lack of budget, and ``sections_sha256`` binds the exact content of
-    every reserved section read.  ``limit_violations`` counts the calls that
-    returned more than the limits they were given.  Sizes cover the complete
-    decoded responses, not only record payloads.
+    frozen rules. When section measurement is enabled, ``listed_ids`` holds
+    distinct section item IDs in first-seen order. ``carried_ids`` holds required
+    IDs whose asserted fields all match in one item. ``withheld_sections`` counts
+    sections marked omitted. ``sections_sha256`` covers every measured section's
+    name and content and is empty when section measurement is disabled.
+    ``limit_violations`` counts calls that exceeded their limits. Response sizes
+    cover the canonical JSON of each complete decoded response.
     """
 
     packet: ContextPacket
@@ -90,11 +90,11 @@ class DeliveryObservation:
     """One scored arm, budget, case, and repetition.
 
     ``records`` is the memory evaluation lab's observation for the records
-    list alone.  ``listed_recall`` counts a required record that is named
-    anywhere in the response.  ``delivered_recall`` counts it only when its full
-    payload or every asserted field arrived, so a list of titles earns the
-    first measure and not the second.  ``allowed_chars`` is the character
-    allowance the arm had for this read.
+    list alone. ``listed_recall`` counts required IDs in the records list or a
+    measured reserved section. ``delivered_recall`` counts IDs in the records
+    list and required IDs whose asserted fields all arrived in a single
+    section item. Payload mismatches are reported separately. ``allowed_chars``
+    is the arm's character allowance for this read.
     """
 
     records: Observation
@@ -117,7 +117,7 @@ class DeliveryObservation:
 
 @dataclass(frozen=True)
 class FullContext:
-    """The size of handing an agent every record in one project."""
+    """Counts and serialized payload size of the project's authored record fixtures."""
 
     case_id: str
     placement: Placement

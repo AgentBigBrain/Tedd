@@ -65,8 +65,9 @@ corrected, renamed, or intentionally rejected.
 3. Add a regression test that fails for the verified reason. Permit test logic when it expresses an invariant or concurrency schedule without copying production logic.
 4. Implement the smallest cohesive fix. Preserve Python 3.10 compatibility unless the repository's declared floor changes.
 5. Fail closed at trust and durability boundaries. Catch only exceptions whose recovery semantics are known; preserve causes when translating errors.
-6. Run focused tests while iterating and the required quality and release gates on the stable candidate, in proportion to the change. After a later edit, rerun the affected checks rather than the whole matrix by default; retain every required acceptance gate.
-7. Review the exact diff for private data, unsafe examples, compatibility regressions, and accidental plugin packaging.
+6. Keep the documentation true in the same change. Every production module opens with an overview, and every shared, state-changing or long function carries a docstring that states its contract; [API documentation](references/coding-documentation-api-contracts.md) lists what is required and what a docstring says. Never document a guarantee the code does not enforce.
+7. Run focused tests while iterating and the required quality and release gates on the stable candidate, in proportion to the change. After a later edit, rerun the affected checks rather than the whole matrix by default; retain every required acceptance gate.
+8. Review the exact diff for private data, unsafe examples, compatibility regressions, and accidental plugin packaging.
 
 ## Use judgment, not slogans
 

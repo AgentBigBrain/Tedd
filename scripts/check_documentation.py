@@ -1,5 +1,22 @@
 #!/usr/bin/env python3
-"""Validate repository-local Markdown links, CLI calls, JSON and MCP references."""
+"""Validate repository-local Markdown links, CLI calls, JSON and MCP references.
+
+The check reads every Markdown file that Git lists as tracked, or as untracked
+and not ignored, and verifies that: local links stay inside the repository
+and point to an existing file and, where an anchor is given, an existing
+heading; fenced shell examples that call one of Tedd's command-line scripts
+fit that script's own argument parser; ``mcp:`` markers and JSON ``tools/call``
+examples name tools and arguments that the MCP servers declare; fenced JSON
+examples are valid JSON; and the routing evaluation reports name the evaluator
+schema and hold no Codex task link.
+
+Links to ``http``, ``https``, ``mailto`` and ``codex`` addresses are skipped. No
+documented command is run: the parsers are built and given the documented
+arguments, with placeholders replaced by sample values.
+
+Main entry points: ``main``, which prints the outcome and returns 1 when any
+check reports an error, and the ``check_*`` functions it calls.
+"""
 
 from __future__ import annotations
 
@@ -177,6 +194,22 @@ def command_arguments(
 def parse_documented_args(
     parser: argparse.ArgumentParser, tokens: list[str], *, powershell: bool
 ) -> str | None:
+    """Return why documented arguments do not fit the parser, or ``None`` if they do.
+
+    Three checks run in order. For a parser with subcommands, the tokens must
+    contain one of them, unless ``-h`` or ``--help`` is present. Every ``--option``
+    must be known to the parser or to the chosen subcommand. Then placeholders
+    (``$name``, ``${name}`` or ``<text>``) are replaced by a sample value, which is
+    the option's first choice, ``1`` for an integer or float option and ``example``
+    otherwise, and the tokens are parsed with the output captured.
+
+    An example outside PowerShell that passes a ``${name[@]}`` array is accepted
+    after the first two checks, because required arguments may come from the array.
+
+    Returns:
+        ``None`` when the example is accepted; otherwise a short reason, which for
+        a failed parse is the last line of the parser's error output.
+    """
     choices = parser_choices(parser)
     options = dict(parser._option_string_actions)
     if choices:
@@ -227,6 +260,20 @@ def parse_documented_args(
 
 
 def check_cli_examples(files: list[Path]) -> tuple[list[str], int]:
+    """Check documented command lines in fenced shell blocks against the real parsers.
+
+    Blocks marked ``bash``, ``sh``, ``shell``, ``powershell`` or ``pwsh`` are read
+    with their line continuations joined. A line that starts Python with one of
+    the scripts named by ``command_parsers`` is checked by
+    ``parse_documented_args``. In PowerShell blocks, ``$name = @(...)`` and
+    ``$name += @(...)`` assignments are remembered and expanded where ``@name`` is
+    passed. Building the parsers imports the Tedd command modules.
+
+    Returns:
+        The error messages and the number of command lines checked. A
+        ``ValueError`` raised while a line is handled, such as one from splitting
+        it into shell words, is reported as an invalid shell example.
+    """
     parsers = command_parsers()
     errors = []
     count = 0
@@ -262,7 +309,7 @@ def check_cli_examples(files: list[Path]) -> tuple[list[str], int]:
 
 
 def mcp_tool_inputs() -> dict[str, dict[str, set[str]]]:
-    """Use the same descriptors returned by each server's tools/list handler."""
+    """Read top-level tool and argument names from the graph and source MCP catalogs."""
     sys.path.insert(0, str(GRAPH_SCRIPTS))
     from tedd_knowledge_graph import source_mcp, v4_mcp_stdio
 
@@ -287,6 +334,24 @@ INLINE_REFERENCE = re.compile(r"`([^`\n]+)`\Z")
 def check_mcp_examples(
     files: list[Path], schemas: dict[str, dict[str, set[str]]]
 ) -> tuple[list[str], int]:
+    """Check every ``<!-- mcp:... -->`` marker against the declared MCP tool inputs.
+
+    A marker ``mcp:SERVER`` must directly follow inline code that names a tool of
+    that server. A marker ``mcp:SERVER.TOOL``, where ``TOOL`` may be a
+    comma-separated list, must directly follow inline code that holds an argument
+    name or a JSON input object, or be followed on the next line by a fenced JSON
+    block that holds the input object. Text after a colon in an inline argument
+    name is ignored.
+
+    Args:
+        schemas: Input property names by server name and tool name, as
+            ``mcp_tool_inputs`` returns them.
+
+    Returns:
+        The error messages, each with file and line, and the number of markers. An
+        error is reported for a marker that is not attached, for input that is not
+        a JSON object, for an unknown tool and for an undeclared argument.
+    """
     errors: list[str] = []
     checked = 0
     for path in files:
@@ -331,6 +396,17 @@ def check_mcp_examples(
 def check_json_examples(
     files: list[Path], schemas: dict[str, dict[str, set[str]]]
 ) -> tuple[list[str], int]:
+    """Check that fenced JSON examples parse and that MCP calls in them are declared.
+
+    Every fenced ``json`` block must be valid JSON. A block that is an object with
+    ``method`` equal to ``tools/call`` must also name a tool in ``params.name`` that
+    one of the servers in ``schemas`` declares, and its ``params.arguments``, when
+    given, must be an object whose keys are inputs of that tool. Tools are looked
+    up by name across all servers.
+
+    Returns:
+        The error messages and the number of JSON blocks checked.
+    """
     errors: list[str] = []
     checked = 0
     tools = {name: fields for server in schemas.values() for name, fields in server.items()}

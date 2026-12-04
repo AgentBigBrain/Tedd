@@ -80,6 +80,9 @@ def _require_json_value(value: object) -> JsonValue:
 
 
 def _require_json_object(value: object, label: str) -> JsonObject:
+    """Require a dict with string keys and recursively check its value types.
+
+    Floats are accepted regardless of finiteness. A type mismatch raises TypeError."""
     narrowed = _require_json_value(value)
     if not isinstance(narrowed, dict):
         raise TypeError(f"{label} must be a JSON object")
@@ -198,6 +201,10 @@ def _append_sqlite_errors(
     full: bool,
     errors: list[str],
 ) -> None:
+    """Collect SQLite integrity errors and up to 100 foreign-key violations.
+
+    Use the full integrity check when requested and the quick check otherwise.
+    """
     pragma = "integrity_check" if full else "quick_check"
     integrity = [str(row[0]) for row in connection.execute(f"PRAGMA {pragma}")]
     if integrity != ["ok"]:
@@ -212,6 +219,7 @@ def _append_state_tail_errors(
     state: GraphState,
     errors: list[str],
 ) -> None:
+    """Compare the stored watermark and head hash with the last mutation or empty-log anchor."""
     last = connection.execute(
         "SELECT watermark,entry_hash FROM mutations ORDER BY watermark DESC LIMIT 1"
     ).fetchone()
@@ -227,6 +235,13 @@ def _append_current_record_errors(
     connection: sqlite3.Connection,
     errors: list[str],
 ) -> int:
+    """Append current-record and search-index errors and return the record count.
+
+    Reports records whose current revision header or payload row is missing, a
+    ``records_fts`` row count that differs from the ``records`` row count, and
+    records whose full-text row is missing or disagrees on record ID, collection or
+    search text. Only reads from ``connection``.
+    """
     dangling_current = connection.execute(
         """
         SELECT COUNT(*) FROM records r
@@ -262,6 +277,20 @@ def _append_revision_and_journal_errors(
     dependencies: ValidationDependencies,
     errors: list[str],
 ) -> None:
+    """Append payload-hash and journal hash-chain errors for the stored history.
+
+    Each revision payload that is still stored must hash to the ``payload_hash``
+    of its header; erased payloads are skipped, and the payload pass stops at the
+    mismatch that brings ``errors`` to 200 entries or more. The mutation journal
+    is then walked from the anchor in ``state``: each watermark must follow the
+    previous one by 1, each ``previous_entry_hash`` must equal the prior entry
+    hash, and each ``entry_hash`` must equal the hash recomputed for its hash
+    algorithm (current or legacy). An unsupported algorithm is reported and its
+    entry hash is not recomputed.
+
+    Raises:
+        TypeError: When a legacy mutation header does not decode to a JSON object.
+    """
     for row in connection.execute(
         """
         SELECT h.record_id,h.revision,h.payload_hash,p.payload_json
@@ -313,6 +342,15 @@ def _append_registry_errors(
     connection: sqlite3.Connection,
     errors: list[str],
 ) -> None:
+    """Append errors for registry rows that disagree with the records they index.
+
+    Reports identity keys whose owner is not an ``entities`` record, surface
+    constraints whose surface is not a ``claim_surfaces`` record, and
+    ``claim_current_registry`` rows whose claim is not a ``claims`` record with a
+    current payload that is active, has lifecycle ``current`` and names the same
+    surface. Also reports a registry row count that differs from the number of
+    active claims with lifecycle ``current``. Only reads from ``connection``.
+    """
     bad_identity_owner = connection.execute(
         """
         SELECT COUNT(*) FROM entity_identity_keys k

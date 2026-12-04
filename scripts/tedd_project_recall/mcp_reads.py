@@ -1,9 +1,9 @@
 """Read one synthetic project through Tedd's packaged read-only MCP server.
 
-The memory evaluation lab's sandbox allows only its frozen CLI reads.  This
-module adds the other public read route, the one an agent uses, under the same
-limits: the sandbox's own synthetic configuration, synthetic identifiers, an
-isolated child environment, a time limit, and no tool that can write.
+The memory evaluation lab's sandbox allows only its frozen CLI reads. McpReads invokes
+recall_context and search_memory with the sandbox's configuration and registered
+scenario identity. One subprocess timeout covers the batch. Home and temporary
+directories point into the sandbox.
 """
 
 from __future__ import annotations
@@ -40,11 +40,13 @@ ToolCall = tuple[str, Mapping[str, object]]
 class McpReader(Protocol):
     """The one operation an MCP arm needs from its transport."""
 
-    def call(self, scenario: Scenario, calls: Sequence[ToolCall]) -> list[dict[str, object]]: ...
+    def call(self, scenario: Scenario, calls: Sequence[ToolCall]) -> list[dict[str, object]]:
+        """Return one tool result per call in request order, using the scenario's scope."""
+        ...
 
 
 def _child_environment(root: Path) -> dict[str, str]:
-    """Mirror the sandbox's isolated child environment for another read process."""
+    """Inherit the environment with sandbox home, config and temp paths and remove PYTHONPATH."""
 
     environment = dict(os.environ)
     environment.update(
@@ -105,8 +107,8 @@ class McpReads:
     def call(self, scenario: Scenario, calls: Sequence[ToolCall]) -> list[dict[str, object]]:
         """Run the calls in order in one server process and return each tool result.
 
-        The scenario supplies the subscription, consumer and task the sandbox
-        registered for it, so a call can read only that scenario's project.
+        Send the registered scenario identity with each request. The server
+        enforces subscription scope. Return the decoded tool bodies for scoring.
 
         Raises:
             RuntimeError: If a call is outside the frozen read allowlist, the

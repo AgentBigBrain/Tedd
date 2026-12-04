@@ -56,6 +56,12 @@ def _lzw_size(payload: bytes, expected: int) -> None:
 
 
 def _strip(payload: bytes, compression: int, row_bytes: int, rows: int) -> None:
+    """Check that one TIFF strip accounts for exactly the declared rows of pixel data.
+
+    Handle uncompressed, LZW, Deflate and PackBits strips. A PackBits run must fit
+    within its row. Other compression methods raise ``SourceArchiveError`` with code
+    ``capability_unavailable``.
+    """
     expected = row_bytes * rows
     if compression == 1:
         if len(payload) != expected:

@@ -72,6 +72,12 @@ design first. If the increase is warranted, update the measured value, reason,
 maintainer role, and review condition together. Lower or retire entries when
 the responsibility shrinks or moves.
 
+Ruff counts docstrings as statements, including those on nested functions.
+If a [required docstring](coding-documentation-api-contracts.md#required-documentation)
+takes a function past its reviewed limit, confirm that its executable code is
+unchanged. Use the measured count for that entry and explain the increase in
+the pull request.
+
 ## Caveats and edge cases
 
 - `UP`, `PTH`, `SIM`, security, and broad-exception rules can be valuable but may

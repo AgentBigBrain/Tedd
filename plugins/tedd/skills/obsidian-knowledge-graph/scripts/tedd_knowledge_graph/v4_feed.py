@@ -18,6 +18,13 @@ SqlParameter: TypeAlias = None | int | float | str | bytes
 
 
 class Selector(TypedDict):
+    """Normalized selector that limits which changes a mutation feed returns.
+
+    When ``all`` is true every change matches. Otherwise a change matches when its
+    record ID, collection or discovery kind is listed, or when the changed revision
+    references one of ``entity_ids``; the lists combine with OR.
+    """
+
     all: bool
     record_ids: list[str]
     entity_ids: list[str]
@@ -45,6 +52,15 @@ class MutationFeedChange(TypedDict):
 
 
 class MutationFeedResult(TypedDict):
+    """One page of the mutation feed, read up to a fixed snapshot watermark.
+
+    ``complete`` is false when more matching changes remain up to
+    ``snapshot_watermark``; ``next_cursor`` then holds a signed cursor for the next
+    page and ``advance_to_watermark`` is ``None``. On the last page ``next_cursor``
+    is ``None`` and ``advance_to_watermark`` equals ``snapshot_watermark``.
+    ``selector`` is ``None`` when the caller gave no selector.
+    """
+
     since_watermark: int
     snapshot_watermark: int
     selector: Selector | None
@@ -58,10 +74,19 @@ class MutationFeedResult(TypedDict):
 
 
 class SelectorNormalizer(Protocol):
+    """Call shape of the facade function that validates and normalizes a selector."""
+
     def __call__(self, selector: Mapping[str, object]) -> Selector: ...
 
 
 class FeedPredicateBuilder(Protocol):
+    """Call shape that turns a selector into a SQL predicate for the feed query.
+
+    The result is the predicate text, its parameters and the normalized selector,
+    which is ``None`` when no selector was given. The predicate is placed in a
+    query that names ``mutation_changes`` as ``mc`` and ``mutations`` as ``m``.
+    """
+
     def __call__(
         self,
         selector: Mapping[str, object] | None,
@@ -69,18 +94,26 @@ class FeedPredicateBuilder(Protocol):
 
 
 class StateLoader(Protocol):
+    """Call shape that returns the store's current ``GraphState``."""
+
     def __call__(self) -> GraphState: ...
 
 
 class TokenVerifier(Protocol):
+    """Call shape that authenticates a signed token with a key and returns its payload."""
+
     def __call__(self, token: str, key: bytes | str) -> Mapping[str, object]: ...
 
 
 class TokenSigner(Protocol):
+    """Call shape that signs a payload with a key and returns the token text."""
+
     def __call__(self, payload: Mapping[str, object], key: bytes | str) -> str: ...
 
 
 class JsonLoader(Protocol):
+    """Call shape that decodes stored JSON text into Python values."""
+
     def __call__(self, value: str) -> object: ...
 
 

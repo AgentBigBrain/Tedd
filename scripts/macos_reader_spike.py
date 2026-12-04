@@ -10,6 +10,7 @@ _OPERATIONS = frozenset({"image-overview", "pdf-text", "pdf-page", "office-page"
 
 
 def _validate_socket_path(socket_path: object) -> None:
+    """Check the spelling of an absolute docker.sock path, raising ValueError on invalid input."""
     if not isinstance(socket_path, str):
         raise ValueError("invalid socket path")
     parts = socket_path.split("/")
@@ -24,6 +25,7 @@ def _validate_socket_path(socket_path: object) -> None:
 
 
 def _validate_job_id(job_id: object) -> None:
+    """Raise ValueError unless the job ID uses the canonical lowercase, hyphenated UUID form."""
     if not isinstance(job_id, str):
         raise ValueError("invalid job identifier")
     try:

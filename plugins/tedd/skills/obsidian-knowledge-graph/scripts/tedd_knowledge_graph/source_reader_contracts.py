@@ -1,4 +1,10 @@
-"""Typed, source-bound contracts for an optional isolated reader."""
+"""Validate the inputs and responses of the optional isolated reader.
+
+ReaderRequest selects an operation and optional page. validate_reader_input
+checks the byte limit and file signature before dispatch. validate_reader_response
+checks the worker's envelope against the input digest and the requested operation.
+The coordinator runs the worker and enforces process isolation.
+"""
 
 from __future__ import annotations
 
@@ -50,6 +56,13 @@ _SOURCE_ERRORS = frozenset(
 
 @dataclass(frozen=True, repr=False)
 class ReaderRequest:
+    """Selection of an isolated reader operation and, for page operations, its page.
+
+    Image inspection and text extraction take no position. Page operations
+    require an integer from 1 through 256. An unknown operation or invalid
+    position raises SourceArchiveError with code ``source_corrupt``.
+    """
+
     operation: str
     position: int | None = None
 
@@ -63,22 +76,33 @@ class ReaderRequest:
             raise SourceArchiveError()
 
     def worker_arguments(self) -> tuple[str, ...]:
+        """Return the worker operation followed by its decimal page number when present."""
         if self.position is None:
             return (self.operation,)
         return (self.operation, str(self.position))
 
 
 class SourceReader(Protocol):
+    """Interface for reading supplied bytes with a selected operation and optional cancellation."""
+
     def read(
         self,
         request: ReaderRequest,
         payload: bytes,
         cancelled: threading.Event | None = None,
-    ) -> dict[str, object]: ...
+    ) -> dict[str, object]:
+        """Return the worker response for the supplied bytes and request, honoring cancellation."""
+        ...
 
 
 def validate_reader_input(request: ReaderRequest, payload: bytes) -> None:
-    """Refuse unsupported source bytes before any isolated job is started."""
+    """Check the input size and file signature before starting a reader job.
+
+    Raises:
+        SourceArchiveError: ``limit_exceeded`` above 64 MiB or ``source_corrupt``
+            for an invalid request, empty input or mismatched PNG, PDF or ZIP
+            signature. The worker parses the file contents.
+    """
     if not isinstance(request, ReaderRequest) or not isinstance(payload, bytes) or not payload:
         raise SourceArchiveError()
     if len(payload) > _MAX_INPUT_BYTES:
@@ -115,6 +139,13 @@ def _image_response(request: ReaderRequest, payload: bytes, value: object) -> No
 
 
 def _pdf_text_response(payload: bytes, value: object) -> None:
+    """Check a PDF text envelope against the source digest and declared page count.
+
+    Require the worker to report bounded resources and the need for visual
+    review. Check for one sequentially numbered page or image-page unit per
+    declared page, with matching anchors. A mismatched envelope raises
+    SourceArchiveError.
+    """
     obj = object_fields(
         value,
         {
@@ -204,6 +235,12 @@ def _docx_text_response(payload: bytes, value: object) -> None:
 
 
 def _docx_page_response(request: ReaderRequest, payload: bytes, value: object) -> None:
+    """Check a partial DOCX page rendering against the source bytes and requested page.
+
+    Require the worker to identify a partial LibreOffice rendering, list its
+    gaps and supply a well-formed derived-PDF digest. Check the PNG signature
+    and hash against the supplied PNG bytes. The envelope omits the PDF bytes.
+    """
     obj = object_fields(
         value,
         {

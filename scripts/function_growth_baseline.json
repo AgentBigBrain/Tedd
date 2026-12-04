@@ -121,28 +121,28 @@
     "reason": "Declares the source commands and their options in one parser.",
     "review_when": "Review when a command family gains its own parser.",
     "C901": 30,
-    "PLR0915": 116
+    "PLR0915": 117
   },
   "plugins/tedd/skills/obsidian-knowledge-graph/scripts/tedd_sources.py::capture": {
     "owner": "Source archive maintainers",
     "reason": "Coordinates source acquisition, validation and persistence.",
     "review_when": "Review when intake responsibilities change.",
     "C901": 39,
-    "PLR0915": 125
+    "PLR0915": 128
   },
   "plugins/tedd/skills/obsidian-knowledge-graph/scripts/tedd_sources.py::_publish_owner_preview": {
     "owner": "Source archive maintainers",
     "reason": "Coordinates publication checks for an owner preview.",
     "review_when": "Review when the owner preview contract changes.",
     "C901": 26,
-    "PLR0915": 106
+    "PLR0915": 107
   },
   "plugins/tedd/skills/tedd/scripts/tedd_setup.py::preview_setup": {
     "owner": "Setup maintainers",
     "reason": "Checks the host, project bindings and configuration before proposing changes.",
     "review_when": "Review when adding or separating setup stages.",
     "C901": 28,
-    "PLR0915": 106
+    "PLR0915": 107
   },
   "scripts/check_repository_boundary.py::python_skill_contract_errors": {
     "owner": "Repository tooling maintainers",
@@ -155,7 +155,7 @@
     "reason": "Checks compatibility across package manifests, entry points and metadata.",
     "review_when": "Review when packaging contracts change.",
     "C901": 45,
-    "PLR0915": 120
+    "PLR0915": 121
   },
   "tests/knowledge_graph/test_knowledge_graph_v4_integration.py::CapturePlanIntegrationTests.test_reviewed_capture_recall_and_projection_preserve_navigable_lineage": {
     "owner": "Graph tests maintainers",

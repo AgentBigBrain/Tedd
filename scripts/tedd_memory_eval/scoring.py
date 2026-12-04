@@ -123,7 +123,12 @@ def score_packet(
 
 
 def hard_detector_self_test(catalog: tuple[Scenario, ...], budget: Budget) -> bool:
-    """Prove every hard detector changes state when given a violating packet."""
+    """Check the scorer's exposure and budget fields with synthetic packets.
+
+    Use selected record IDs to exercise record-level exposure and an oversized
+    packet to exercise the character limit. Inject assertion, text and payload
+    violation counts as a provider would report them.
+    """
 
     by_case = {scenario.case_id: scenario for scenario in catalog}
 
@@ -139,6 +144,11 @@ def hard_detector_self_test(catalog: tuple[Scenario, ...], budget: Budget) -> bo
         payload_namespace: int = 0,
         payload_reference_scope: int = 0,
     ) -> Observation:
+        """Score a synthetic packet with the supplied IDs and injected detector counts.
+
+        The test uses the same character count for both budget measures and assigns
+        one evaluation token per ID, so callers can exercise detectors without a graph read.
+        """
         return score_packet(
             variant="detector_self_test",
             budget=budget,

@@ -14,11 +14,18 @@ JsonObject: TypeAlias = dict[str, object]
 
 
 class ValidationResult(TypedDict):
+    """Graph validation outcome as projection code reads it: a flag and error messages."""
+
     valid: bool
     errors: list[str]
 
 
 def _validate_json(value: object, *, label: str, depth: int = 0) -> None:
+    """Validate projection value types, string keys and the 24-level nesting limit.
+
+    Float values are accepted regardless of finiteness. A type or depth violation
+    raises ValueError with the supplied label.
+    """
     if depth > 24:
         raise ValueError(f"{label} exceeds the JSON nesting limit")
     if value is None or isinstance(value, (bool, int, float, str)):
@@ -37,6 +44,14 @@ def _validate_json(value: object, *, label: str, depth: int = 0) -> None:
 
 
 def require_json_object(value: object, label: str) -> JsonObject:
+    """Return the projection object after checking its value types and nesting depth.
+
+    Raises:
+        ValueError: When ``value`` is not a dict, a nested dict has a key that is not
+            a string, a nested value is not ``None``, a bool, int, float, str, list
+            or dict, or a value sits more than 24 levels below the top-level object.
+            The message starts with ``label``.
+    """
     if not isinstance(value, dict):
         raise ValueError(f"{label} must be an object")
     _validate_json(value, label=label)
@@ -97,6 +112,8 @@ class ProjectLocked(Protocol):
 
 @dataclass(frozen=True)
 class ProjectionDependencies:
+    """Facade hooks, size limits and format versions used to publish a legacy projection."""
+
     generated_projection_dirs: Set[str]
     projection_format_version: str
     projection_marker_version: str

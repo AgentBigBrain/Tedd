@@ -22,6 +22,13 @@ JSONMap: TypeAlias = dict[str, object]
 
 
 class LegacyValidationResult(TypedDict):
+    """Result of validating a v3 graph with the injected legacy validator.
+
+    A graph is migrated only when ``valid`` is true; otherwise ``errors`` is quoted
+    in the refusal. ``counts`` is copied into the upgrade plan as
+    ``collection_counts``.
+    """
+
     valid: bool
     errors: list[str]
     warnings: list[str]
@@ -78,6 +85,16 @@ class UpgradeEnvelope(Protocol):
 
 
 class UpgradeRequest(Protocol):
+    """Structural view of the upgrade request that the migration service reads.
+
+    A dry run uses only the source and target paths. An apply also needs
+    ``expected_source_sha256`` and ``expected_plan_fingerprint`` equal to the
+    values the dry run returned, and an ``envelope`` whose ``based_on_watermark``
+    is the v3 source watermark. ``backup_output`` replaces the default path of the
+    v3 source backup; a recovery must pass the same value as the first apply,
+    because the cutover manifest records that path.
+    """
+
     @property
     def source_path(self) -> Path: ...
 
@@ -128,6 +145,11 @@ class AtomicWrite(Protocol):
 
 
 class ImportV3Graph(Protocol):
+    """Call shape of the storage facade's v3 import into a new v4 store.
+
+    It returns the open store, which the caller closes.
+    """
+
     def __call__(
         self,
         graph: Mapping[str, object],
@@ -142,6 +164,8 @@ class ImportV3Graph(Protocol):
 
 
 class OpenStore(Protocol):
+    """Call shape of the storage facade function that opens an existing v4 store."""
+
     def __call__(
         self,
         path: Path,
@@ -152,6 +176,12 @@ class OpenStore(Protocol):
 
 
 class StoreLock(Protocol):
+    """Call shape that returns a context manager holding the lock for one path.
+
+    The migration takes it for the configuration, the v3 source and the v4 target,
+    in that order.
+    """
+
     def __call__(self, store_path: Path, timeout_seconds: float) -> ContextManager[None]: ...
 
 
@@ -243,6 +273,13 @@ def _require_json_value(value: object, *, label: str, depth: int = 0) -> JsonVal
 
 
 def record_count(graph: Mapping[str, object], dependencies: MigrationDependencies) -> int:
+    """Return the number of records in the configured collections of a v3 graph.
+
+    A collection that is missing counts as empty.
+
+    Raises:
+        ValueError: When a collection is present but is not a list.
+    """
     count = 0
     for collection in dependencies.collections:
         records = graph.get(collection, [])
@@ -258,6 +295,20 @@ def upgrade_plan(
     payload: bytes,
     dependencies: MigrationDependencies,
 ) -> tuple[JSONMap, UpgradePlan, str]:
+    """Return the decoded v3 graph, its upgrade plan and the plan fingerprint.
+
+    ``payload`` holds the bytes of the v3 source; nothing is read from or written
+    to disk here. The plan records the source and target paths, the SHA-256 of
+    ``payload``, the source watermark and the target watermark (one higher), the
+    record and collection counts, the transform version, the digest of the v4 DDL
+    and the SQLite schema user version. The fingerprint is the 64-character stable
+    hash of that plan, so a change to any of these values changes it.
+
+    Raises:
+        ValueError: When ``payload`` is not UTF-8 JSON, is not a JSON object or
+            nests deeper than 64 levels; when the legacy validator reports the
+            graph as invalid; or when a collection is not a list.
+    """
     source_sha256 = dependencies.sha256_bytes(payload)
     graph = _decode_graph(payload)
     validation = dependencies.validate_legacy(graph)
@@ -292,6 +343,13 @@ def collections_equal(
     right: Mapping[str, object],
     dependencies: MigrationDependencies,
 ) -> bool:
+    """Return whether two graphs hold the same records in every configured collection.
+
+    Records are matched by ``id`` and compared as canonical JSON, so their order
+    inside a collection does not matter. The result is false when a collection is
+    not a list on either side, or holds an item that is not an object or an ID
+    more than once. The journal and other top-level fields are not compared.
+    """
     for collection in dependencies.collections:
         left_records = left.get(collection, [])
         right_records = right.get(collection, [])
@@ -355,6 +413,11 @@ def _require_distinct_paths(
     *,
     allowed_file_aliases: frozenset[frozenset[str]] = frozenset(),
 ) -> None:
+    """Reject duplicate migration paths and unapproved aliases of an existing file.
+
+    Missing files still participate in the path comparison. Only explicitly paired
+    labels may refer to the same existing file through distinct paths.
+    """
     seen_paths: dict[str, str] = {}
     seen_files: dict[tuple[int, int], str] = {}
     for label, path in named_paths.items():
@@ -384,6 +447,10 @@ def _require_distinct_migration_paths(
     config_path: Path,
     paths: MigrationPaths,
 ) -> None:
+    """Keep migration inputs, output and recovery artifacts distinct.
+
+    The staged and published forms of the database or its key may share file identity.
+    """
     _require_distinct_paths(
         {
             "v3 source": source,
@@ -413,6 +480,15 @@ def _require_apply_envelope(
     plan: UpgradePlan,
     fingerprint: str,
 ) -> UpgradeEnvelope:
+    """Refuse an apply that does not match the reviewed plan; return its envelope.
+
+    Raises:
+        FileExistsError: When the v4 target already exists.
+        ValueError: When ``expected_source_sha256`` differs from the plan's source
+            digest, when ``expected_plan_fingerprint`` differs from ``fingerprint``,
+            when the request has no envelope, or when the envelope's
+            ``based_on_watermark`` is not the plan's source watermark.
+    """
     if target.exists():
         raise FileExistsError(f"Reviewed v4 target already exists: {target}")
     if request.expected_source_sha256 != plan["source_sha256"]:
@@ -435,6 +511,19 @@ def _migration_paths(
     fingerprint: str,
     dependencies: MigrationDependencies,
 ) -> MigrationPaths:
+    """Derive the backup, staging and manifest paths for a new migration.
+
+    Nothing is created on disk. The staging database, its plan key and the
+    verification backup sit beside the target under a name that carries a new
+    random 32-character hexadecimal token. The v3 backup, the rollback export and
+    the cutover manifest go into the ``backups`` folder beside the source; the
+    backup path is ``request.backup_output`` when that is set. The manifest name
+    uses the first 24 characters of the fingerprint.
+
+    Raises:
+        ValueError: When the injected token source does not return 32 lowercase
+            hexadecimal characters.
+    """
     default_backup = (
         source.parent
         / "backups"
@@ -470,6 +559,21 @@ def _manifest_paths(
     fingerprint: str,
     manifest: Mapping[str, object],
 ) -> MigrationPaths:
+    """Rebuild the migration paths from a cutover manifest and check them.
+
+    The staging paths are taken from the manifest and must have the shape
+    ``_migration_paths`` gives them: beside the target, named with a 32-character
+    lowercase hexadecimal token, with the key and verification files derived from
+    the staging name. The backup, target key and rollback export paths are derived
+    again from the request and the plan and must equal the manifest's
+    ``source_backup``, ``target_key_path`` and ``rollback_export``.
+
+    Raises:
+        ValueError: When the fingerprint is not 64 lowercase hexadecimal
+            characters, a required manifest field is missing or not text, the
+            staging paths have another shape, or a derived path differs from the
+            manifest.
+    """
     default_backup = (
         source.parent
         / "backups"
@@ -529,6 +633,10 @@ def _manifest_paths(
 
 
 def _private_staging_token(dependencies: MigrationDependencies) -> str:
+    """Require a fresh staging token of 32 lowercase hexadecimal characters.
+
+    Raise ValueError if the injected generator returns a malformed token.
+    """
     token = dependencies.uuid_hex()
     if len(token) != 32 or any(character not in "0123456789abcdef" for character in token):
         raise ValueError("Migration staging identity must be 32 lowercase hexadecimal characters")
@@ -572,6 +680,11 @@ def _load_locked_upgrade(
     reviewed_fingerprint: str,
     dependencies: MigrationDependencies,
 ) -> tuple[bytes, JSONMap, UpgradePlan, JSONMap]:
+    """Rebuild the plan under the caller's locks before permitting the upgrade.
+
+    Return the source bytes, graph, plan, and current configuration. Raise ValueError
+    if the source digest, plan fingerprint, or configured store differs from review.
+    """
     payload = source.read_bytes()
     graph, plan, fingerprint = upgrade_plan(source, target, payload, dependencies)
     if plan["source_sha256"] != reviewed_plan["source_sha256"]:
@@ -590,6 +703,10 @@ def _ensure_source_backup(
     locked_payload: bytes,
     dependencies: MigrationDependencies,
 ) -> None:
+    """Publish the exact bytes read under the source lock at the backup path.
+
+    Accept an existing byte-identical backup. A conflicting file raises ValueError.
+    """
     _publish_exact_bytes(
         backup_path,
         locked_payload,
@@ -662,6 +779,20 @@ def _finalize_exact_publication_if_linked(
     label: str,
     finalize_publication_link: FinalizePublicationLink,
 ) -> None:
+    """Finish an interrupted hard-link publication of ``destination`` if one is found.
+
+    A publication counts as interrupted when a staged file in the destination's
+    folder, named for this destination and a content digest, is still the same
+    file as the destination. That pair is handed to ``finalize_publication_link``
+    together with the digest from the staged name. Without a destination, or
+    without such a staged file, nothing happens.
+
+    Raises:
+        ValueError: When more than one staged file is linked to the destination,
+            when ``expected_sha256`` is given and differs from the digest in the
+            staged name, or when the folder holds more than 64 staged publication
+            files for this destination.
+    """
     candidates = _exact_publication_stages(destination)
     destination_identity = _published_identity(destination)
     if destination_identity is None:
@@ -696,6 +827,21 @@ def _publish_exact_bytes(
     label: str,
     dependencies: MigrationDependencies,
 ) -> None:
+    """Publish ``payload`` at ``destination`` without replacing an existing file.
+
+    An interrupted earlier publication is finished first. A destination that
+    already exists is accepted when it holds exactly ``payload``, and nothing is
+    written. Otherwise the bytes are staged beside the destination under a name
+    bound to the destination and the payload digest and published without
+    overwrite; the parent folder is synced and the published file is read back
+    and compared. When another writer publishes first, its file is accepted only
+    if it holds exactly ``payload``. A stage file created by this call is removed
+    again unless it is the published file.
+
+    Raises:
+        ValueError: When an existing, staged, competing or newly published file
+            holds other bytes, or when a competing file disappears again.
+    """
     payload_sha256 = dependencies.sha256_bytes(payload)
     _finalize_exact_publication_if_linked(
         destination,
@@ -784,6 +930,11 @@ def _validate_rollback_graph(
     rollback_graph: JSONMap,
     dependencies: MigrationDependencies,
 ) -> None:
+    """Check that the rollback export preserves the source collections and journal prefix.
+
+    Raise ValueError if legacy validation fails, the collections differ, or the
+    journal does not end with exactly one additional migration entry.
+    """
     rollback_validation = dependencies.validate_legacy(rollback_graph)
     if not rollback_validation["valid"]:
         raise ValueError(
@@ -814,6 +965,25 @@ def _stage_and_verify(
     paths: MigrationPaths,
     dependencies: MigrationDependencies,
 ) -> StoreValidationResult:
+    """Import the v3 graph into the staging store and verify it before cutover.
+
+    The checks run in this order: a full validation of the imported store; a v3
+    export that must be valid, hold the same records as the source and extend the
+    source journal by exactly one ``migrate_storage`` entry; and an online backup
+    that is opened read-only with the staged plan key and fully validated. The v3
+    export is then published as the rollback export, and the staging store is
+    checkpointed with ``TRUNCATE`` and closed.
+
+    This creates the staging database, the verification backup and the rollback
+    export. The store is closed on every path, but removing the staging files
+    after a failure is left to the caller.
+
+    Returns:
+        The validation result of the store opened from the backup.
+
+    Raises:
+        ValueError: When one of the checks fails.
+    """
     store: MigrationStore | None = None
     try:
         store = dependencies.import_v3_graph(
@@ -861,6 +1031,11 @@ def _inspect_staged_target(
     paths: MigrationPaths,
     dependencies: MigrationDependencies,
 ) -> tuple[str, str, StoreValidationResult, StoreState]:
+    """Hash the staged database and key, then fully validate the database read-only.
+
+    Return both digests, the validation result, and the observed store state.
+    Missing staging files or a failed final validation raise ValueError.
+    """
     staged_identity = _published_identity(paths.staging)
     staged_key_identity = _published_identity(paths.staging_key)
     if staged_identity is None or staged_key_identity is None:
@@ -920,12 +1095,14 @@ def _source_tombstone_document(
 
 
 def _manifest_mapping(value: object, *, label: str) -> Mapping[str, object]:
+    """Accept a manifest mapping with string keys, raising ValueError for other shapes."""
     if not isinstance(value, Mapping) or not all(isinstance(key, str) for key in value):
         raise ValueError(f"{label} must be an object with string keys")
     return cast(Mapping[str, object], value)
 
 
 def _manifest_text(value: Mapping[str, object], key: str) -> str:
+    """Return a required nonempty manifest string or raise ValueError."""
     result = value.get(key)
     if not isinstance(result, str) or not result:
         raise ValueError(f"Migration cutover manifest field must be text: {key}")
@@ -933,6 +1110,7 @@ def _manifest_text(value: Mapping[str, object], key: str) -> str:
 
 
 def _manifest_integer(value: Mapping[str, object], key: str) -> int:
+    """Require a nonnegative integer, raising ValueError for booleans or invalid fields."""
     result = value.get(key)
     if not isinstance(result, int) or isinstance(result, bool) or result < 0:
         raise ValueError(f"Migration cutover manifest field must be a nonnegative integer: {key}")
@@ -940,6 +1118,7 @@ def _manifest_integer(value: Mapping[str, object], key: str) -> int:
 
 
 def _manifest_digest(value: Mapping[str, object], key: str) -> str:
+    """Require a nonempty lowercase hexadecimal SHA-256 digest or raise ValueError."""
     digest = _manifest_text(value, key)
     if len(digest) != 64 or any(character not in "0123456789abcdef" for character in digest):
         raise ValueError(f"Migration cutover manifest field must be a SHA-256 digest: {key}")
@@ -947,6 +1126,10 @@ def _manifest_digest(value: Mapping[str, object], key: str) -> str:
 
 
 def _manifest_validation(value: object, *, label: str) -> StoreValidationResult:
+    """Copy the validation receipt after checking its boolean result and list of error strings.
+
+    Raise ValueError when the receipt has an invalid shape.
+    """
     mapping = _manifest_mapping(value, label=label)
     valid = mapping.get("valid")
     errors = mapping.get("errors")
@@ -960,6 +1143,10 @@ def _manifest_validation(value: object, *, label: str) -> StoreValidationResult:
 
 
 def _manifest_state(value: object) -> StoreState:
+    """Copy the target state receipt after validating its store ID and nonnegative watermark.
+
+    Raise ValueError if either field is missing or malformed.
+    """
     mapping = _manifest_mapping(value, label="Target state receipt")
     watermark = mapping.get("watermark")
     store_id = mapping.get("store_id")
@@ -975,6 +1162,7 @@ def _manifest_state(value: object) -> StoreState:
 
 
 def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Decode a migration manifest object, raising ValueError for any repeated field."""
     result: dict[str, object] = {}
     for key, value in pairs:
         if key in result:
@@ -989,6 +1177,19 @@ def _read_cutover_manifest(
     read_verified_published_bytes: ReadVerifiedPublishedBytes,
     finalize_publication_link: FinalizePublicationLink,
 ) -> Mapping[str, object]:
+    """Read the cutover manifest at ``path`` and check its form.
+
+    An interrupted publication of the manifest is finished first, through
+    ``finalize_publication_link``. At most 1 MiB is read.
+
+    Raises:
+        ValueError: When the JSON repeats a key or is not an object with text
+            keys, when the bytes are not the canonical rendering (two-space
+            indent, sorted keys, final newline), or when ``format`` is not
+            ``knowledge-graph-v4-migration-manifest`` or ``cutover_protocol`` is
+            not ``verified-roll-forward-v1``.
+        FileNotFoundError: When no file exists at ``path``.
+    """
     _finalize_exact_publication_if_linked(
         path,
         expected_sha256=None,
@@ -1082,6 +1283,23 @@ def _write_cutover_manifest(
     restore_validation: StoreValidationResult,
     dependencies: MigrationDependencies,
 ) -> None:
+    """Publish the cutover manifest that records the intended activation.
+
+    The manifest binds the plan and its fingerprint, the source digest and
+    watermark, the migration paths, the digests of the staged database, its plan
+    key and the rollback export, the target state and both validation receipts,
+    the producer provenance, the digest of the configuration file as it is now,
+    and the digests of the activated configuration and of the source tombstone
+    that the cutover writes later. The activation timestamp is taken here. This
+    call changes neither the configuration nor the v3 source.
+
+    The file is published with ``_publish_exact_bytes``, so an existing manifest
+    is not replaced and one with other content is refused.
+
+    Raises:
+        ValueError: When the rollback export is missing, or when a manifest with
+            other content already exists.
+    """
     activation_timestamp = dependencies.utc_now()
     activated_config = _activated_config_document(
         target=target,
@@ -1155,6 +1373,24 @@ def _load_prepared_cutover(
     config_path: Path,
     dependencies: MigrationDependencies,
 ) -> tuple[PreparedCutover, JSONMap]:
+    """Recover the cutover plan from its manifest, backup and rollback export.
+
+    The manifest is looked up at the path derived from the source and the
+    request's plan fingerprint. It must match the request's fingerprint and source
+    digest, this source, target and configuration path and the transform version,
+    and its plan must hash to the fingerprint. The v3 backup must have the source
+    digest and give the same plan when it is planned again. The rollback export
+    must have the recorded digest, the request's envelope must equal the recorded
+    producer, both validation receipts must be valid, and the recorded watermarks
+    and store ID must agree with the plan and manifest. Cutover checks the live
+    target, key, configuration and source against the recovered digests.
+
+    Returns:
+        The prepared cutover and the v3 graph decoded from the backup.
+
+    Raises:
+        ValueError: When no manifest is found or one of the checks fails.
+    """
     fingerprint = request.expected_plan_fingerprint
     manifest_path = _recovery_manifest_path(source, fingerprint)
     if manifest_path is None or _published_identity(manifest_path) is None:
@@ -1294,6 +1530,19 @@ def _publish_staged_component(
     label: str,
     dependencies: MigrationDependencies,
 ) -> None:
+    """Publish one staged file at ``destination``, or confirm it is already there.
+
+    The call can be repeated after an interruption. A destination that exists
+    must have ``expected_sha256`` and is then left as it is. When the staged file
+    and the destination are the same file, the interrupted hard-link publication
+    is finished first. A staged file without a destination must have
+    ``expected_sha256``; it is published without overwrite, the published file's
+    digest is checked and the parent folder is synced.
+
+    Raises:
+        ValueError: When the staged file and the destination are different files,
+            when neither exists, or when a digest differs from ``expected_sha256``.
+    """
     staged_identity = _published_identity(staged)
     destination_identity = _published_identity(destination)
     staged_exists = staged_identity is not None
@@ -1348,6 +1597,20 @@ def _publish_config_activation(
     prepared: PreparedCutover,
     dependencies: MigrationDependencies,
 ) -> None:
+    """Rewrite the configuration to point at the v4 target, unless it already does.
+
+    A configuration file that already has the activated digest is left alone.
+    The new document is the current configuration with ``store_path``,
+    ``canonical_store_format`` (``sqlite_v4_wal``), ``legacy_v3_backup_path``,
+    ``v4_migration_manifest`` and ``updated_at`` replaced. It is written, with mode
+    0o600, only when its digest equals the one recorded in the cutover manifest.
+
+    Raises:
+        ValueError: When the file is neither the reviewed pre-cutover version nor
+            the activated one, when its ``store_path`` is not the v3 source, when
+            the activated document does not have the recorded digest, or when the
+            written file does not have it.
+    """
     current_digest = dependencies.sha256_file(config_path)
     if current_digest == prepared.activated_config_sha256:
         return
@@ -1380,6 +1643,19 @@ def _publish_source_tombstone(
     prepared: PreparedCutover,
     dependencies: MigrationDependencies,
 ) -> None:
+    """Replace the v3 source file with a tombstone that points at the v4 store.
+
+    This overwrites the v3 graph file. The tombstone is a JSON document with
+    ``schema_version`` ``v4_redirect`` that names the v4 store, the cutover
+    manifest and the backup holding the v3 graph. A source that already has the
+    tombstone digest is left alone. The tombstone is written, with mode 0o600,
+    only when its digest equals the one recorded in the cutover manifest.
+
+    Raises:
+        ValueError: When the source is neither the reviewed v3 graph nor the
+            tombstone, when the tombstone does not have the recorded digest, or
+            when the written file does not have it.
+    """
     current_digest = dependencies.sha256_file(source)
     if current_digest == prepared.source_tombstone_sha256:
         return
@@ -1409,6 +1685,20 @@ def _complete_cutover(
     prepared: PreparedCutover,
     dependencies: MigrationDependencies,
 ) -> None:
+    """Publish the staged store and key, then switch the configuration and v3 source.
+
+    The order is fixed: the database, the plan key, a read-only full validation of
+    the published target against the recorded watermark and store ID, the
+    configuration, and last the tombstone that replaces the v3 source. The
+    database is published while the configuration still points to v3, and the key
+    after it, so that a target with a key but no database does not appear. Each
+    step accepts a state that is already complete, so the call can be repeated
+    after an interruption.
+
+    Raises:
+        ValueError: When the published target is invalid or differs from the
+            recorded state, or when one of the steps refuses.
+    """
     # The database is safe to publish while configuration still points to v3.
     # Publishing its key second avoids an apparently complete key-only target.
     _publish_staged_component(
@@ -1451,6 +1741,12 @@ def _complete_cutover(
 
 
 def _cleanup_staging(paths: MigrationPaths) -> None:
+    """Delete the staging files of one migration where they exist.
+
+    These are the staging database with its ``-wal`` and ``-shm`` files, the
+    staged plan key, the verification backup and its manifest. The source backup,
+    the rollback export and the cutover manifest are kept.
+    """
     for candidate in (
         paths.staging,
         Path(f"{paths.staging}-wal"),
@@ -1499,6 +1795,14 @@ def _locked_recovery(
     config_path: Path,
     dependencies: MigrationDependencies,
 ) -> JSONMap:
+    """Finish a cutover from its manifest and return the completed result.
+
+    The caller must hold the configuration, source and target locks. The manifest
+    is loaded and verified and the cutover is completed. Then the staging
+    database with its ``-wal`` and ``-shm`` files, the staged key, the
+    verification backup and its manifest are deleted where they exist. The result
+    has status ``upgraded_and_activated`` and ``cutover_recovered`` set to true.
+    """
     prepared, graph = _load_prepared_cutover(
         request,
         source=source,

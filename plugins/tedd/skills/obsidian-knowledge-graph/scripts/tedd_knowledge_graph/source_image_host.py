@@ -46,7 +46,10 @@ class RasterImage(Protocol):
     def crop(self, rectangle: tuple[int, int, int, int]) -> RasterImage: ...
     def resize(self, size: tuple[int, int], resample: int) -> RasterImage: ...
     def tobytes(self) -> bytes: ...
-    def save(self, stream: io.BytesIO, *, format: str) -> None: ...
+    def save(self, stream: io.BytesIO, *, format: str) -> None:
+        """Write the image to the supplied in-memory stream using the requested format."""
+        ...
+
     def close(self) -> None: ...
     def copy(self) -> RasterImage: ...
     def getchannel(self, channel: str) -> RasterImage: ...
@@ -750,6 +753,17 @@ def render_raster(
 
 
 def _standalone_metadata(info: dict[str, object], kind: str) -> None:
+    """Refuse a decoder info field outside the allowlist for this image format.
+
+    ``info`` is the decoder's summary of an image whose container was already
+    screened, so this is a second guard and not proof that all metadata was covered.
+    ``jpeg``, ``gif``, ``bmp``, ``webp``, ``ico`` and ``tiff`` each have their own
+    list of allowed keys; any other ``kind`` uses the default list.
+
+    Raises:
+        SourceArchiveError: ``privacy_rejected`` when ``info`` has a key that is not
+            allowed.
+    """
     # Container admission already screened these exact fields. Decoder summaries
     # are only a second guard; they are not proof of complete metadata coverage.
     allowed = {
@@ -890,6 +904,22 @@ def _bmff_units(inventory: BmffInventory) -> tuple[tuple[ImageUnit, int], ...]:
 def _bmff_image(
     payload: bytes, validator: Av1Validator | None
 ) -> tuple[ImageInventory, tuple[int, ...]]:
+    """Admit a HEIF or AVIF payload and return its inventory and native item IDs.
+
+    A HEIF payload is decoded in full by ``decode_heif`` with the pixels discarded.
+    An AVIF payload is checked by ``validator.inspect``. The inventory lists one
+    unit per retained item, then one ``frame`` unit per track sample with ordinals
+    that continue after the item units.
+
+    Returns:
+        The inventory, and the native item ID of each item unit in the same order.
+        Track frames have no entry in the second tuple.
+
+    Raises:
+        SourceArchiveError: ``capability_unavailable`` when the payload is not HEIF
+            and no validator is given. Refusals from ``inspect_bmff``,
+            ``decode_heif``, the validator and ``_bmff_units`` pass through.
+    """
     from .source_image_bmff import inspect_bmff
     from .source_image_heif import decode_heif
 

@@ -1,4 +1,10 @@
-"""Bounded, content-free subprocess transport for the isolated reader."""
+"""Bounded subprocess transport for the isolated reader.
+
+run_bounded supplies input on stdin, discards stderr and returns the exit
+status with bounded stdout. Deadlines use the monotonic clock.
+_start_bounded gives the caller a handle for attached jobs that need separate
+container cleanup. The caller then owns waiting for or reaping that process.
+"""
 
 from __future__ import annotations
 
@@ -20,11 +26,15 @@ _WINDOWS_REQUIRED_ENVIRONMENT = ("SystemRoot", "WINDIR")
 
 @dataclass(frozen=True)
 class ProcessResult:
+    """Child exit status and captured stdout, including output from nonzero exits."""
+
     returncode: int
     stdout: bytes
 
 
 class _ProcessStopped(Exception):
+    """Signal from an interrupted attached wait that leaves reaping to its caller."""
+
     pass
 
 
@@ -66,6 +76,16 @@ class _ManagedProcess:
         environment: Mapping[str, str] | None,
         umask: int = -1,
     ) -> None:
+        """Launch the child with piped stdin and stdout, ready for start to move bytes.
+
+        Require an absolute executable and a nonnegative stdout limit in bytes.
+        The supplied environment replaces inherited variables except for required
+        Windows process state. An explicit umask is supported only on POSIX.
+
+        Raises:
+            SourceArchiveError: ``source_unavailable`` for rejected arguments or an
+                OS error while spawning the process.
+        """
         if (
             not isinstance(arguments, tuple)
             or not arguments
@@ -137,6 +157,11 @@ class _ManagedProcess:
         self._writer_started = True
 
     def _write_stdin(self) -> None:
+        """Feed the payload to the child until exhausted or input is stopped.
+
+        A closed or failed pipe ends delivery. Close stdin when the writer exits
+        so the child sees end of input. The job's result is collected by wait.
+        """
         stream = self._process.stdin
         if stream is None:
             return
@@ -205,12 +230,13 @@ class _ManagedProcess:
         return time.monotonic() >= deadline or cls._cancelled(cancelled)
 
     def _discard_output(self) -> None:
+        """Clear buffered stdout and discard subsequent bytes as the reader drains the pipe."""
         with self._lock:
             self._output.clear()
             self._discard = True
 
     def stop_input(self) -> None:
-        """Irreversibly stop submitting new payload bytes to the child."""
+        """Signal the writer to stop between chunks. An in-flight write can finish."""
 
         self._input_stopped.set()
 
@@ -221,6 +247,15 @@ class _ManagedProcess:
         *,
         leave_running_on_stop: bool = False,
     ) -> ProcessResult:
+        """Wait for exit and return bounded stdout together with the child's exit code.
+
+        Reserve part of the remaining time for reaping. If the child still runs
+        when its work time expires or cancellation is observed, stop input and
+        discard output. With leave_running_on_stop, raise _ProcessStopped so the
+        caller can reap the child. Otherwise terminate it and raise
+        SourceArchiveError with code ``source_unavailable``. An oversized or
+        unreadable stdout stream raises ``limit_exceeded`` when collecting output.
+        """
         deadline = _valid_deadline(deadline)
         remaining = max(0.0, deadline - time.monotonic())
         reap_reserve = min(_REAP_RESERVE_SECONDS, remaining / 2)
@@ -254,6 +289,15 @@ class _ManagedProcess:
                 raise SourceArchiveError("source_unavailable")
 
     def terminate_and_reap(self, deadline: float) -> None:
+        """Stop supplying input, discard output and reap the child by the given deadline.
+
+        Escalate from termination to a kill if the child outlasts the grace period.
+        After it exits, give started pipe threads the remaining time to finish.
+
+        Raises:
+            SourceArchiveError: ``source_unavailable`` for an invalid monotonic
+                deadline or if the final wait for the process expires.
+        """
         deadline = _valid_deadline(deadline)
         self.stop_input()
         self._discard_output()
@@ -312,6 +356,12 @@ def _start_bounded(
     cancelled: Event | None = None,
     umask: int = -1,
 ) -> _ManagedProcess:
+    """Start the child and its pipe threads, transferring the live handle to the caller.
+
+    Supplying an absolute monotonic deadline enables startup checks for expiry
+    and cancellation. Call wait to obtain output or terminate_and_reap to
+    discard it and clean up the child.
+    """
     if deadline is not None:
         deadline = _valid_deadline(deadline)
         if _ManagedProcess._stopped(deadline, cancelled):

@@ -154,13 +154,17 @@ if sum(len(family) for family in _COMMAND_FAMILIES) != len(_FAMILY_COMMANDS):
 class BackendMethod(Protocol):
     """Dynamically selected storage method after the callable check."""
 
-    def __call__(self, *args: object, **kwargs: object) -> object: ...
+    def __call__(self, *args: object, **kwargs: object) -> object:
+        """Invoke the selected backend method with the arguments supported by that method."""
+        ...
 
 
 class ArgumentRegistrar(Protocol):
     """Narrow forwarding surface used by the shared argparse helper."""
 
-    def add_argument(self, *flags: str, **kwargs: object) -> argparse.Action: ...
+    def add_argument(self, *flags: str, **kwargs: object) -> argparse.Action:
+        """Register an argparse option or positional argument and return the created action."""
+        ...
 
 
 def _storage_module() -> StorageModule:
@@ -179,12 +183,14 @@ def _storage_module() -> StorageModule:
 
 
 def _validate_storage_module(module: ModuleType) -> None:
+    """Raise V4CLIError when the storage module lacks a callable path inspector or opener."""
     for name in ("inspect_store_path", "open_store"):
         if not callable(getattr(module, name, None)):
             raise V4CLIError(f"knowledge_graph_v4 storage module does not implement {name}()")
 
 
 def _bounded_text(value: object, label: str, maximum: int) -> str:
+    """Strip a required argument and raise V4CLIError if empty or over the character limit."""
     text = str(value or "").strip()
     if not text:
         raise V4CLIError(f"{label} is required")
@@ -194,6 +200,7 @@ def _bounded_text(value: object, label: str, maximum: int) -> str:
 
 
 def _opaque_id(value: object, label: str, *, record: bool = False) -> str:
+    """Validate an opaque ASCII ID using the record-specific grammar when requested."""
     text = _bounded_text(value, label, MAX_IDENTIFIER_LENGTH)
     pattern = SAFE_RECORD_ID if record else SAFE_OPAQUE_ID
     if not pattern.fullmatch(text):
@@ -202,12 +209,14 @@ def _opaque_id(value: object, label: str, *, record: bool = False) -> str:
 
 
 def _optional_opaque_id(value: object, label: str, *, record: bool = False) -> str | None:
+    """Return None for a missing or blank ID and validate any supplied identifier."""
     if value is None or not str(value).strip():
         return None
     return _opaque_id(value, label, record=record)
 
 
 def _nonnegative_int(value: object, label: str) -> int:
+    """Coerce an integer argument and raise V4CLIError on conversion failure or negative values."""
     try:
         if isinstance(value, (str, bytes, bytearray)):
             number = int(value)
@@ -223,6 +232,7 @@ def _nonnegative_int(value: object, label: str) -> int:
 
 
 def _positive_int(value: object, label: str, maximum: int | None = None) -> int:
+    """Require an integer of at least one, bounded above by maximum when supplied."""
     number = _nonnegative_int(value, label)
     if number < 1:
         raise V4CLIError(f"{label} must be positive")
@@ -245,6 +255,7 @@ def _unique_ids(
 
 
 def _expected_revisions(values: Sequence[str] | None) -> dict[str, int]:
+    """Parse record ID and revision pairs, refusing conflicting expectations for the same ID."""
     result: dict[str, int] = {}
     for value in values or ():
         text = _bounded_text(value, "expected revision", 256)
@@ -365,6 +376,25 @@ def _safe_output_path(
     force: bool = False,
     replacement_supported: bool = True,
 ) -> Path:
+    """Return the absolute path of an output file after checking it and its parent.
+
+    ``value`` is required text of at most 4096 characters and ``~`` is expanded.
+    The parent directory is created when it is missing (with mode 0o700 for that
+    directory), so this call can change the filesystem before anything is written.
+
+    Args:
+        label: Name of the output, used in the error messages.
+        force: Accept an existing regular file at the path.
+        replacement_supported: When false, ``force`` is refused and so is any
+            existing file.
+
+    Raises:
+        V4CLIError: When ``force`` is set for an output that cannot be replaced;
+            when the path is drive-relative or one of its components is a symlink
+            or reparse point; when the path exists and is not a regular file, or
+            exists and ``force`` is not set; when the parent is not a directory, is
+            not owned by the current user or is world-writable.
+    """
     if force and not replacement_supported:
         raise V4CLIError(f"{label} does not support replacement")
     lexical_path = Path(_bounded_text(value, label, 4096)).expanduser()
@@ -392,11 +422,13 @@ def _safe_output_path(
 
 
 def _require_private_plan_parent(path: Path) -> None:
+    """Require the plan's parent directory to belong to the current user with private access."""
     if not owner_is_current_user(path.parent) or mode_has_any(path.parent, 0o077):
         raise V4CLIError("capture plan requires a private current-user directory")
 
 
 def _safe_plan_output(value: str) -> Path:
+    """Return an unused plan output path in a private directory owned by the current user."""
     path = _safe_output_path(value, "capture plan output", replacement_supported=False)
     _require_private_plan_parent(path)
     return path
@@ -413,6 +445,7 @@ def _plan_parent_guard(path: Path) -> Callable[[], None]:
     parent = path.parent.stat()
 
     def check() -> None:
+        """Recheck the plan path and raise V4CLIError if the parent identity has changed."""
         _reject_redirecting_path_components(path, "capture plan")
         _require_private_plan_parent(path)
         current = path.parent.stat()
@@ -423,6 +456,7 @@ def _plan_parent_guard(path: Path) -> Callable[[], None]:
 
 
 def _snapshot_plan_input(value: str) -> CaptureInputSnapshot:
+    """Read the bounded plan from its private file and recheck the parent after reading."""
     if value.strip() == "-":
         raise V4CLIError("capture plan must be a private file, not stdin")
     path = _reject_redirecting_path_components(Path(value).expanduser(), "capture plan")
@@ -433,6 +467,11 @@ def _snapshot_plan_input(value: str) -> CaptureInputSnapshot:
 
 
 def _write_plan_file(value: str, payload: Mapping[str, object]) -> None:
+    """Publish a new private capture plan and verify its bytes after writing it.
+
+    Refuse an oversized plan or an existing destination. A failed readback can occur
+    after the file has been published.
+    """
     expected = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     if len(expected) > MAX_CAPTURE_PLAN_BYTES:
         raise V4CLIError("capture plan exceeds the private-file limit; narrow the capture")
@@ -462,6 +501,17 @@ def _snapshot_handoff_file(path: Path) -> bytes | None:
 
 
 def _read_handoff_file(path: Path) -> object:
+    """Return the decoded handoff receipt at ``path``, or ``None`` when no file exists.
+
+    The file is read through the private-file checks used for capture plans: no
+    symlink or reparse point in the path, a parent directory owned by the current
+    user without group or other access, and a regular file owned by the current
+    user, closed to group and others, of at most ``MAX_CAPTURE_PLAN_BYTES`` bytes.
+
+    Raises:
+        V4CLIError: When one of those checks fails, or when the content is not
+            valid bounded JSON as ``decode_receipt`` defines it.
+    """
     content = _snapshot_handoff_file(path)
     if content is None:
         return None
@@ -472,6 +522,21 @@ def _read_handoff_file(path: Path) -> object:
 
 
 def _write_handoff_file(path: Path, payload: Mapping[str, object]) -> None:
+    """Write a handoff receipt as JSON to ``path``, replacing an existing private one.
+
+    The destination goes through ``_safe_output_path`` with ``force`` set, which
+    creates a missing parent directory. The parent must be a directory owned by the
+    current user without group or other access, and it is checked again during and
+    after the write. A file already at the path must pass the private-file read
+    checks before it is replaced, so a file that is not private is refused instead
+    of overwritten.
+
+    Raises:
+        V4CLIError: When a path or privacy check fails, when the parent directory
+            changes during the write, or when the UTF-8 encoding of the default
+            ``json.dumps(payload)`` exceeds ``MAX_CAPTURE_PLAN_BYTES``. The indented
+            file written by ``_write_json_atomic`` can have a different byte count.
+    """
     path = _safe_output_path(str(path), "handoff receipt", force=True)
     guard = _plan_parent_guard(path)
     # Refuse to claim a preexisting nonprivate file while allowing atomic replacement
@@ -571,6 +636,7 @@ def _state(store: object) -> object:
 
 
 def _fsync_parent_directory(path: Path) -> None:
+    """Synchronize directory entries for the published CLI output where supported."""
     _fsync_directory(
         path,
         os_module=os,
@@ -585,6 +651,22 @@ def _write_json_atomic(
     overwrite: bool = True,
     path_guard: Callable[[], None] | None = None,
 ) -> int:
+    """Write ``payload`` as indented UTF-8 JSON to ``path`` and return the byte count.
+
+    The text is staged in a temporary file in the same directory with a private
+    mode (0o600), synced to disk and then published; the parent directory is synced
+    where the platform supports it. With ``overwrite`` the destination is replaced.
+    Without it the file is published by hard link, so an existing destination is
+    kept and the link error propagates. A temporary file that is still present is
+    removed whether or not the write succeeded.
+
+    Args:
+        path_guard: Called before the content is written and again before
+            publication; an exception it raises stops the write.
+
+    Raises:
+        V4CLIError: When ``payload`` holds a value that cannot be expressed as JSON.
+    """
     content = (json.dumps(_json_safe(payload), indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     descriptor, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
     temp_path = Path(temp_name)
@@ -617,6 +699,11 @@ def _maintenance_fingerprint(value: Mapping[str, object]) -> str:
 
 
 def _reindex_store(store: object) -> dict[str, object]:
+    """Rebuild the full-text index from canonical records, then validate the store.
+
+    The rebuild transaction completes before validation. An invalid validation result
+    raises V4CLIError after the rebuild.
+    """
     connection = getattr(store, "connection", None)
     if connection is None:
         raise V4CLIError("v4 storage backend does not expose its maintenance connection")
@@ -705,7 +792,10 @@ def register_v4_subcommands(
     )
 
     parser = _command_parser(
-        subparsers, "upgrade-v4", "Plan or apply a digest-gated v3 to v4 import"
+        subparsers,
+        "upgrade-v4",
+        "Plan or apply a reviewed v3-to-v4 cutover. Apply backs up the v3 graph, "
+        "activates v4 and replaces the original graph with a recovery marker.",
     )
     if not _has_dest(parser, "dry_run") and not _has_dest(parser, "apply"):
         group = parser.add_mutually_exclusive_group(required=True)
@@ -758,7 +848,8 @@ def register_v4_subcommands(
         parser,
         "--handoff",
         action="store_true",
-        help="Save a journal-verified prompt receipt after apply",
+        help="Write a verified prompt receipt after v4 capture. If publication fails, "
+        "capture stays committed and the receipt is pending.",
     )
     _add(parser, "--handoff-prompt-id", help="Current native host prompt identifier")
     _add(parser, "--input", required=True)
@@ -774,7 +865,8 @@ def register_v4_subcommands(
     _add(
         parser,
         "--plan-output",
-        help="v4 dry-run only: save a private plan file without disclosing its token",
+        help="Save a private plan file for a v4 dry run. The default review_safe output "
+        "redacts its token. operator_full output includes the token.",
     )
     _add(
         parser,
@@ -791,7 +883,9 @@ def register_v4_subcommands(
     _add_mode(parser)
     _add_provenance(parser, discovery=True)
 
-    parser = _command_parser(subparsers, "handoff", "Check or reconstruct a private prompt receipt")
+    parser = _command_parser(
+        subparsers, "handoff", "Check a prompt receipt, reconstruct it, or record a no-save reason"
+    )
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--check", action="store_true")
     action.add_argument("--nothing", action="store_true")
@@ -934,11 +1028,18 @@ def register_v4_subcommands(
 
 
 def should_handle_v4(args: argparse.Namespace, *, v4_enabled: bool) -> bool:
+    """Return whether the parsed command belongs to the v4 command surface.
+
+    Commands in ``NEW_V4_COMMANDS`` are handled whatever ``v4_enabled`` says.
+    Commands in ``COMPATIBLE_COMMANDS`` are handled only when ``v4_enabled`` is
+    true. A missing or unknown command returns false.
+    """
     command = getattr(args, "command", None)
     return command in NEW_V4_COMMANDS or (v4_enabled and command in COMPATIBLE_COMMANDS)
 
 
 def _reject_custom_store(args: argparse.Namespace) -> None:
+    """Raise V4CLIError when a production v4 command overrides the configured store."""
     if getattr(args, "store", None):
         raise V4CLIError(
             "production v4 commands use the configured shared store; --store is not allowed"
@@ -1037,6 +1138,7 @@ def _make_graph_read_service(
 
 
 def _validate_service_path(path: Path, canonical_path: Path) -> None:
+    """Raise V4CLIError if the requested path differs from the configured canonical path."""
     if path != canonical_path:
         raise V4CLIError("graph service path does not match the configured store")
 

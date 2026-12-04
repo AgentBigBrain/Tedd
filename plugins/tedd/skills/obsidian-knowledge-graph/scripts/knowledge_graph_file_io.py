@@ -38,14 +38,26 @@ class DirectorySyncOperations(Protocol):
     name: str
     O_RDONLY: int
 
-    def open(self, path: Path, flags: int) -> int: ...
+    def open(self, path: Path, flags: int) -> int:
+        """Open the directory and return the descriptor the caller will synchronize and close."""
+        ...
 
-    def fsync(self, descriptor: int) -> None: ...
+    def fsync(self, descriptor: int) -> None:
+        """Flush directory-entry changes using the open directory descriptor."""
+        ...
 
-    def close(self, descriptor: int) -> None: ...
+    def close(self, descriptor: int) -> None:
+        """Release the descriptor after directory synchronization."""
+        ...
 
 
 class FileIdentity(Protocol):
+    """Stat result exposing the device and inode numbers that identify a file.
+
+    ``PublicationOperations.stat`` returns it and ``publish_staged_file`` reports the
+    pair for the file it published.
+    """
+
     st_dev: int
     st_ino: int
 
@@ -53,25 +65,39 @@ class FileIdentity(Protocol):
 class PublicationOperations(Protocol):
     """Minimal atomic-publication interface shared by backup and export paths."""
 
-    def stat(self, path: Path) -> FileIdentity: ...
+    def stat(self, path: Path) -> FileIdentity:
+        """Return the device and inode used to identify the staged file after publication."""
+        ...
 
-    def replace(self, source: Path, destination: Path) -> None: ...
+    def replace(self, source: Path, destination: Path) -> None:
+        """Move the staged file into place, replacing any existing destination entry."""
+        ...
 
-    def link(self, source: Path, destination: Path) -> None: ...
+    def link(self, source: Path, destination: Path) -> None:
+        """Create a hard link to the staged file, failing if the destination already exists."""
+        ...
 
-    def unlink(self, path: Path) -> None: ...
+    def unlink(self, path: Path) -> None:
+        """Remove the staging name after the destination link has been created."""
+        ...
 
 
 class ReplaceOperations(Protocol):
     name: str
 
-    def replace(self, source: Path, destination: Path) -> None: ...
+    def replace(self, source: Path, destination: Path) -> None:
+        """Move the source into place or raise the underlying replacement error."""
+        ...
 
 
 class RetryClock(Protocol):
-    def monotonic(self) -> float: ...
+    def monotonic(self) -> float:
+        """Return elapsed-clock seconds for computing the replacement retry deadline."""
+        ...
 
-    def sleep(self, seconds: float) -> None: ...
+    def sleep(self, seconds: float) -> None:
+        """Wait the requested number of seconds between replacement attempts."""
+        ...
 
 
 _DIRECTORY_SYNC_OS = cast(DirectorySyncOperations, os)

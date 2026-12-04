@@ -1,4 +1,20 @@
-"""Copy Windows ownership and DACL information for profile and graph permission checks."""
+"""Copy Windows ownership and DACL information for profile and graph permission checks.
+
+The module reads the owner and the DACL of a path or of an open file descriptor
+through ``advapi32`` and ``kernel32`` and copies them into plain tuples, so no
+Win32 pointer outlives the call. It also resolves the SIDs those checks compare
+against: the current user, the optional ``CodexSandboxUsers`` account and the
+fixed system principals.
+
+It does not decide whether an access-control list is private; callers pass the
+copied facts to ``windows_acl_policy`` for that. The Win32 bindings are loaded
+only when ``os.name`` is ``nt``, so the functions can be called only there.
+
+Main entry points: ``path_security_snapshot``, ``descriptor_security_snapshot``,
+``current_user_sid``, ``codex_sandbox_sid``, ``trusted_private_sids`` and
+``raise_windows_error``, with the result types ``WindowsSecuritySnapshot`` and
+``WindowsAce``.
+"""
 
 from __future__ import annotations
 
@@ -10,12 +26,28 @@ from typing import NamedTuple
 
 
 class WindowsAce(NamedTuple):
+    """One access-allowed entry copied from a Windows DACL.
+
+    ``sid`` is the trustee as a SID string, or ``None`` when the SID could not be
+    located in the entry or converted. ``mask`` is the entry's access mask and
+    ``flags`` its header flags, which carry the inheritance bits.
+    """
+
     sid: str | None
     mask: int
     flags: int
 
 
 class WindowsSecuritySnapshot(NamedTuple):
+    """Owner and DACL facts copied from one Windows security descriptor.
+
+    ``owner_sid`` is ``None`` when the descriptor names no owner. ``dacl_present`` is
+    false when the descriptor has no DACL or a null one, and ``allowed_aces`` is then
+    empty. ``allowed_aces`` holds access-allowed entries only; other entry types are
+    not copied. ``dacl_protected`` reports the descriptor's protected-DACL control
+    bit.
+    """
+
     owner_sid: str | None
     dacl_present: bool
     allowed_aces: tuple[WindowsAce, ...]
