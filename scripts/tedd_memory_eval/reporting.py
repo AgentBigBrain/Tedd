@@ -1,4 +1,10 @@
-"""Deterministic, payload-free aggregation for memory evaluation results."""
+"""Retrieval scores, observed timings and run qualification for the memory lab.
+
+build_report summarizes observed retrievals by provider and budget, including
+runtime qualification checks and timing distributions. reproducibility_metadata
+identifies the catalog, evaluator, and environment. Callers supply measured
+observations and run assert_report_private before publishing a report.
+"""
 
 from __future__ import annotations
 
@@ -94,6 +100,11 @@ def _deterministic(observations: Sequence[Observation]) -> bool:
 
 
 def _semantic_digest(observations: Sequence[Observation]) -> str:
+    """Hash selected retrieval and scoring fields in observation order.
+
+    The SHA-256 digest includes each repetition number and its ordered record IDs.
+    Timing is excluded so a latency change alone leaves the digest unchanged.
+    """
     material = [
         {
             "variant": item.variant,
@@ -149,6 +160,13 @@ def evaluator_digest() -> str:
 
 
 def _git_metadata() -> dict[str, object]:
+    """Read the Git revision and the dirty flag for the lab's reproducibility paths.
+
+    A failed or malformed revision lookup yields "unavailable". A failed status
+    command counts as dirty. If either subprocess cannot start or times out,
+    return "unavailable" and mark the scope dirty.
+    """
+
     def run(*arguments: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ("git", *arguments),
@@ -233,6 +251,12 @@ def _aggregate(
     budget: str,
     critical_cases: frozenset[str],
 ) -> dict[str, object]:
+    """Summarize retrieval for one provider and budget with at least one measured sample.
+
+    Use repetition zero for case rows, utility, exposure counts, and budget measures.
+    Use all matching repetitions for the semantic digest, order checks, and latency.
+    A missing worst required rank means no qualifying rank was observed.
+    """
     measured = [item for item in observations if item.variant == variant and item.budget == budget]
     first = _first_repetitions(measured)
     order_scores = [
@@ -538,7 +562,16 @@ def build_report(
 def assert_report_private(
     report: Mapping[str, object], *, forbidden_values: Iterable[str] = ()
 ) -> None:
-    """Fail closed if a public report contains payload sentinels or local paths."""
+    """Check the report for forbidden fields and known payload or path markers.
+
+    Args:
+        forbidden_values: Additional literal strings to detect, such as the
+            sandbox's actual paths. Text checks are case-insensitive.
+
+    Raises:
+        RuntimeError: If the report contains a forbidden field, a lab sentinel
+            or ID prefix, a recognized user-directory prefix, or a supplied marker.
+    """
 
     forbidden_keys = {
         "config",
@@ -554,6 +587,7 @@ def assert_report_private(
     }
 
     def validate_shape(value: object) -> None:
+        """Raise RuntimeError when a nested report field uses a forbidden key."""
         if isinstance(value, Mapping):
             for key, child in value.items():
                 if str(key) in forbidden_keys:

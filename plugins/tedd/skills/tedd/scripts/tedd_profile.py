@@ -6,8 +6,8 @@ operators.  Names, email aliases, and provider principals are identification
 and contact attributes only; they never confer authority.  Authorization must
 come from the active task or from independently verified provider context.
 
-Importing this module is side-effect free.  In particular, installation never
-creates a profile: only the explicit ``init`` command does that.
+The ``init`` command creates the profile. Importing the module leaves the
+profile untouched.
 """
 
 from __future__ import annotations
@@ -226,6 +226,12 @@ class OperatorProfile(TypedDict):
 
 
 class ProfileDocument(TypedDict):
+    """The complete version 1 identity profile document as it is stored on disk.
+
+    Its field set is exactly ``PROFILE_FIELDS``. ``validate_profile`` enforces the
+    fields and their value rules and returns the checked document as this type.
+    """
+
     schema_version: int
     agent_class_id: str
     agent_display_name: str
@@ -399,7 +405,7 @@ if _IS_WINDOWS:
 
 
 class ProfileError(ValueError):
-    """A safe, caller-correctable profile error with a stable code."""
+    """A profile failure with a stable CLI code for input, stored state or I/O."""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -1264,6 +1270,30 @@ class _FileLock:
         self.fd: int | None = None
 
     def __enter__(self) -> "_FileLock":
+        """Open the lock file, creating it when missing, and take the advisory lock.
+
+        The parent directory must already exist and be private. The lock file must be
+        a regular, single-link, private file that is not a link-like path; a file
+        created here is made private before use. On POSIX the lock is shared unless
+        ``exclusive`` is set. On Windows it is a one-byte exclusive range lock in both
+        cases, and an empty lock file first receives the byte that lock needs.
+
+        Taking the lock is retried, with waits of at most 0.02 seconds, until
+        ``timeout`` seconds have passed. On Windows the same deadline also covers
+        reopening a lock file that is still owned by the Administrators group, for at
+        most ``WINDOWS_LOCK_HARDENING_GRACE_SECONDS``, because a peer can see a new
+        lock file before its creator has set the owner and access-control list. The
+        descriptor is closed when anything fails.
+
+        Raises:
+            ProfileError: ``invalid_input`` when the timeout is not finite;
+                ``unsafe_path`` when the directory is missing or is not a plain
+                directory, or when the lock file is link-like, not a regular file, has
+                several hard links or was replaced while opening;
+                ``unsafe_permissions`` when the directory or the lock file is not
+                private; ``io_error`` when the lock file cannot be opened;
+                ``lock_timeout`` when the lock is not obtained in time.
+        """
         if not math.isfinite(self.timeout):
             raise ProfileError("invalid_input", "lock timeout must be a finite number")
         _check_private_directory(self.path.parent)
@@ -1360,6 +1390,24 @@ def _object_without_duplicate_keys(pairs: list[tuple[str, JsonValue]]) -> JsonOb
 
 
 def _load_profile(path: Path) -> ProfileDocument:
+    """Read the profile at ``path`` and return it validated.
+
+    The profile directory must be private. The file must be a regular,
+    single-link, private file that is not a link-like path and that its path still
+    names after opening. At most ``MAX_PROFILE_BYTES`` bytes are accepted. The
+    content must be UTF-8 JSON without duplicate object keys and must pass
+    ``validate_profile``. No lock is taken here; the commands in this module call
+    this while holding the profile lock.
+
+    Raises:
+        ProfileError: ``unconfigured`` when there is no profile file;
+            ``unsafe_path`` or ``unsafe_permissions`` when the directory or the
+            file fails the checks above; ``io_error`` when the file cannot be
+            opened; ``profile_too_large`` over the size limit; ``invalid_profile``
+            when the content is not UTF-8, is not JSON, is nested too deeply or
+            repeats a key; and the codes of ``validate_profile``, which are
+            ``invalid_profile``, ``unsupported_schema`` and ``duplicate_identity``.
+    """
     _check_private_directory(path.parent)
     _reject_symlink(path, "profile")
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -1417,6 +1465,29 @@ def _fsync_directory(path: Path) -> None:
 
 
 def _atomic_write(path: Path, profile: Mapping[str, object], *, replace: bool) -> None:
+    """Write the profile as canonical JSON through a private temporary file.
+
+    The document is serialized as UTF-8 JSON with sorted keys and two-space
+    indentation, written to a temporary file in the profile directory, made
+    private, flushed and synced, and then published at ``path``. On POSIX the
+    directory is synced afterwards. The temporary file is removed whether or not
+    publication succeeds. The document is not validated and no lock is taken
+    here; the commands in this module validate first and hold the exclusive
+    profile lock.
+
+    Args:
+        replace: When true, the profile already at ``path`` must pass the
+            private-file checks and is then replaced. When false, the file is
+            published without overwriting, and an existing ``path`` is refused.
+
+    Raises:
+        ProfileError: ``profile_too_large`` when the serialized document exceeds
+            ``MAX_PROFILE_BYTES``; ``profile_exists`` when ``replace`` is false
+            and ``path`` already exists; ``unconfigured`` when ``replace`` is true
+            and the profile is gone; ``unsafe_path`` or ``unsafe_permissions``
+            when the directory, the existing profile or, on Windows, the
+            published file is not private.
+    """
     payload = _canonical_bytes(profile)
     _check_private_directory(path.parent)
     temp_fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
@@ -1536,6 +1607,21 @@ def _status(path: Path, timeout: float) -> UnconfiguredStatusResult | Configured
 
 
 def _init(args: argparse.Namespace, path: Path, timeout: float) -> InitResult:
+    """Create the profile with its first operator and return the new identifiers.
+
+    The operator input is validated and the whole document is assembled before
+    any path is created, so a malformed first-run command has no side effect. Then
+    the profile directory is created private when it is missing (an existing one
+    must be private, and on Windows its access-control list is reapplied), the
+    exclusive profile lock is taken, and the profile is published without
+    overwriting.
+
+    Raises:
+        ProfileError: ``profile_exists`` when a profile is already there, checked
+            before any work and again under the lock; ``invalid_input`` when a
+            name, email alias or provider principal is refused. Errors of the
+            directory, lock and write steps keep their own codes.
+    """
     if _profile_exists(path):
         raise ProfileError("profile_exists", "identity profile already exists")
     # Validate and assemble the complete document before creating any private
@@ -1697,6 +1783,7 @@ def _show(path: Path, timeout: float, *, full: bool) -> ShowResult:
 def _validate(
     path: Path, timeout: float
 ) -> UnconfiguredValidationResult | ConfiguredValidationResult:
+    """Report a missing profile as unconfigured. Validate an existing one under a shared lock."""
     if not _profile_exists(path):
         return {
             "ok": True,
@@ -1717,6 +1804,27 @@ def _validate(
 
 
 def _resolve(args: argparse.Namespace, path: Path, timeout: float) -> ResolveResult:
+    """Return the operator that owns one exact email alias or provider principal.
+
+    Exactly one key form is required: ``--email``, or ``--provider`` together with
+    ``--principal``. An email matches when its local part is identical and its
+    domain is equal after IDNA encoding and case folding. A provider is case-folded
+    before comparison and a principal must match exactly. The profile is read
+    under the shared profile lock.
+
+    Returns:
+        A result whose ``found`` is false and whose ``operator`` is ``None`` when
+        no operator owns the key. ``authority_asserted`` is false in every result:
+        the result identifies an operator and asserts no authority.
+
+    Raises:
+        ProfileError: ``unconfigured`` when no profile exists;
+            ``invalid_arguments`` when both key forms or neither are given, or
+            only one of ``--provider`` and ``--principal``; ``invalid_input`` when
+            the email, provider or principal is malformed; ``ambiguous_identity``
+            when more than one operator matches, which profile validation is
+            meant to rule out.
+    """
     if not _profile_exists(path):
         raise ProfileError("unconfigured", "Tedd identity profile is not configured")
     email_query = args.email
@@ -1771,6 +1879,15 @@ def _resolve(args: argparse.Namespace, path: Path, timeout: float) -> ResolveRes
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Build the parser for the profile command line and its seven subcommands.
+
+    The subcommands are ``status``, ``init``, ``add-operator``, ``bind-identity``,
+    ``show``, ``validate`` and ``resolve``, and one is required. ``--profile`` and
+    ``--lock-timeout`` (seconds, default 2.0) are options of the top-level parser.
+    The parser and its subparsers are ``JSONArgumentParser`` instances, so a usage
+    error raises ``ProfileError`` with code ``invalid_arguments`` instead of
+    exiting.
+    """
     parser = JSONArgumentParser(description="Manage Tedd's private local identity profile")
     parser.add_argument("--profile", help="profile path (default: ~/.codex/tedd/profile.json)")
     parser.add_argument(

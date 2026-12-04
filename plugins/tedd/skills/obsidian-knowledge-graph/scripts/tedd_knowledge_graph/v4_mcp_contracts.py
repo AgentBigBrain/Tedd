@@ -38,16 +38,19 @@ class McpProtocolError(ValueError):
 
 
 def _reject_constant(_value: str) -> object:
+    """Raise ValueError when the JSON decoder encounters a non-finite number."""
     raise ValueError("non-finite number")
 
 
 def _bounded_integer(value: str) -> int:
+    """Reject integer tokens longer than the configured character limit before conversion."""
     if len(value) > MAX_NUMBER_CHARS:
         raise ValueError("number is too large")
     return int(value)
 
 
 def _reject_duplicates(pairs: list[tuple[object, object]]) -> dict[str, object]:
+    """Build a JSON object and raise ValueError for a repeated or non-string key."""
     result: dict[str, object] = {}
     for key, value in pairs:
         if not isinstance(key, str) or key in result:
@@ -89,9 +92,22 @@ def decode_request_line(line: bytes) -> JsonObject:
 
 
 def _validate_tree(value: object, *, depth: int) -> None:
+    """Refuse a decoded request that exceeds the nesting, size or string limits.
+
+    ``depth`` is the nesting depth given to ``value`` itself; each list or object
+    level below it adds one.
+
+    Raises:
+        McpProtocolError: ``INVALID_REQUEST`` when nesting goes past
+            ``MAX_JSON_DEPTH``, a string or object key is longer than
+            ``MAX_STRING_CHARS``, a float is not finite, list items and object
+            entries together exceed ``MAX_JSON_ITEMS``, or an object key is not a
+            string.
+    """
     items = 0
 
     def visit(current: object, current_depth: int) -> None:
+        """Check this node's protocol limits and count its entries against the whole request."""
         nonlocal items
         if current_depth > MAX_JSON_DEPTH:
             raise McpProtocolError(INVALID_REQUEST, "JSON request is too deeply nested")
@@ -133,12 +149,26 @@ def _request_id(request: JsonObject) -> JsonScalar:
 
 
 def error_message(request_id: JsonScalar, code: int, message: str) -> JsonObject:
+    """Build a JSON-RPC 2.0 error response with ``code`` and ``message``."""
     return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
 
 
 def result_message(
     request_id: JsonScalar, payload: JsonObject, *, is_error: bool = False
 ) -> JsonObject:
+    """Build a JSON-RPC result carrying ``payload`` as text and as structured content.
+
+    ``content`` holds one text item with the payload as compact JSON with sorted
+    keys, and ``structuredContent`` holds the payload itself. ``isError`` is added,
+    set to true, only when ``is_error`` is true. The finished message is passed
+    through ``encode_response`` before it is returned, so a message that cannot be
+    sent is refused here.
+
+    Raises:
+        McpProtocolError: ``INTERNAL_ERROR`` when the payload cannot be serialized
+            as JSON (non-finite numbers included) or the message fails the
+            ``encode_response`` checks.
+    """
     try:
         text = json.dumps(
             payload,
@@ -169,6 +199,10 @@ def result_message(
 
 
 def parse_content_text(result: JsonValue) -> JsonObject:
+    """Decode the single text item of an MCP result into a JSON object.
+
+    Raise ValueError for malformed result content, invalid JSON, or non-finite constants.
+    """
     if not isinstance(result, Mapping):
         raise ValueError("result is invalid")
     content = result.get("content")
@@ -184,6 +218,15 @@ def parse_content_text(result: JsonValue) -> JsonObject:
 
 
 def encode_response(message: JsonObject) -> bytes:
+    """Return ``message`` as compact UTF-8 JSON bytes on a single line.
+
+    No line terminator is added.
+
+    Raises:
+        McpProtocolError: ``INTERNAL_ERROR`` when the message cannot be serialized
+            as JSON (non-finite numbers included), or when the encoded bytes
+            contain a line break or exceed ``MAX_RESPONSE_BYTES``.
+    """
     try:
         encoded = json.dumps(
             message,

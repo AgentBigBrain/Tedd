@@ -1,7 +1,7 @@
-"""Explicit, private, immutable source storage. Never imported by ordinary recall.
+"""Private storage for immutable source versions. Ordinary graph recall does not open the archive.
 
-One archive lock serializes publication, revocation and reads. Callers must finish
-graph writes outside this lock; this module has no graph-writing capability.
+Archive reads share a lock that publication and revocation take exclusively.
+Callers perform graph writes outside that lock.
 """
 
 from __future__ import annotations
@@ -213,6 +213,10 @@ class Archive:
 
     @staticmethod
     def _validate_access(scope: SourceScope, access: SourceAccess | None) -> None:
+        """Require any supplied access policy to be a SourceAccess for this exact scope.
+
+        A different scope or policy type raises SourceArchiveError with ``scope_denied``.
+        """
         if access is not None and (not isinstance(access, SourceAccess) or access.scope != scope):
             raise SourceArchiveError("scope_denied")
 
@@ -235,6 +239,26 @@ class Archive:
         limits: ArchiveLimits | None = None,
         access: SourceAccess | None = None,
     ) -> Archive:
+        """Create a private archive at ``root`` and return a writable handle for ``scope``.
+
+        ``root`` is created by this call and must not already exist. The call writes an
+        empty ``archive.lock``, the ``scopes`` folder, an ``archive.json`` marker (a new
+        random archive ID, the byte quota, digests of the store ID and generation, and
+        the limits) and then the folder layout and ``scope.json`` of ``scope``. A
+        failure part-way leaves what was already created in place.
+
+        Args:
+            max_bytes: Byte quota that ``publish`` enforces for the whole archive.
+            limits: Acquisition ceilings; the ``ArchiveLimits`` defaults when ``None``.
+            access: Optional access policy; it must be bound to ``scope``.
+
+        Raises:
+            SourceArchiveError: ``source_corrupt`` when ``max_bytes`` is not a positive
+                int or ``limits`` is not an ``ArchiveLimits``; ``scope_denied`` when
+                ``access`` is not a ``SourceAccess`` for ``scope``; ``privacy_rejected``
+                when ``source_files.private_root`` refuses the location;
+                ``source_unavailable`` when the operating system refuses a step.
+        """
         positive(max_bytes)
         cls._validate_access(scope, access)
         if limits is None:
@@ -274,6 +298,13 @@ class Archive:
         readonly: bool = True,
         access: SourceAccess | None = None,
     ) -> Archive:
+        """Open a private live archive for the requested graph generation and scope.
+
+        The default handle is read-only. Opening a marked backup, supplying access for
+        another scope, or selecting a different store or generation raises
+        SourceArchiveError with ``scope_denied``. An operating-system failure while opening
+        the archive raises ``source_unavailable``.
+        """
         try:
             root = files.private_root(root)
             if (root / "backup.json").exists():
@@ -285,6 +316,29 @@ class Archive:
 
     @contextmanager
     def _lock(self, *, write: bool = False, repair_scope: bool = False) -> Iterator[None]:
+        """Hold the archive lock and recheck this handle against the files on disk.
+
+        The lock is shared unless ``write`` is true. Under it the ``archive.json`` marker
+        is read again, and when this scope's folder exists, it and its six object
+        folders must pass the private-directory check. An ``OSError`` raised inside the
+        ``with`` block is also reported as ``source_unavailable``.
+
+        Args:
+            write: Take the exclusive lock; refused on a read-only handle.
+            repair_scope: Recovery mode, valid only with ``write``. A scope folder
+                without ``scope.json`` is accepted only as an unfinished layout of
+                empty known folders; one with ``scope.json`` must match this scope.
+
+        Raises:
+            SourceArchiveError: ``scope_denied`` for a refused flag combination or a
+                ``scope.json`` of another scope; ``source_corrupt`` when the archive ID
+                or quota on disk no longer match this handle, or an unfinished layout
+                holds anything else; ``capture_incomplete`` when ``write`` is true and
+                the limits on disk differ from this handle's; ``privacy_rejected``
+                when an entry fails the private-directory check;
+                ``source_unavailable`` when the lock is not obtained within five
+                seconds or a file operation fails.
+        """
         if (write and self.readonly) or (repair_scope and not write):
             raise SourceArchiveError("scope_denied")
         try:
@@ -340,11 +394,13 @@ class Archive:
             self.limits = limits
 
     def _check_scope(self) -> None:
+        """Raise SourceArchiveError with ``scope_denied`` if the stored scope marker differs."""
         marker = self.scoped / "scope.json"
         if decode_scope(parse_json(files.read_bytes(marker, MANIFEST_BYTES))).key != self.scope.key:
             raise SourceArchiveError("scope_denied")
 
     def _ensure_scope(self) -> None:
+        """Create missing scope directories and write the scope marker or verify the existing one."""
         files.directory(self.scoped)
         for name in ("blobs", "readings", "versions", "heads", "pending", "denials"):
             files.directory(self.scoped / name)
@@ -371,6 +427,10 @@ class Archive:
 
     @staticmethod
     def _valid_relative(path: Path) -> None:
+        """Accept only archive layout paths with valid scope and object hashes.
+
+        Raise SourceArchiveError with ``source_corrupt`` for an unexpected path.
+        """
         if path.as_posix() in ("archive.json", "archive.lock"):
             return
         parts = path.parts
@@ -391,6 +451,11 @@ class Archive:
         sha256(parts[3])
 
     def _verified_backup_files(self) -> tuple[Path, ...]:
+        """Verify archive layout, objects and histories before admitting files to a backup.
+
+        Raise SourceArchiveError with ``capture_incomplete`` for a pending operation or
+        an erasure-denied version that is still present.
+        """
         paths = self._all_files()
         for path in paths:
             self._valid_relative(path.relative_to(self.root))
@@ -437,6 +502,12 @@ class Archive:
         return tuple(result)
 
     def _check_ref(self, ref: SourceRef) -> None:
+        """Reject a reference bound to another archive, scope or denied retention group.
+
+        Raises:
+            SourceArchiveError: ``scope_denied`` for mismatched identity, a denied manifest
+                or a denial covering one of the manifest's retention keys.
+        """
         if ref.archive_id != self.archive_id or ref.scope_id != self.scope.key:
             raise SourceArchiveError("scope_denied")
         denials = self._denials()
@@ -448,6 +519,11 @@ class Archive:
                 raise SourceArchiveError("scope_denied")
 
     def _manifest(self, fingerprint: str) -> SourceManifest:
+        """Read a manifest by digest and verify that its stored scope matches this archive.
+
+        Raise SourceArchiveError with ``source_corrupt`` on a digest mismatch or
+        ``scope_denied`` on a scope mismatch.
+        """
         payload = files.read_bytes(self.scoped / "versions" / sha256(fingerprint), MANIFEST_BYTES)
         if digest(payload) != fingerprint:
             raise SourceArchiveError()
@@ -457,9 +533,15 @@ class Archive:
         return manifest
 
     def _ref(self, fingerprint: str, anchor: str = "u1") -> SourceRef:
+        """Build a reference for this archive and scope without verifying the target exists."""
         return SourceRef(self.archive_id, self.scope.key, fingerprint, anchor)
 
     def _authorize_manifest(self, manifest: SourceManifest, operation: str) -> None:
+        """Check permission for this operation against the manifest and its payload digest.
+
+        Legacy manifests without format details use graph authorization for ordinary,
+        non-owner reads. Other cases require the archive's access provider.
+        """
         # Legacy reads retain their existing graph-authorized contract. New formats
         # require separate, explicit release policy; stored facts cannot grant it.
         if (
@@ -473,6 +555,11 @@ class Archive:
         self.access.authorize(manifest.metadata, manifest.payload_sha256, operation)
 
     def _authorize_ref(self, ref: SourceRef, operation: str) -> None:
+        """Check the reference under the archive lock, then authorize outside the lock.
+
+        The caller rechecks local denials before delivery because access can change while
+        the provider is answering.
+        """
         with self._lock():
             self._check_ref(ref)
             manifest = self._manifest(ref.manifest_sha256)
@@ -508,6 +595,11 @@ class Archive:
     def _validate_chain(
         self, source: str, fingerprints: tuple[str, ...]
     ) -> tuple[tuple[str, SourceManifest], ...]:
+        """Load a history in sequence and verify its links, source and encounter identities.
+
+        Raise SourceArchiveError with ``source_corrupt`` for a broken chain, conflicting
+        payloads at one artifact version or a duplicate encounter.
+        """
         result: list[tuple[str, SourceManifest]] = []
         previous: str | None = None
         versions: dict[tuple[str, ...], str] = {}
@@ -587,6 +679,12 @@ class Archive:
         return blobs, readings
 
     def _publish(self, path: Path, payload: bytes, *, overwrite: bool = False) -> int:
+        """Publish archive bytes and return the byte count written.
+
+        Without overwrite, accept identical existing bytes and return zero after syncing
+        the parent directory where supported. Different existing bytes raise
+        ``SourceArchiveError``.
+        """
         if not overwrite and path.exists():
             if files.read_bytes(path, len(payload)) != payload:
                 raise SourceArchiveError()
@@ -659,6 +757,37 @@ class Archive:
         reuse_context: bool = False,
         publication: AbstractContextManager[None] | None = None,
     ) -> CaptureReceipt:
+        """Publish an authorized source version and return a reference to its first unit.
+
+        The caller establishes capture authority. Under the archive write lock, publication
+        checks local denials, verifies existing history and checks capacity. An exact repeat
+        of the same artifact and encounter returns a duplicate receipt without writing.
+        A new version writes a pending marker, immutable objects and the updated history
+        head, then removes the marker. If the marker survives an interruption, reads of
+        that history raise ``capture_incomplete`` until recovery succeeds.
+
+        Args:
+            payload: Original bytes within the acquisition limit for the source kind.
+            units: The reading whose canonical encoding supplies the manifest's reading hash.
+            reuse_messages: Store individually identified chat messages as separate blobs
+                with a recipe that reconstructs the original. Otherwise store the whole chat.
+            reuse_context: For a local source with known identity, reuse a version with the
+                same reading when only its interaction ID or observation times differ.
+            publication: Optional reservation held for the duplicate receipt or final writes,
+                including verification of any reused files. Lock waits and capacity scans
+                occur before the reservation.
+
+        Raises:
+            SourceArchiveError: ``scope_denied`` for a read-only handle, a scope mismatch,
+                a retention denial or a conflicting Google retention group. An unknown
+                identity is refused when the scope has denials. Size and capacity failures
+                raise ``limit_exceeded``, and secret material in chat raises
+                ``privacy_rejected``. Changed limits or unfinished history raise
+                ``capture_incomplete``. Conflicting stored artifacts or encounters and a
+                chat reading that fails to match the message recipe raise ``source_corrupt``.
+                Requesting context reuse without local-provider metadata raises
+                ``capability_unavailable``.
+        """
         # This opt-in is for already-authorized local rereads. Legacy capture and
         # provider observations keep their existing encounter history semantics.
         if reuse_context and (metadata.details is None or metadata.details.provider != "local"):
@@ -827,6 +956,12 @@ class Archive:
     def lookup(
         self, source_id: str | SourceMetadata, *, max_versions: int = 5
     ) -> tuple[SourceRef, ...]:
+        """Return authorized version references for one history in archive order.
+
+        A denied history returns an empty tuple. Raise SourceArchiveError with
+        ``limit_exceeded`` when history exceeds the requested version limit, or
+        ``capture_incomplete`` when it changes or is denied during the access checks.
+        """
         positive(max_versions, maximum=5)
         if isinstance(source_id, SourceMetadata):
             if source_id.scope.key != self.scope.key:
@@ -861,9 +996,10 @@ class Archive:
     ) -> SourceDiscovery:
         """Search only exact-scope metadata, never source bodies or other scopes.
 
-        Each page considers at most 100 manifests and returns at most five. A
-        continuation must bind the same listing; new capture requires restarting.
-        Missing matches with more_metadata=True are not evidence of absence.
+        Scan up to 100 entries from the offset for up to five matches. Verifying a
+        match's history may read additional manifests. Continue with the returned
+        offset and snapshot digest. A changed version or denial listing requires
+        restarting. Results can be incomplete when entries remain or access checks fail.
         """
         positive(limit, maximum=5)
         if type(offset) is not int or not 0 <= offset <= MAX_HISTORY:
@@ -989,6 +1125,33 @@ class Archive:
         neighbors: bool = False,
         operation: str = "inspect",
     ) -> SourceExcerpt:
+        """Return whole units starting at ``ref`` within a character budget.
+
+        The reference is authorized for ``operation`` outside the archive lock, where
+        the access policy may ask a provider; the stored payload and reading are then
+        verified under the lock. Units are taken in captured order from the cited
+        anchor for as long as their canonical JSON encoding fits in ``max_chars``; the
+        result holds no unit when the first one alone is too large. Later versions of
+        the same source are cited only when they pass the same authorization; the
+        others are counted in ``remaining_versions``.
+
+        Args:
+            max_chars: Budget from 1 to ``MAX_INSPECT_CHARS``, counted on each unit's
+                encoded form, not on its text alone.
+            max_versions: How many later versions to consider, from 1 to 5.
+            neighbors: Consider starting one unit earlier if the pair encodes within the budget.
+                Each unit is then charged separately, so the cited unit can still be omitted.
+            operation: ``inspect``, ``evidence``, ``owner_view`` or ``owner_preview``.
+
+        Raises:
+            SourceArchiveError: ``scope_denied`` for another operation, a reference to
+                another archive or scope, or a denied source; ``capability_unavailable``
+                when authorization is needed and the handle has no access policy;
+                ``capture_incomplete`` when the source's stored history is unfinished
+                or changed during the call; ``source_corrupt`` for a limit out of
+                range, an anchor the version does not have or stored objects that
+                fail verification; other codes as raised by ``SourceAccess.authorize``.
+        """
         positive(max_chars, maximum=MAX_INSPECT_CHARS)
         positive(max_versions, maximum=5)
         if operation not in ("inspect", "evidence", "owner_view", "owner_preview"):
@@ -1143,13 +1306,18 @@ class Archive:
     def office_image(
         self, ref: SourceRef, *, operation: str = "render"
     ) -> tuple[bytes, str, SourceUnit]:
+        """Read an embedded Office image under the requested access operation.
+
+        Raise SourceArchiveError with ``source_unavailable`` if the reference selects a
+        standalone image.
+        """
         result = self.image(ref, operation=operation)
         if result[1] == "image":
             raise SourceArchiveError("source_unavailable")
         return result
 
     def image(self, ref: SourceRef, *, operation: str = "render") -> tuple[bytes, str, SourceUnit]:
-        """Supply only an exact saved embedded-frame anchor to the bounded worker."""
+        """Return the original bytes, source kind and selected standalone or embedded image unit."""
         if operation not in ("render", "owner_view"):
             raise SourceArchiveError("scope_denied")
         self._authorize_ref(ref, operation)
@@ -1173,7 +1341,11 @@ class Archive:
             return self._objects(manifest)[0], manifest.metadata.kind, selected
 
     def recover(self) -> None:
-        """Explicit recovery: validate committed objects, rebuild heads, prune staging."""
+        """Verify surviving versions, rebuild their heads and finish pending erasures.
+
+        Remove staging debris and unreferenced objects. Retained restrictions continue
+        to block access to their versions after recovery.
+        """
         with self._lock(write=True, repair_scope=True):
             if not self.scoped.exists():
                 return
@@ -1243,6 +1415,7 @@ class Archive:
             fsync_directory(path.parent)
 
     def _prune_unreferenced(self) -> None:
+        """Delete payload and reading files that no surviving manifest references."""
         manifests = self._surviving_manifests()
         blobs, readings = self._storage_objects(manifests)
         for folder, referenced in (
@@ -1267,6 +1440,27 @@ class Archive:
         return result
 
     def _erase(self, denial: _Denial) -> bool | None:
+        """Delete the stored files of an erase denial and report whether shared content stayed.
+
+        Call it under the write lock with an expanded denial. It removes the pending
+        marker and head list of the denied source and of each history the denied
+        manifests belong to, then the denied manifests, then the blobs and readings
+        the denial lists that no surviving manifest uses. Survivors are the manifests
+        that no erase denial covers, so restricted histories keep their content. Blobs
+        of chat messages stored through a recipe are left to ``_prune_unreferenced``.
+        Files already missing are skipped, so an interrupted erasure can be repeated.
+
+        Returns:
+            ``True`` when a payload of the denied versions is also used by a survivor
+            and was kept, ``False`` when none is, and ``None`` when that cannot be
+            established because a denied manifest is missing or a chat recipe is missing
+            or damaged while survivors still hold payloads. A corrupt manifest raises an error.
+
+        Raises:
+            SourceArchiveError: ``capture_incomplete`` when a head list mixes denied
+                and other manifests; ``limit_exceeded`` when more than ``MAX_HISTORY``
+                payloads are involved.
+        """
         # Only erasure targets are excluded; restricted histories still own bytes.
         others = self._surviving_manifests()
         shared_payloads, shared_readings = self._storage_objects(others)
@@ -1327,6 +1521,13 @@ class Archive:
         return retained
 
     def _initial_denial(self, ref: SourceRef) -> _Denial:
+        """Resolve a reference to an existing denial or the manifests and objects to deny.
+
+        Prefer an existing erasure denial so interrupted erasure can resume even when
+        its manifest has gone. A retained denial still requires a matching anchor and
+        retention key. A reference for another scope or archive raises SourceArchiveError
+        with ``scope_denied``.
+        """
         if ref.archive_id != self.archive_id or ref.scope_id != self.scope.key:
             raise SourceArchiveError("scope_denied")
         matches = [d for d in self._denials() if ref.manifest_sha256 in d.manifests]
@@ -1381,6 +1582,12 @@ class Archive:
         graph_records: tuple[str, ...] = (),
         expected_manifests: tuple[str, ...] | None = None,
     ) -> str:
+        """Record the denial under the write lock and return its expanded disposition.
+
+        If the caller supplied expected manifests, the expanded set must still match before
+        the denial is published. A mismatch raises ``SourceArchiveError`` with
+        ``capture_incomplete``.
+        """
         with self._lock(write=True):
             denial = self._initial_denial(ref)
             if (
@@ -1401,6 +1608,16 @@ class Archive:
             return self._expand_denial(denial).disposition
 
     def forget(self, ref: SourceRef) -> ForgetReceipt:
+        """Deny all versions in the source's retention group and erase their unshared data.
+
+        Record the erasure denial under the write lock before deleting archive files.
+        If cleanup fails after that write, the denial remains effective. Other surviving
+        histories retain shared content. Backup copies require separate erasure.
+
+        Returns:
+            A receipt whose shared-content flag is true if a surviving history uses a
+            target payload, false if none does, or None when sharing cannot be established.
+        """
         with self._lock(write=True):
             denial = replace(self._initial_denial(ref), disposition="erase")
             payload = denial.encoded()
@@ -1415,6 +1632,28 @@ class Archive:
             return ForgetReceipt(retained)
 
     def _expand_denial(self, denial: _Denial, *, publish: bool = True) -> _Denial:
+        """Widen a denial to every stored version in the denied source's retention group.
+
+        Call it under the archive lock, and under the write lock when ``publish`` is
+        true. Versions whose retention keys include the denial's source select their
+        histories, and every version of those histories is added, together with the
+        manifests, payloads, readings and graph record IDs of earlier denials for the
+        same source or histories. The result is an ``erase`` denial when any merged
+        denial is one, else ``retain``. Its source is the history key when exactly one
+        history matches, else the source of ``denial``.
+
+        Args:
+            publish: When true, write the widened denial under ``denials`` and a
+                ``retain`` marker for every other retention key of the added versions,
+                so that copy IDs stay excluded once the grouped manifests are erased.
+                When false, nothing is written.
+
+        Raises:
+            SourceArchiveError: ``limit_exceeded`` when the encoded denial is larger
+                than ``DENIAL_BYTES`` or the archive has no file reserve left for a
+                denial; ``source_corrupt`` when a merged list holds more than
+                ``MAX_HISTORY`` hashes.
+        """
         inventory = [(path.name, self._manifest(path.name)) for path in self._entries("versions")]
         groups = {
             item.metadata.logical_key
@@ -1505,6 +1744,7 @@ class Archive:
 
     @staticmethod
     def _copy_file(source: Path, destination: Path) -> None:
+        """Copy a private archive object of up to 64 MiB, creating missing parent directories."""
         # Only layout objects pass here; the separately bounded backup inventory
         # is generated/read directly and is never copied as an archive object.
         missing: list[Path] = []

@@ -139,14 +139,17 @@ COLLECTIONS = _legacy_migrations.COLLECTIONS
 
 
 def utc_now() -> str:
+    """Return the current UTC time as an ISO 8601 string with seconds precision."""
     return _legacy_values.utc_now()
 
 
 def normalize_space(value: object) -> str:
+    """Collapse and trim whitespace, returning an empty string for a falsy value."""
     return _legacy_values.normalize_space(value)
 
 
 def normalize_key(value: object) -> str:
+    """Return the NFC-normalized, case-folded comparison key after normalizing whitespace."""
     return _legacy_values.normalize_key(value)
 
 
@@ -155,6 +158,7 @@ def normalize_field_key(value: object) -> str:
 
 
 def explicit_record_id(value: object) -> str:
+    """Normalize an optional record ID. An invalid nonempty ID raises ValueError."""
     return _legacy_values.explicit_record_id(value)
 
 
@@ -163,6 +167,7 @@ def sensitive_field(value: object) -> bool:
 
 
 def parse_time(value: object, fallback: str | None = None) -> str:
+    """Normalize an ISO timestamp to UTC, using the fallback or current time for empty input."""
     return _legacy_values.parse_time(value, fallback, clock=utc_now)
 
 
@@ -179,14 +184,21 @@ def earliest_time(left: str | None, right: str) -> str:
 
 
 def stable_hash(value: object, length: int = 20) -> str:
+    """Return the first ``length`` hex characters of a SHA-256 over ``value``.
+
+    ``value`` is serialized as JSON with sorted keys and no extra whitespace before
+    hashing, so objects that differ only in key order give the same hash.
+    """
     return _legacy_values.stable_hash(value, length)
 
 
 def stable_id(prefix: str, value: object) -> str:
+    """Return a prefixed ID derived from the canonical JSON hash of the supplied value."""
     return f"{prefix}_{stable_hash(value)}"
 
 
 def unique_strings(values: Iterable[object]) -> list[str]:
+    """Return normalized nonempty strings in order of first occurrence."""
     return _legacy_values.unique_strings(values)
 
 
@@ -201,6 +213,7 @@ def _integer_value(value: object) -> int:
 
 
 def redact_uri(value: str) -> str:
+    """Remove credentials and mask sensitive query values in a URI with a scheme and host."""
     return _legacy_values.redact_uri(value)
 
 
@@ -210,6 +223,7 @@ def redact_text(
     redact_paths: bool = True,
     max_length: int = 4000,
 ) -> tuple[str, int]:
+    """Return text with recognized secrets and optional local paths masked, plus a count."""
     return _legacy_privacy.redact_text(
         value,
         _legacy_privacy_dependencies(),
@@ -239,6 +253,7 @@ def scrub_value(
     redact_paths: bool = True,
     depth: int = 0,
 ) -> tuple[object, int]:
+    """Return a scrubbed copy and redaction count for a bounded JSON-like value."""
     return _legacy_privacy.scrub_value(
         value,
         _legacy_privacy_dependencies(),
@@ -252,10 +267,12 @@ def secret_hits(value: object) -> list[str]:
 
 
 def blank_graph() -> dict[str, object]:
+    """Return a fresh empty legacy graph with initialized collections and journal metadata."""
     return _legacy_store.blank_graph(clock=utc_now)
 
 
 def committed_watermark(graph: dict[str, object]) -> int:
+    """Return the highest watermark assigned in memory, or zero for an empty graph."""
     return _legacy_store.committed_watermark(graph)
 
 
@@ -330,6 +347,16 @@ def _legacy_lock_dependencies() -> _legacy_filesystem.LockDependencies:
 
 
 def ensure_private_directory(path: Path) -> None:
+    """Create ``path`` as a private directory (mode 0o700) when it does not exist.
+
+    Missing parent directories are created too; the private mode is applied to
+    ``path`` only. An existing directory is accepted without checking or changing
+    its permissions.
+
+    Raises:
+        ValueError: When ``path`` exists and is not a directory, or when the new
+            directory still grants group or other access.
+    """
     _legacy_filesystem.ensure_private_directory(
         path,
         _legacy_path_security_dependencies(),
@@ -337,6 +364,25 @@ def ensure_private_directory(path: Path) -> None:
 
 
 def secure_state_path(value: object, label: str) -> Path:
+    """Return ``value`` as an absolute state-file path after checking its location.
+
+    The home directory is expanded and the parent directory is resolved. The file
+    itself may be absent. Nothing is created or changed.
+
+    Args:
+        label: Name of the path, used at the start of each error message.
+
+    Raises:
+        ValueError: When the path is a symlink or reparse point; when a parent
+            component is one (on POSIX a root-owned link inside a directory that is
+            not group or world writable is accepted); when an existing parent
+            component is owned by neither the current user nor root (a system
+            account on Windows), or is group or world writable without being a
+            root-owned sticky directory; when the nearest existing parent is not a
+            directory, is not owned by the current user or is group or world
+            writable; or when the file exists and is not a regular file, is not
+            owned by the current user or grants any group or other access.
+    """
     return _legacy_filesystem.secure_state_path(
         value,
         label,
@@ -351,6 +397,13 @@ def path_is_within(path: Path, parent: Path) -> bool:
 def state_privacy_warnings(
     config_path: Path, store_path: Path, config: dict[str, object]
 ) -> list[str]:
+    """Return warnings for state files that lie inside the configured Obsidian vault.
+
+    Returns:
+        One message when ``config_path`` and one when ``store_path`` is the vault
+        directory or inside it, after resolving the paths. An empty list when
+        ``config`` has no ``vault_path``.
+    """
     return _legacy_filesystem.state_privacy_warnings(
         config_path,
         store_path,
@@ -397,6 +450,18 @@ def replace_file_atomically(source: Path, destination: Path) -> None:
 
 
 def atomic_write(path: Path, content: str, mode: int = 0o600) -> None:
+    """Write ``content`` to ``path`` by renaming a synced temporary file over it.
+
+    The text is written as UTF-8 to a temporary file in the same directory, flushed
+    and synced, has ``mode`` applied (a protected ACL on Windows) and is then
+    renamed over ``path``. The parent directory is synced afterwards where the
+    platform supports that. A missing parent directory is created through
+    ``ensure_private_directory``. The temporary file is removed when a step fails.
+
+    Raises:
+        ValueError: From ``ensure_private_directory``, when the parent of ``path``
+            is not a directory or cannot be made private.
+    """
     _legacy_filesystem.atomic_write(
         path,
         content,
@@ -406,6 +471,7 @@ def atomic_write(path: Path, content: str, mode: int = 0o600) -> None:
 
 
 def _validate_open_lock_descriptor(descriptor: int, lock_path: Path, label: str) -> None:
+    """Require the descriptor to identify the regular file at the lock path."""
     _legacy_filesystem.validate_open_lock_descriptor(
         descriptor,
         lock_path,
@@ -415,6 +481,7 @@ def _validate_open_lock_descriptor(descriptor: int, lock_path: Path, label: str)
 
 
 def _open_existing_lock_descriptor(lock_path: Path, label: str, flags: int) -> int:
+    """Open the verified lock entry. The caller must close the descriptor."""
     return _legacy_filesystem.open_existing_lock_descriptor(
         lock_path,
         label,
@@ -450,6 +517,7 @@ def _wait_for_windows_lock_initialization(
 
 
 def _open_private_lock_descriptor(lock_path: Path, label: str, acquisition_deadline: float) -> int:
+    """Create or reopen a private lock file and return its checked descriptor for locking."""
     return _legacy_filesystem.open_private_lock_descriptor(
         lock_path,
         label,
@@ -462,6 +530,21 @@ def _open_private_lock_descriptor(lock_path: Path, label: str, acquisition_deadl
 def store_lock(
     store_path: Path, timeout_seconds: float = DEFAULT_LOCK_TIMEOUT_SECONDS
 ) -> Iterator[None]:
+    """Hold the exclusive lock file beside ``store_path`` while the block runs.
+
+    The lock file is ``store_path`` with ``.lock`` appended. It is created with
+    mode 0o600 when missing, in a directory created through
+    ``ensure_private_directory``, and it is left in place on exit.
+
+    Args:
+        timeout_seconds: Longest wait for the lock; a negative value counts as 0.
+
+    Raises:
+        TimeoutError: When the lock is not acquired before the timeout.
+        ValueError: When the lock file is a symlink or reparse point, is not a
+            regular file, changes while it is opened or is not owned by the current
+            user.
+    """
     with _legacy_filesystem.store_lock(
         store_path,
         timeout_seconds,
@@ -475,6 +558,16 @@ def load_json(path: Path, default: object) -> object:
 
 
 def load_config(config_path: Path, required: bool = False) -> dict[str, object]:
+    """Return the configuration object stored at ``config_path``.
+
+    Returns:
+        The decoded JSON object, or an empty dict when the file is missing and
+        ``required`` is false.
+
+    Raises:
+        MissingGraphConfig: When the file is missing and ``required`` is true.
+        ValueError: When the file is not valid JSON or is not a JSON object.
+    """
     return _legacy_store.load_config(config_path, required)
 
 
@@ -512,6 +605,13 @@ def default_unconfigured_store_path() -> Path:
 
 
 def resolve_store(args: argparse.Namespace, config: dict[str, object]) -> Path:
+    """Return the checked canonical store path for this command.
+
+    The first value that is set is used: ``args.store``, the configured
+    ``store_path``, then ``default_unconfigured_store_path()``. The result goes
+    through ``secure_state_path``, which raises ``ValueError`` when the location
+    fails its checks.
+    """
     return _legacy_configuration.resolve_store(
         args,
         config,
@@ -551,6 +651,18 @@ def load_graph(store_path: Path) -> dict[str, object]:
 
 
 def save_graph(store_path: Path, graph: dict[str, object]) -> str:
+    """Stamp ``graph`` and write it to ``store_path`` as the canonical JSON file.
+
+    ``graph`` gets the current schema version and a new ``updated_at`` in place
+    and is written through ``atomic_write``. No lock is taken here and the graph
+    is not validated.
+
+    Returns:
+        The SHA-256 hex digest of the written text.
+
+    Raises:
+        ValueError: When ``graph`` is not a dict.
+    """
     if not isinstance(graph, dict):
         raise ValueError(f"Graph at {store_path} must be a JSON object")
     return _legacy_store.save_graph(
@@ -612,6 +724,11 @@ def _legacy_record_service() -> _legacy_mutations.LegacyRecordService:
 
 
 def _legacy_capture_service() -> _legacy_mutations.LegacyCaptureService:
+    """Return a capture service wired to this module's functions as they are now.
+
+    The dependencies are read from this module on every call, so a function that
+    was replaced on the module is the one the service calls.
+    """
     return _legacy_mutations.LegacyCaptureService(
         _legacy_mutations.CaptureDependencies(
             source_tiers=SOURCE_TIERS,
@@ -650,6 +767,7 @@ def _legacy_capture_service() -> _legacy_mutations.LegacyCaptureService:
 
 
 def index_by_id(records: list[dict[str, object]]) -> dict[str, dict[str, object]]:
+    """Index records by nonempty string ID, keeping the last record for each duplicate ID."""
     return _legacy_identity_service().index_by_id(records)
 
 
@@ -672,10 +790,18 @@ def canonical_entity_refs(graph: dict[str, object], refs: Iterable[object]) -> l
 
 
 def resolve_entity_ref(ref: object, local_refs: dict[str, str], graph: dict[str, object]) -> str:
+    """Resolve a local reference, ID, name or alias to its canonical entity ID.
+
+    An ambiguous or unknown reference raises ValueError.
+    """
     return _legacy_identity_service().resolve_entity_ref(ref, local_refs, graph)
 
 
 def source_tier(value: object, fallback: str = "assistant_inference") -> str:
+    """Return the configured source tier, using the fallback for blank input.
+
+    An unrecognized tier raises ValueError.
+    """
     return _legacy_identity_service().source_tier(value, fallback)
 
 
@@ -696,6 +822,10 @@ def upsert_entity(
     observed_at: str,
     incoming_tier: str,
 ) -> tuple[str, bool]:
+    """Create or update an in-memory entity and return its ID and change flag.
+
+    Match explicit identity, registered keys or the scoped name. A redacted match stays redacted.
+    """
     return _legacy_identity_service().upsert_entity(
         graph,
         raw,
@@ -713,6 +843,7 @@ def upsert_relation(
     observed_at: str,
     incoming_tier: str,
 ) -> tuple[str, bool]:
+    """Update a relation by its canonical endpoints and type. Return its ID and change flag."""
     return _legacy_identity_service().upsert_relation(
         graph,
         raw,
@@ -737,6 +868,7 @@ def resolved_entity_refs(
 def record_entity_refs(
     raw: dict[str, object], local_refs: dict[str, str], graph: dict[str, object]
 ) -> list[str]:
+    """Return distinct canonical IDs for the record's entity_refs, resolving packet-local refs."""
     return _legacy_identity_service().record_entity_refs(
         raw,
         local_refs,
@@ -750,6 +882,7 @@ def add_entity_redirect(
     local_refs: dict[str, str],
     source: dict[str, object],
 ) -> tuple[str, bool]:
+    """Record a supported redirect between compatible entities and report whether it changed."""
     return _legacy_identity_service().add_entity_redirect(
         graph,
         raw,
@@ -767,6 +900,10 @@ def upsert_claim_surface(
     key: str,
     context_refs: list[str],
 ) -> tuple[str, bool, bool]:
+    """Find or create a surface for the claim family, key and canonical subjects.
+
+    Return its ID, whether it was created, and whether the input omitted an explicit surface ID.
+    """
     return _legacy_record_service().upsert_claim_surface(
         graph,
         raw,
@@ -784,6 +921,7 @@ def add_observation(
     local_refs: dict[str, str],
     source: dict[str, object],
 ) -> tuple[str, bool]:
+    """Add or corroborate an observation and return its ID and whether it was newly appended."""
     return _legacy_record_service().add_observation(
         graph,
         raw,
@@ -798,6 +936,7 @@ def add_claim(
     local_refs: dict[str, str],
     source: dict[str, object],
 ) -> tuple[str, str]:
+    """Apply a claim to its surface in memory and return the claim ID and disposition."""
     return _legacy_record_service().add_claim(
         graph,
         raw,
@@ -813,6 +952,7 @@ def add_generic_record(
     local_refs: dict[str, str],
     source: dict[str, object],
 ) -> tuple[str, bool]:
+    """Create or update an event, decision, loop or receipt and return its ID and change flag."""
     return _legacy_record_service().add_generic_record(
         graph,
         collection,
@@ -823,6 +963,9 @@ def add_generic_record(
 
 
 def packet_records(packet: dict[str, object], collection: str) -> list[dict[str, object]]:
+    """Return the named packet collection, or an empty list if it is absent.
+
+    Raise ValueError if the collection is not a list of objects or exceeds 500 entries."""
     return _legacy_capture_service().packet_records(packet, collection)
 
 
@@ -849,6 +992,7 @@ def normalize_producer(value: dict[str, object] | None) -> dict[str, str]:
 
 
 def append_journal_entry(graph: dict[str, object], entry: dict[str, object]) -> int:
+    """Append the next hash-chained entry in memory and return its assigned watermark."""
     return _legacy_capture_service().append_journal_entry(graph, entry)
 
 
@@ -862,6 +1006,11 @@ def capture_packet(
     based_on_watermark: int | None = None,
     discovery_kind: str | None = None,
 ) -> dict[str, object]:
+    """Apply a packet to the in-memory graph and return its capture status.
+
+    The caller persists a successful mutation. Duplicate packets leave the graph unchanged.
+    Fingerprint-only mode requires a blank graph.
+    """
     return _legacy_capture_service().capture_packet(
         graph,
         raw_packet,
@@ -896,6 +1045,13 @@ def _validate_query_graph(
 
 
 def _legacy_query_dependencies() -> _legacy_query.LegacyQueryDependencies:
+    """Return the query dependencies wired to this module's functions as they are now.
+
+    Two entries are wrapped. Graph validation raises ``TypeError`` when the
+    validator does not return a bool ``valid`` and a list of string ``errors``.
+    Producer normalization raises ``ValueError`` for a value that is neither
+    ``None`` nor an object.
+    """
     return _legacy_query.LegacyQueryDependencies(
         collections=COLLECTIONS,
         normalize_space=normalize_space,
@@ -974,6 +1130,7 @@ def record_text(
     record: dict[str, object],
     entities: dict[str, dict[str, object]],
 ) -> str:
+    """Build a normalized search line from record fields, identity keys and referenced entities."""
     return _legacy_query.record_text(
         kind,
         record,
@@ -991,6 +1148,7 @@ def timestamp_rank(value: str) -> float:
 
 
 def recall_record(record: dict[str, object], mode: str) -> dict[str, object]:
+    """Return a visibility-filtered record copy for the requested recall mode."""
     return _legacy_query.recall_record(
         record,
         mode,
@@ -1058,6 +1216,7 @@ def _create_recall_index(
     index_path: Path,
     canonical_digest: str,
 ) -> dict[str, object]:
+    """Publish a replacement SQLite index bound to the validated graph's digest and watermark."""
     return _legacy_query_index.create_recall_index(
         graph,
         index_path,
@@ -1088,6 +1247,7 @@ def ensure_recall_index(
     timeout_seconds: float = DEFAULT_LOCK_TIMEOUT_SECONDS,
     force: bool = False,
 ) -> dict[str, object]:
+    """Reuse a matching healthy index or rebuild under the index lock from the reloaded store."""
     return _legacy_query_index.ensure_recall_index(
         graph,
         store_path,
@@ -1287,6 +1447,11 @@ def _projection_relation_visible_in_mode(
 
 
 def _projection_dependencies() -> _v3_projection.ProjectionDependencies:
+    """Return the policy and helpers the version-3 projection renderer needs.
+
+    Graph validation is wrapped so that a graph that is not an object is reported
+    as invalid with one error instead of being passed to the validator.
+    """
     return _v3_projection.ProjectionDependencies(
         collections=COLLECTIONS,
         max_projection_path_length=MAX_PROJECTION_PATH_LENGTH,
@@ -1311,6 +1476,10 @@ def _projection_text_hooks() -> _v3_projection.ProjectionTextHooks:
 
 
 def _projection_build_hooks() -> _v3_projection.ProjectionBuildHooks:
+    """Return this module's note-rendering hooks for the version-3 note builder.
+
+    The hooks are read from this module on every call.
+    """
     return _v3_projection.ProjectionBuildHooks(
         frontmatter=frontmatter,
         markdown_literal=markdown_literal,
@@ -1353,6 +1522,7 @@ def note_path(folder: str, record: _v3_projection.ProjectionRecord, label: str) 
 
 
 def assert_unique_projection_paths(paths: Iterable[str]) -> None:
+    """Reject overlong paths or paths colliding after NFC normalization and case folding."""
     _v3_projection.assert_unique_projection_paths(
         paths,
         max_path_length=_projection_dependencies().max_projection_path_length,
@@ -1445,6 +1615,11 @@ def loop_base_file(folder: str) -> str:
 
 
 def _legacy_projection_service() -> _legacy_projection.LegacyProjectionService:
+    """Return a projection service wired to this module's functions and limits.
+
+    The dependencies are read from this module on every call, so a function or
+    constant that was replaced on the module is the one the service uses.
+    """
     return _legacy_projection.LegacyProjectionService(
         _legacy_projection.ProjectionDependencies(
             generated_projection_dirs=GENERATED_PROJECTION_DIRS,
@@ -1492,14 +1667,29 @@ def _legacy_projection_service() -> _legacy_projection.LegacyProjectionService:
 
 
 def assert_trusted_directory_chain(path: Path, label: str) -> None:
+    """Require the directory and its ancestors to satisfy the legacy projection path policy."""
     return _legacy_projection_service().assert_trusted_directory_chain(path, label)
 
 
 def ensure_projection_target(vault: Path, root_name: str) -> Path:
+    """Return the resolved projection root ``vault/root_name`` after checking it.
+
+    Nothing is created; the root itself may be absent.
+
+    Raises:
+        ValueError: When ``root_name`` is not a single directory name of 1 to 80
+            characters (ASCII letters, digits, space, underscore, dot or hyphen,
+            starting with a letter or digit); when the vault is not an existing
+            directory owned by the current user or fails
+            ``assert_trusted_directory_chain``; or when the root is a symlink or
+            reparse point, does not resolve to a child of the vault, exists but is
+            not a directory, or exists and is not owned by the current user.
+    """
     return _legacy_projection_service().ensure_projection_target(vault, root_name)
 
 
 def safe_projection_path(root: Path, relative: str) -> Path:
+    """Resolve a relative projection path and refuse redirecting components or escapes."""
     return _legacy_projection_service().safe_projection_path(root, relative)
 
 
@@ -1580,6 +1770,10 @@ def _project_graph_locked(
     canonical_store_schema_version: str | None = None,
     projection_payload_schema_version: str | None = None,
 ) -> dict[str, object]:
+    """Publish owned notes and their signed manifest under the caller's projection lock.
+
+    A newer manifest can yield a stale-projection result without modifying the vault.
+    """
     return _legacy_projection_service()._project_graph_locked(
         graph,
         vault,
@@ -1607,6 +1801,22 @@ def project_graph(
     canonical_store_schema_version: str | None = None,
     projection_payload_schema_version: str | None = None,
 ) -> dict[str, object]:
+    """Validate ``graph`` and publish its Obsidian projection under the lock.
+
+    Generated notes are written below ``vault/root_name``, files this root owns
+    that are no longer generated are deleted and a signed manifest is written.
+
+    Returns:
+        The projection result with status ``projected``, or
+        ``stale_projection_skipped`` when the existing manifest is ahead of the
+        graph and ``force_current_digest`` was not given.
+
+    Raises:
+        ValueError: When the graph is invalid, the target fails
+            ``ensure_projection_target`` or the projection is refused.
+        TimeoutError: When the projection lock is not acquired within
+            ``timeout_seconds``.
+    """
     return _legacy_projection_service().project_graph(
         graph,
         vault,
@@ -1632,6 +1842,19 @@ def project_latest_from_store(
     timeout_seconds: float = DEFAULT_LOCK_TIMEOUT_SECONDS,
     force_current_digest: str | None = None,
 ) -> dict[str, object]:
+    """Load the stored graph under the projection lock and publish its projection.
+
+    The store file is read after the projection lock is acquired; the store lock
+    is not taken. The SHA-256 digest of the file is used as the graph digest.
+    Publication then works as in ``project_graph``.
+
+    Raises:
+        MissingGraphStore: When ``store_path`` does not exist.
+        ValueError: When the stored graph is invalid, the target fails
+            ``ensure_projection_target`` or the projection is refused.
+        TimeoutError: When the projection lock is not acquired within
+            ``timeout_seconds``.
+    """
     return _legacy_projection_service().project_latest_from_store(
         store_path,
         vault,
@@ -1722,6 +1945,7 @@ def configure(
 def _configure_locked(
     args: argparse.Namespace, config_path: Path
 ) -> _legacy_configuration.ConfigurationOutcome:
+    """Apply configuration changes while the caller holds the config lock."""
     return _legacy_configuration.configure_locked(
         args,
         config_path,
@@ -1758,6 +1982,13 @@ def _legacy_maintenance_dependencies() -> _legacy_maintenance.MaintenanceDepende
 
 
 def redact_payload(record: dict[str, object], *, include_identity: bool) -> None:
+    """Tombstone ``record`` in place, stamping it with this module's clock.
+
+    Text fields become ``[redacted]``, aliases and identity keys are emptied and
+    the record is marked redacted and inactive; ``legacy_maintenance.redact_payload``
+    lists the fields. ``include_identity`` is ignored: identity text is redacted in
+    both cases.
+    """
     _legacy_maintenance.redact_payload(
         record,
         include_identity=include_identity,
@@ -1766,6 +1997,10 @@ def redact_payload(record: dict[str, object], *, include_identity: bool) -> None
 
 
 def redact_record(graph: dict[str, object], record_id: str) -> dict[str, object]:
+    """Tombstone the record and associated evidence in memory and report the affected IDs.
+
+    The caller journals and persists any change. An unknown record ID raises ValueError.
+    """
     return _legacy_maintenance.redact_record(
         graph,
         record_id,
@@ -1774,6 +2009,10 @@ def redact_record(graph: dict[str, object], record_id: str) -> dict[str, object]
 
 
 def resolve_loop(graph: dict[str, object], loop_id: str, resolution: str) -> dict[str, object]:
+    """Record the resolution on the in-memory loop and report whether it changed.
+
+    An unknown or redacted loop raises ValueError. The caller journals and persists the change.
+    """
     return _legacy_maintenance.resolve_loop(
         graph,
         loop_id,
@@ -1792,6 +2031,7 @@ def mutation_journal(
     discovery_kind: str | None = None,
     details: dict[str, object] | None = None,
 ) -> int:
+    """Append a non-capture mutation and return its assigned watermark in the in-memory graph."""
     return _legacy_maintenance.mutation_journal(
         graph,
         action,
@@ -1812,10 +2052,17 @@ class JSONArgumentParser(argparse.ArgumentParser):
     """Raise parse failures so the CLI can preserve its JSON contract."""
 
     def error(self, message: str) -> NoReturn:
+        """Raise CLIArgumentError so the command dispatcher can return a JSON error."""
         raise CLIArgumentError(message)
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Build the command-line parser with the version-3 and version-4 subcommands.
+
+    The parser is a ``JSONArgumentParser``, so a parse failure raises
+    ``CLIArgumentError`` instead of exiting. Its description is this module's
+    docstring.
+    """
     # Import lazily to preserve the v4 integration cycle and legacy import surface.
     import knowledge_graph_v4_cli
 
@@ -1834,6 +2081,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def read_packet(path: str) -> dict[str, object]:
+    """Read one bounded UTF-8 JSON-object packet from the named file, or from stdin for '-'."""
     return _legacy_cli.read_packet(
         path,
         stdin=sys.stdin.buffer,
@@ -1842,6 +2090,7 @@ def read_packet(path: str) -> dict[str, object]:
 
 
 def producer_from_args(args: argparse.Namespace) -> dict[str, str]:
+    """Return normalized producer, task and run identifiers supplied on the command line."""
     return normalize_producer(
         {
             "agent_id": getattr(args, "producer_agent_id", None),
@@ -1853,6 +2102,7 @@ def producer_from_args(args: argparse.Namespace) -> dict[str, str]:
 
 
 def require_current_graph_schema(stored_version: str) -> None:
+    """Refuse writes to a graph whose stored schema differs from the current graph schema."""
     _legacy_cli.require_current_graph_schema(
         stored_version,
         current_version=GRAPH_SCHEMA_VERSION,
@@ -1890,6 +2140,7 @@ def index_status(
 
 
 def ensure_latest_recall_index(store_path: Path, timeout_seconds: float) -> dict[str, object]:
+    """Refresh the recall index and recheck the canonical digest across up to three attempts."""
     return _legacy_coordination.ensure_latest_recall_index(
         store_path,
         timeout_seconds,
@@ -1902,6 +2153,7 @@ def maybe_project_latest(
     config: dict[str, object],
     store_path: Path,
 ) -> dict[str, object] | None:
+    """Publish the latest stored graph when projection is requested, otherwise return None."""
     return _legacy_coordination.maybe_project_latest(
         args,
         config,

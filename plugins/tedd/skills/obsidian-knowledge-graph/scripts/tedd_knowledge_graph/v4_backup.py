@@ -75,6 +75,8 @@ class FileDigest(Protocol):
 
 
 class JsonDumper(Protocol):
+    """Call shape of the JSON serializer that renders the backup manifest as text."""
+
     def __call__(
         self,
         value: object,

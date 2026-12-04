@@ -1,4 +1,23 @@
-"""Typed filesystem and publication service for legacy projections."""
+"""Typed filesystem and publication service for legacy projections.
+
+``LegacyProjectionService`` publishes the generated Obsidian notes of a graph
+into one projection root inside a vault. It checks the vault and root paths
+for links, ownership and permissions, marks every generated file with a keyed
+ownership marker, records the generated files in a signed manifest, and
+refuses to overwrite or delete a file that does not carry this root's proof.
+It also handles the saved-source preview copies under ``20 Evidence``: it
+lists them, keeps owner edits when they are refreshed and removes unchanged
+copies on cleanup.
+
+The service does not render notes: ``build_projection_notes`` and every
+platform helper arrive through ``ProjectionDependencies``. It does not take
+the canonical store lock.
+
+Entry points on the service: ``project_graph``, ``project_latest_from_store``,
+``projection_lock``, ``ensure_projection_target``,
+``source_preview_inventory``, ``source_preview_cleanup_refs`` and
+``clear_source_previews_locked``.
+"""
 
 from __future__ import annotations
 
@@ -79,6 +98,17 @@ class LegacyProjectionService:
         self.dependencies = dependencies
 
     def assert_trusted_directory_chain(self, path: Path, label: str) -> None:
+        """Check that ``path`` and every ancestor is a directory with a trusted owner.
+
+        Args:
+            label: Name of the path, used at the start of each error message.
+
+        Raises:
+            ValueError: When the resolved path or one of its ancestors is not a
+                directory, is owned by neither the current user nor root (a system
+                account on Windows), or is group or world writable without being a
+                root-owned sticky directory or a trusted Windows volume root.
+        """
         resolved = path.resolve()
         for candidate in (resolved, *resolved.parents):
             candidate_stat = candidate.stat()
@@ -100,6 +130,19 @@ class LegacyProjectionService:
                 raise ValueError(f"{label} or its ancestry is group/world writable: {candidate}")
 
     def ensure_projection_target(self, vault: Path, root_name: str) -> Path:
+        """Return the resolved projection root ``vault/root_name`` after checking it.
+
+        Nothing is created; the root itself may be absent.
+
+        Raises:
+            ValueError: When ``root_name`` is not a single directory name of 1 to 80
+                characters (ASCII letters, digits, space, underscore, dot or hyphen,
+                starting with a letter or digit); when the vault is not an existing
+                directory owned by the current user or fails
+                ``assert_trusted_directory_chain``; or when the root is a symlink or
+                reparse point, does not resolve to a child of the vault, exists but is
+                not a directory, or exists and is not owned by the current user.
+        """
         if (
             not root_name
             or root_name in {".", ".."}
@@ -126,6 +169,13 @@ class LegacyProjectionService:
         return root
 
     def safe_projection_path(self, root: Path, relative: str) -> Path:
+        """Return the resolved path of ``relative`` inside ``root``, or refuse it.
+
+        Raises:
+            ValueError: When ``relative`` is absolute, empty or contains ``..``; when
+                a component of the path below ``root`` is a symlink or reparse point;
+                or when the resolved path is not inside ``root``.
+        """
         relative_path = Path(relative)
         if relative_path.is_absolute() or not relative_path.parts or ".." in relative_path.parts:
             raise ValueError(f"Unsafe projection path: {relative}")
@@ -140,6 +190,10 @@ class LegacyProjectionService:
         return resolved
 
     def generated_projection_path(self, relative: str) -> bool:
+        """Return whether the name fits the dashboard, generated note, base, or preview layout.
+
+        Recognition checks path syntax only. Publication checks file ownership separately.
+        """
         path = Path(relative)
         if relative == "00 Dashboard.md":
             return True
@@ -167,6 +221,10 @@ class LegacyProjectionService:
         return f"{stem}-{token}.png"
 
     def _binary_is_owned(self, path: Path, manifest_key: str, root_id: str, relative: str) -> bool:
+        """Check whether preview bytes match the length and root-bound name at this path.
+
+        Return false for an invalid name, mismatched bytes, or an OS or value error.
+        """
         match = _BINARY_PATH.fullmatch(relative)
         if match is None:
             return False
@@ -184,6 +242,12 @@ class LegacyProjectionService:
     def _validated_binaries(
         self, binaries: Mapping[str, bytes] | None, manifest_key: str, root_id: str
     ) -> dict[str, bytes]:
+        """Copy the preview batch and check its root-bound names, PNG bytes, and size limits.
+
+        Raises:
+            ValueError: If a preview fails its binding or format check, or if a per-file
+                or batch limit is exceeded.
+        """
         prepared = dict(binaries or {})
         if len(prepared) > MAX_PREVIEW_FILES:
             raise ValueError("Preview batch exceeds the file limit")
@@ -213,6 +277,15 @@ class LegacyProjectionService:
         canonical_store_schema_version: str | None = None,
         projection_payload_schema_version: str | None = None,
     ) -> str:
+        """Return the HMAC-SHA256 signature over a projection manifest's signed fields.
+
+        The signature is keyed with ``manifest_key`` and covers the schema version,
+        root ID, mode and sorted generated-file list. For a schema version other than
+        ``v2`` it also covers the graph schema version, graph watermark, graph digest
+        and content hashes. For a version other than ``v2`` and ``v3`` it adds the
+        canonical store and projection payload schema versions; each of them falls
+        back to the service's graph schema version when not given.
+        """
         payload_data: JsonObject = {
             "schema_version": schema_version,
             "root_id": root_id,
@@ -255,6 +328,10 @@ class LegacyProjectionService:
         return hmac.new(manifest_key.encode("utf-8"), payload, hashlib.sha256).hexdigest()
 
     def projection_file_marker(self, manifest_key: str, root_id: str, relative: str) -> str:
+        """Sign the marker version, root ID, and relative path with the manifest key.
+
+        Return a property for a base file or an HTML comment for other paths.
+        """
         payload = json.dumps(
             {
                 "schema_version": self.dependencies.projection_marker_version,
@@ -272,6 +349,11 @@ class LegacyProjectionService:
     def marked_projection_content(
         self, manifest_key: str, root_id: str, relative: str, content: str
     ) -> str:
+        """Add the ownership marker to a base or note and end the text with a newline.
+
+        Prepend the marker for a base. For a note containing the presentation marker,
+        bind a trailer to the body digest as well as the root and relative path.
+        """
         marker = self.dependencies.projection_file_marker(manifest_key, root_id, relative)
         if Path(relative).suffix == ".base":
             # Obsidian's Bases serializer places unknown top-level properties first.
@@ -296,6 +378,10 @@ class LegacyProjectionService:
     def _source_text_is_owned(
         self, path: Path, manifest_key: str, root_id: str, relative: str
     ) -> bool:
+        """Check a bounded read of the note against its authenticated source-content markers.
+
+        Return false if ownership cannot be verified or the read raises an OS or value error.
+        """
         try:
             payload = source_files.read_bytes(path, MAX_PREVIEW_FILE_BYTES)
             return self._source_text_body(payload, manifest_key, root_id, relative) is not None
@@ -428,6 +514,10 @@ class LegacyProjectionService:
 
     @staticmethod
     def _source_preview_reference(body: str) -> SourceRef:
+        """Parse the single archived-reference line in a source preview note.
+
+        Raise ValueError if the inventory line is missing or appears more than once.
+        """
         exact = [
             line.removeprefix("- Exact archived reference: ")
             for line in body.splitlines()
@@ -614,6 +704,16 @@ class LegacyProjectionService:
     def projection_file_is_owned(
         self, path: Path, manifest_key: str, root_id: str, relative: str
     ) -> bool:
+        """Return whether a projection file carries this root's ownership proof.
+
+        A ``.png`` has to match its content-bound preview path. A file with a
+        source-content trailer, and any note under ``20 Evidence/source-``, has to
+        equal its marked content byte for byte. Every other file is owned when the
+        marker expected for ``manifest_key``, ``root_id`` and ``relative`` is one of
+        the lines in its first or last ``projection_marker_tail_bytes`` bytes; a
+        ``.base`` file may carry it as a ``# codex-generated:`` comment instead. A
+        file that cannot be read is not owned.
+        """
         if Path(relative).suffix == ".png":
             return self._binary_is_owned(path, manifest_key, root_id, relative)
         try:
@@ -644,6 +744,11 @@ class LegacyProjectionService:
         )
 
     def load_projection_manifest(self, path: Path) -> JsonObject | None:
+        """Read a bounded UTF-8 JSON manifest, returning None if the path does not exist.
+
+        Raises:
+            ValueError: If the file exceeds the size limit or fails JSON object validation.
+        """
         if not path.exists():
             return None
         with path.open("rb") as handle:
@@ -659,6 +764,14 @@ class LegacyProjectionService:
     def recoverable_unmanifested_projection(
         self, root: Path, manifest_key: str, root_id: str
     ) -> bool:
+        """Return whether a root without a manifest is a partial projection of this root.
+
+        True only when the root holds the dashboard file or at least one generated
+        folder, and every entry is one of: the dashboard file with this root's
+        ownership proof; a generated folder whose entries are all owned generated
+        files; or the ``40 Review Actions`` folder. A link, any other entry, an
+        unowned file or more entries than the limits allow gives false.
+        """
         partial_artifact = False
         entry_count = 0
         for entry in root.iterdir():
@@ -709,6 +822,11 @@ class LegacyProjectionService:
         root_name: str,
         timeout_seconds: float = 120.0,
     ) -> Iterator[None]:
+        """Hold the root's projection lock in the resolved vault for the duration of the block.
+
+        Raises:
+            TimeoutError: If the lock remains busy at the acquisition deadline.
+        """
         vault = vault.expanduser().resolve()
         lock_path = vault / f".{root_name}.codex-projection.lock"
         deadline = time.monotonic() + max(0.0, timeout_seconds)
@@ -744,6 +862,21 @@ class LegacyProjectionService:
         canonical_store_schema_version: str | None,
         projection_payload_schema_version: str | None,
     ) -> _ProjectionContext:
+        """Check the projection request and create the root directory when missing.
+
+        Returns:
+            The context of one projection run: the resolved root, the root ID (as
+            given, or derived from the root path), the graph digest (as given, or
+            computed from the graph), the requested force digest, the schema versions
+            and the manifest path.
+
+        Raises:
+            ValueError: When ``mode`` is neither ``review_safe`` nor
+                ``operator_full``; the manifest key is shorter than 32 characters; the
+                target fails ``ensure_projection_target``; ``force_current_digest`` is
+                given and differs from the graph digest; or the root is not empty, has
+                no manifest file and is not a recoverable partial projection.
+        """
         if mode not in {"review_safe", "operator_full"}:
             raise ValueError("Projection mode must be review_safe or operator_full")
         if len(manifest_key) < 32:
@@ -799,6 +932,24 @@ class LegacyProjectionService:
         manifest_key: str,
         context: _ProjectionContext,
     ) -> _PriorProjection:
+        """Load and authenticate the manifest of the previous projection, if there is one.
+
+        No file is changed here.
+
+        Returns:
+            The previously generated files with their content hashes; an empty result
+            when there is no manifest. When the manifest's graph watermark is above
+            the graph's committed watermark and no force digest was given,
+            ``stale_result`` holds the ``stale_projection_skipped`` response to return
+            instead of projecting.
+
+        Raises:
+            ValueError: When the manifest cannot be loaded as a JSON object within the
+                size limit; a manifest field has the wrong type; the file list is
+                longer than ``max_projection_files``, has duplicates or an oversized
+                path; the manifest belongs to a different root ID; or its signature
+                does not match.
+        """
         prior_manifest = self.dependencies.load_projection_manifest(context.manifest_path)
         if prior_manifest is None:
             return _PriorProjection([], None)
@@ -897,6 +1048,11 @@ class LegacyProjectionService:
         mode: str,
         root: Path,
     ) -> dict[str, str]:
+        """Build notes for a prevalidated graph and set the projection root's private mode.
+
+        Raise ValueError if the root still grants group or other permissions, or the
+        number of generated notes exceeds the file limit.
+        """
         notes = self.dependencies.build_projection_notes(
             graph, mode, root_name, skip_validation=True
         )
@@ -914,6 +1070,21 @@ class LegacyProjectionService:
         manifest_key: str,
         root_id: str,
     ) -> set[str]:
+        """Return the generated files on disk that this root owns, refusing strangers.
+
+        The dashboard file and every generated folder are scanned, and each file
+        listed in the prior manifest that still exists is checked. Generated folders
+        found on disk have mode 0o700 applied.
+
+        Raises:
+            ValueError: When a scanned path or entry is a symlink or reparse point; a
+                generated folder is not private afterwards or holds more entries than
+                ``max_projection_dir_entries``; the dashboard path exists and is not a
+                regular file; a generated folder holds something that is not a file,
+                a file with an unexpected name or a file without this root's ownership
+                proof; or the manifest lists a path that is not a generated path or a
+                file that no longer carries the proof.
+        """
         owned_files: set[str] = set()
         scan_paths = [
             root / "00 Dashboard.md",
@@ -983,6 +1154,18 @@ class LegacyProjectionService:
         notes: dict[str, str],
         binaries: dict[str, bytes],
     ) -> _PublicationPlan:
+        """Build the marked file contents, their hashes and the signed manifest text.
+
+        Each note gets its ownership marker. The hashes are SHA-256 over the marked
+        text as UTF-8 and over each preview binary. The manifest lists the generated
+        files and hashes with the root ID, mode, schema versions, graph watermark and
+        graph digest, and is signed with ``manifest_key``. Nothing is written here.
+
+        Raises:
+            ValueError: When there are more generated files than
+                ``max_projection_files`` or the manifest text is larger than
+                ``max_manifest_bytes``.
+        """
         desired_contents = {
             relative: self.dependencies.marked_projection_content(
                 manifest_key, context.root_id, relative, content
@@ -1044,6 +1227,29 @@ class LegacyProjectionService:
         guarded_hashes: Mapping[str, tuple[tuple[int, int], str]],
         recovery: PreviewRecovery | None = None,
     ) -> _PublicationCounts:
+        """Delete stale owned files, write the planned files and then the manifest.
+
+        In this order: owned files that are no longer planned are deleted; each note
+        is written unless the file on disk already has the planned hash; preview
+        binaries that are missing are written; ``40 Review Actions/README.md`` is
+        created when absent; the manifest is written last.
+
+        When source previews are involved, a file with a verified hash is replaced or
+        deleted through the guarded mutation (``recovery.mutate`` when ``recovery`` is
+        given) and the other files are written through ``source_files``. Otherwise
+        notes go through ``atomic_write`` and deletions through ``unlink``.
+
+        Returns:
+            The numbers of written, unchanged and deleted files; the README and the
+            manifest are not counted.
+
+        Raises:
+            ValueError: When an owned file no longer carries its ownership proof or a
+                verified file changed since verification; a guarded replacement or
+                deletion is refused; a planned path exists without being owned; a
+                preview copy on disk is unowned or edited; or a written note, the
+                README or the manifest is not private afterwards.
+        """
         source_affected = (
             bool(guarded_hashes)
             or any(relative.startswith("20 Evidence/source-") for relative in plan.desired_hashes)
@@ -1052,6 +1258,11 @@ class LegacyProjectionService:
         mutate = recovery.mutate if recovery is not None else source_files.mutate_owned_preview
 
         def check_unchanged(destination: Path, relative: str) -> bytes | None:
+            """Recheck ownership and any guarded content digest before changing a destination.
+
+            Return the guarded bytes, or None for a path without a guarded digest. Raise
+            ValueError on an ownership or digest mismatch.
+            """
             if relative in owned_files and not self.dependencies.projection_file_is_owned(
                 destination, manifest_key, context.root_id, relative
             ):
@@ -1212,6 +1423,18 @@ class LegacyProjectionService:
         binaries: Mapping[str, bytes] | None = None,
         recovery: PreviewRecovery | None = None,
     ) -> JsonObject:
+        """Run one projection; the projection lock is not taken here.
+
+        The preview binaries are checked, the request and the prior manifest are
+        validated, the notes are built, the owned files are scanned and the result is
+        published. The graph is not validated here.
+
+        Returns:
+            The ``projected`` result with the root, mode, graph watermark, file counts
+            and schema versions. When the prior manifest is ahead of the graph and no
+            force digest was given, the ``stale_projection_skipped`` result instead;
+            no file is written or deleted in that case.
+        """
         prepared = self._validated_binaries(binaries, manifest_key, root_id or "")
         context = self._prepare_projection_context(
             graph,
@@ -1267,6 +1490,21 @@ class LegacyProjectionService:
         canonical_store_schema_version: str | None = None,
         projection_payload_schema_version: str | None = None,
     ) -> JsonObject:
+        """Validate ``graph`` and publish its projection under the projection lock.
+
+        Generated notes are written below ``vault/root_name``, files this root owns
+        that are no longer generated are deleted and a signed manifest is written.
+
+        Returns:
+            The result of ``_project_graph_locked``: status ``projected`` or
+            ``stale_projection_skipped``.
+
+        Raises:
+            ValueError: When the graph is invalid, the target fails
+                ``ensure_projection_target`` or the projection is refused.
+            TimeoutError: When the projection lock is not acquired within
+                ``timeout_seconds``.
+        """
         validation = self.dependencies.validate_graph(graph)
         if not validation["valid"]:
             raise ValueError(

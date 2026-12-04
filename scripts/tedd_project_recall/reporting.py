@@ -1,4 +1,10 @@
-"""Deterministic, payload-free aggregation for the project recall lab."""
+"""Recall scores, observed timings and run qualification for synthetic projects.
+
+build_report groups measured deliveries by arm and budget, compares their sizes
+with each authored full project, and evaluates run qualification. The caller
+supplies observations and store-state checks. reproducibility_metadata identifies
+the catalog and environment, and evaluator_digest covers both lab instruments.
+"""
 
 from __future__ import annotations
 
@@ -134,7 +140,7 @@ def _mapping(value: object) -> Mapping[str, object]:
 
 
 def _measured(item: DeliveryObservation) -> dict[str, object]:
-    """Return everything one read was measured to deliver, without its timing."""
+    """Select the delivery measurements used for repetition checks and the semantic digest."""
 
     records = item.records
     return {
@@ -167,10 +173,10 @@ def _encoded(value: object) -> str:
 
 
 def _identical_repetitions(observations: Sequence[DeliveryObservation]) -> bool:
-    """Check that every repetition of a case measured exactly the same delivery.
+    """Compare the selected measurements for repetitions of each case in one arm and budget.
 
-    Record order, section content, and every score must match.  Comparing IDs
-    alone would pass a section item whose text changed under the same ID.
+    These include record order, the reserved-section digest and the total hard
+    violation count. The individual counts contributing to that total can differ.
     """
 
     by_case: dict[str, set[str]] = defaultdict(set)
@@ -217,6 +223,13 @@ def _aggregate(
     budget: Budget,
     critical_cases: frozenset[str],
 ) -> dict[str, object]:
+    """Summarize one read arm and budget against the full context of each project.
+
+    Supply at least one matching observation and a full-context reference keyed by
+    case ID for each first repetition. Repetition zero supplies the case rows,
+    recall scores, exposure counts, and size comparisons. Determinism and latency
+    use all matching repetitions.
+    """
     measured = [
         item
         for item in observations
@@ -364,7 +377,7 @@ def _select(
 
 
 def _route(arm_id: str, first: Sequence[DeliveryObservation]) -> dict[str, object]:
-    """Summarize one arm at the default budget, oversized cases apart from controls."""
+    """Summarize the default-budget arm by whether the required records lie outside recall."""
 
     outside = [item for item in first if item.placement == "outside_recall"]
     controls = [item for item in first if item.placement != "outside_recall"]

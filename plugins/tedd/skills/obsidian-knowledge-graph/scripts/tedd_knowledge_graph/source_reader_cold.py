@@ -1,4 +1,11 @@
-"""Stopped-compatible private authority for the reviewed Mac reader profile."""
+"""Stopped-compatible private authority for the reviewed Mac reader profile.
+
+load_mac_cold_entitlement loads the profile's enrollment while its socket may
+be absent. The caller holds profile_locked across receipt reconciliation,
+owner-journal checks and startup. MacColdEntitlement.ensure_ready can start
+the enrolled profile and returns a MacColdSession for checking its running
+state again before use. The reader host owns container jobs and cleanup.
+"""
 
 from __future__ import annotations
 
@@ -101,6 +108,12 @@ def profile_locked(
 def _profile_locked(
     root: Path, profile: str, deadline: float, cancelled: Event | None
 ) -> Iterator[None]:
+    """Hold the dedicated profile's existing exclusive lock for the context body.
+
+    Wait for both the process-local guard and the file lock within the monotonic
+    deadline, observing cancellation. Check that the path still names the opened
+    lock before yielding. Release the reservation when the context exits.
+    """
     _active(deadline, cancelled)
     if profile != "colima-tedd-reader-spike" or root.name != profile.removeprefix("colima-"):
         raise SourceArchiveError("capability_unavailable")
@@ -202,6 +215,13 @@ def _inventory(
     runtime: ReaderRuntime,
     docker_directory: Path,
 ) -> None:
+    """Check the cold manifest's persistent paths, file kinds and required digests.
+
+    Static files need content digests. Mutable disks and the single hash-named
+    cache file use identity records without digests. Live sockets, the generated
+    ISO and SSH configuration are handled outside this inventory. A duplicate
+    or unexpected entry raises SourceArchiveError with code ``source_corrupt``.
+    """
     directories, static, mutable = _layout_paths(root, lima_home, profile, runtime)
     instance, _ = _profile_parts(root, lima_home, profile)
     profile_root = _profile_root(root, profile, runtime)
@@ -281,6 +301,12 @@ def _owners(
     root: Path,
     selected: ReaderRuntime,
 ) -> tuple[str, tuple[ReaderRuntime, ...]]:
+    """Read the profile roster and return its generation and owners in state-root order.
+
+    Require one to sixteen owners including the selected runtime. All share
+    the selected executable, socket, daemon and image, with unique owner IDs
+    and state roots. The roster must already be sorted by state-root path.
+    """
     try:
         roster = object_fields(
             parse_json(source_files.read_bytes(path, 32 * 1024), maximum_bytes=32 * 1024),
@@ -363,6 +389,13 @@ class ProfileOwners:
         _active(deadline, cancelled)
 
     def read_receipt(self, deadline: float, cancelled: Event | None) -> dict[str, object]:
+        """Return the startup receipt after checking the roster and the named owner.
+
+        Require the current cutover generation, enrolled roster and entitlement
+        digests, and the owner's runtime identifiers. Idle receipts carry no
+        attempt. Starting receipts carry a canonical UUID. Identity or phase
+        mismatches raise SourceArchiveError with code ``source_unavailable``.
+        """
         self.check_roster(deadline, cancelled)
         try:
             receipt = object_fields(
@@ -438,6 +471,14 @@ class ProfileOwners:
 
 @dataclass(frozen=True, repr=False)
 class MacColdEntitlement:
+    """Enrollment for resuming and checking a private Colima reader profile.
+
+    The enrollment pins the persistent files, tools, owner roster and expected
+    generated configuration. Under the caller's profile lock, ensure_ready may
+    resume a stopped profile and journal that attempt. Qualification of a
+    running session uses the state observed after startup.
+    """
+
     runtime: ReaderRuntime
     private_runtime_root: Path
     lima_home: Path
@@ -463,6 +504,7 @@ class MacColdEntitlement:
     manifest_path: Path
 
     def profile_authority(self) -> ProfileOwners:
+        """Return the profile reservation and receipt authority derived from this enrollment."""
         return ProfileOwners(
             _profile_root(self.private_runtime_root, self.profile, self.runtime),
             self.private_runtime_root,
@@ -626,6 +668,12 @@ class MacColdEntitlement:
             raise SourceArchiveError("source_unavailable")
 
     def _write_receipt(self, phase: str, attempt: str | None) -> None:
+        """Replace the profile startup receipt with this enrollment's owner and attempt.
+
+        Callers hold the profile reservation. They record starting with a new
+        attempt UUID before launch and idle with no attempt after verification.
+        An OS write error becomes SourceArchiveError with code ``source_unavailable``.
+        """
         record = {**self._idle_receipt(), "phase": phase, "attempt": attempt}
         try:
             source_files.write_bytes(self._receipt_path(), encode(record), overwrite=True)
@@ -677,6 +725,13 @@ class MacColdEntitlement:
         }
 
     def _record(self, deadline: float, cancelled: Event | None) -> dict[str, object]:
+        """Query limactl and return its validated record for the enrolled profile.
+
+        Accept Running or Stopped after checking the instance, VM resources,
+        effective configuration and network. A failed command raises
+        SourceArchiveError with code ``source_unavailable``. An unsupported
+        instance configuration raises it with ``capability_unavailable``.
+        """
         _active(deadline, cancelled)
         result = run_bounded(
             (str(self.limactl.path), "list", "--json", self.profile),
@@ -722,6 +777,13 @@ class MacColdEntitlement:
         return record
 
     def _context(self, *, running: bool) -> None:
+        """Check Docker's generated context tree for the expected profile state.
+
+        Tighten permissions on recognized directories and metadata as needed.
+        A stopped profile may have no context tree or empty metadata. A running
+        profile requires its sole context to describe this profile's Unix socket.
+        If present, the TLS directory must be empty.
+        """
         context_root = self.docker_directory / "contexts"
         if not context_root.exists() and not context_root.is_symlink():
             if running:
@@ -777,7 +839,13 @@ class MacColdEntitlement:
             raise SourceArchiveError("source_unavailable")
 
     def ensure_ready(self, deadline: float, cancelled: Event | None) -> MacColdSession:
-        """Resume only the reviewed stopped instance; caller holds profile authority."""
+        """Return a qualified session for the enrolled profile under the caller's lock.
+
+        Require idle startup and owner journals. If the profile is stopped,
+        record the attempt before starting it and clear the receipt only after
+        qualification and a fresh journal check. An already running profile is
+        qualified in place.
+        """
 
         _active(deadline, cancelled)
         try:
@@ -838,6 +906,13 @@ class MacColdEntitlement:
         return session
 
     def _snapshot(self, deadline: float, cancelled: Event | None) -> ColdSnapshot:
+        """Measure the running profile so a session can detect changes on its next check.
+
+        This may tighten permissions on generated files and directories. Validate
+        the persistent enrollment, Docker context, SSH configuration, cidata,
+        sockets, daemon and image before returning the observed state. A stopped
+        profile raises SourceArchiveError with code ``source_unavailable``.
+        """
         self._repair_generated(deadline, cancelled)
         self.check_persistent(deadline, cancelled, post_start=True)
         record = self._record(deadline, cancelled)
@@ -996,6 +1071,12 @@ def _repair_private_generated(path: Path, root: Path, *, directory: bool) -> tup
 
 @dataclass(frozen=True, repr=False)
 class MacColdSession:
+    """Running profile and its reference snapshot for subsequent qualification.
+
+    qualify remeasures the profile and raises SourceArchiveError with code
+    ``source_unavailable`` if the snapshot differs.
+    """
+
     entitlement: MacColdEntitlement
     snapshot: ColdSnapshot
 
@@ -1009,6 +1090,12 @@ class MacColdSession:
 def _sockets(
     entitlement: MacColdEntitlement, deadline: float, cancelled: Event | None
 ) -> tuple[tuple[int, int], ...]:
+    """Return device and inode pairs for the five expected running-profile sockets.
+
+    The order is Docker, containerd, then the user-v2 endpoint, fd and QEMU
+    sockets. Require private parent directories and sockets owned by the
+    current user on the instance's device, without group or other permissions.
+    """
     instance, _ = _profile_parts(
         entitlement.private_runtime_root, entitlement.lima_home, entitlement.profile
     )

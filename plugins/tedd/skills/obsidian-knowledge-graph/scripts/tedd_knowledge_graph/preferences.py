@@ -39,10 +39,24 @@ def preference_scope_id(operator_id: str) -> str:
 
 
 def is_preference_scope(value: object) -> bool:
+    """Return whether ``value`` is a string that starts with the preference scope prefix.
+
+    Only the prefix is tested; the rest of the identifier is not checked.
+    """
     return isinstance(value, str) and value.startswith(PREFERENCE_SCOPE_PREFIX)
 
 
 def validate_preference_value(value: object) -> None:
+    """Refuse a preference value that is not ``Prefer: ... When: ... Because: ...`` text.
+
+    Returns ``None`` when the value is accepted.
+
+    Raises:
+        ValueError: When the value is not a string; when the labels ``Prefer:``,
+            ``When:`` and ``Because:`` do not each occur exactly once, in that order;
+            when anything other than whitespace precedes ``Prefer:``; or when a label
+            is followed only by whitespace.
+    """
     if not isinstance(value, str):
         raise ValueError("A preference value must be text")
     labels = list(_LABELS.finditer(value))

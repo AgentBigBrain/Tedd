@@ -59,6 +59,19 @@ def _counter(value: object) -> int:
 
 @dataclass(frozen=True, repr=False)
 class ConnectionStamp:
+    """Local status of one Google connection as kept in its state file.
+
+    ``generation`` rises when a new grant replaces the credentials and on each
+    reject, disable and reopen; ``revision`` rises on each of those and on every
+    credential replacement. ``operation_id`` is the ID of the disconnect operation
+    that disabled the connection, when one did.
+
+    Construction raises ``SourceArchiveError`` with code ``source_corrupt`` when
+    ``binding`` or a given ``operation_id`` is not 64 lowercase hexadecimal
+    characters, a counter is not an integer from 0 to 2**63 - 1, or ``enabled`` is not
+    a bool.
+    """
+
     binding: str
     generation: int
     revision: int
@@ -66,6 +79,7 @@ class ConnectionStamp:
     operation_id: str | None = None
 
     def __post_init__(self) -> None:
+        """Validate digest fields, nonnegative revision and generation, and the enabled flag."""
         sha256(self.binding)
         _counter(self.generation)
         _counter(self.revision)
@@ -77,6 +91,15 @@ class ConnectionStamp:
 
 @dataclass(frozen=True, repr=False)
 class CredentialSnapshot:
+    """A connection stamp paired with the credential bytes held at that stamp.
+
+    ``payload`` is ``None`` when no credentials are held, as in the snapshot that
+    ``GoogleConnection.reopen`` returns. A snapshot is the expected value that
+    ``GoogleConnection.replace`` and ``GoogleConnection.reject`` compare against the
+    stored state before they change it. The dataclass ``repr`` is disabled, so
+    ``repr`` does not show the payload.
+    """
+
     stamp: ConnectionStamp
     payload: bytes | None
 
@@ -90,6 +113,7 @@ class DisconnectIntent:
     operation_id: str
 
     def __post_init__(self) -> None:
+        """Check both digest identifiers and the nonnegative generation being disconnected."""
         sha256(self.binding)
         _counter(self.generation)
         sha256(self.operation_id)
@@ -97,6 +121,16 @@ class DisconnectIntent:
 
 @dataclass(frozen=True, repr=False)
 class DisconnectOutcome:
+    """Recorded progress of one disconnect operation on a Google connection.
+
+    Construction raises ``SourceArchiveError`` with code ``source_corrupt`` unless
+    ``intent`` is a ``DisconnectIntent``, ``disabled_generation`` equals the intent's
+    generation plus one, ``revocation`` is one of ``not_started``, ``sending``,
+    ``confirmed``, ``proven_not_sent`` or ``uncertain``, both flags are bools, and
+    ``sender_retired`` is true exactly when ``revocation`` is neither ``not_started``
+    nor ``sending``.
+    """
+
     intent: DisconnectIntent
     disabled_generation: int
     credentials_removed: bool
@@ -104,6 +138,11 @@ class DisconnectOutcome:
     sender_retired: bool
 
     def __post_init__(self) -> None:
+        """Require the next disabled generation and a sender state consistent with revocation.
+
+        Inconsistent progress or an unknown revocation outcome raises SourceArchiveError
+        with ``source_corrupt``.
+        """
         if (
             not isinstance(self.intent, DisconnectIntent)
             or _counter(self.disabled_generation) != self.intent.generation + 1
@@ -168,6 +207,18 @@ class GoogleConnection:
                 self._write(_State(ConnectionStamp(self._binding, 0, 0, True)), overwrite=False)
 
     def _read(self) -> _State:
+        """Return the connection state parsed from ``state.json`` after validating it.
+
+        Raises:
+            SourceArchiveError: ``source_corrupt`` when the file is missing, larger than
+                256 KiB or not the expected strict JSON object; when its schema or
+                binding differs from this connection's; when it lists more than 256
+                operations, an operation for another binding, a repeated operation ID
+                or a disabled generation above the current generation; or when the
+                stamp names an operation that is not listed. ``limit_exceeded`` when
+                the JSON nests deeper than 20 levels. Codes raised by
+                ``source_files.read_bytes`` pass through.
+        """
         try:
             raw = source_files.read_bytes(self.root / "state.json", _MAX_STATE_BYTES)
         except FileNotFoundError:
@@ -225,6 +276,7 @@ class GoogleConnection:
         return _State(stamp, tuple(operations))
 
     def _write(self, state: _State, *, overwrite: bool = True) -> None:
+        """Persist the connection stamp and its operations in the connection's state file."""
         source_files.write_bytes(
             self.root / "state.json",
             encode(
@@ -238,6 +290,7 @@ class GoogleConnection:
         )
 
     def snapshot(self) -> CredentialSnapshot:
+        """Read the connection stamp and saved credential under the same shared lock."""
         with source_files.locked(self.root, shared=True):
             return CredentialSnapshot(self._read().stamp, self._credentials.get(self._key))
 
@@ -248,6 +301,11 @@ class GoogleConnection:
             return state.stamp, state.operations
 
     def _compare(self, expected: CredentialSnapshot) -> _State:
+        """Require an enabled connection and credentials matching the expected snapshot.
+
+        A changed stamp, disabled connection or changed credential raises
+        SourceArchiveError with ``reauthentication_required``.
+        """
         current = self._read()
         if current.stamp != expected.stamp or not current.stamp.enabled:
             raise SourceArchiveError("reauthentication_required")
@@ -267,6 +325,21 @@ class GoogleConnection:
         *,
         new_grant: bool = False,
     ) -> CredentialSnapshot:
+        """Store new credential bytes if the connection still matches ``expected``.
+
+        Under the exclusive connection lock the state is first written as disabled, then
+        the credentials are stored, then the updated enabled stamp is written. The
+        revision rises by one, and the generation too when ``new_grant`` is true.
+
+        Returns:
+            A snapshot of the updated stamp and ``payload``.
+
+        Raises:
+            SourceArchiveError: ``source_corrupt`` when ``payload`` is not 1 to 65536
+                bytes or ``new_grant`` is not a bool; ``reauthentication_required`` when
+                the stored stamp differs from ``expected.stamp``, the connection is
+                disabled, or the stored credentials differ from ``expected.payload``.
+        """
         if (
             type(payload) is not bytes
             or not 0 < len(payload) <= 65536
@@ -328,6 +401,7 @@ class GoogleConnection:
             return DisconnectIntent(self._binding, state.stamp.generation, operation_id)
 
     def _sender_root(self, intent: DisconnectIntent) -> Path:
+        """Return the sender directory only for an intent bound to this connection."""
         if intent.binding != self._binding:
             raise SourceArchiveError("scope_denied")
         return self.root / (intent.operation_id + ".sender")
@@ -417,6 +491,10 @@ class GoogleConnection:
             return outcome
 
     def _retire(self, state: _State, outcome: DisconnectOutcome) -> DisconnectOutcome:
+        """Record an unstarted sender as unsent or a running sender as uncertain and retired.
+
+        Return the existing outcome without a write if the sender is already retired.
+        """
         if not outcome.sender_retired:
             outcome = replace(
                 outcome,

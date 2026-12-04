@@ -1,4 +1,20 @@
-"""Inputs shared by command-line and hosted source reads."""
+"""Inputs shared by command-line and hosted source reads.
+
+Each request class holds the inputs of one read command and can be built two ways:
+``from_cli`` from parsed command-line arguments and ``from_named`` from a JSON object
+of named inputs. Both build the same class, so the code that runs a request does not
+depend on how the inputs arrived.
+
+The module checks shape only: required and unknown fields, text length, integer
+types, the source URI, the Google folder ID and the order of an image crop's
+coordinates. Apart from ``LookupRequest.discover``, which runs the lookup on an
+archive it is given, nothing here reads the archive, authorizes a read or contacts a
+provider. Callers do that.
+
+The request classes are ``LookupRequest``, ``InspectRequest``, ``ListGoogleRequest``,
+``CheckMemoryRequest`` and ``RenderImageRequest``; ``ScopedSourceRequest`` holds the
+fields they share.
+"""
 
 from __future__ import annotations
 
@@ -83,6 +99,13 @@ def _named_scope(
 
 @dataclass(frozen=True, kw_only=True)
 class ScopedSourceRequest:
+    """Identity and scope fields that every source read request carries.
+
+    ``session`` names the producer agent, task, run and consumer asking. ``subscription_id``
+    and ``subject_ids`` name the scope the caller asks to read within. The request only
+    carries these values; the command that runs it decides whether the read is allowed.
+    """
+
     config: Path
     session: GraphReadSession
     subscription_id: str
@@ -91,6 +114,15 @@ class ScopedSourceRequest:
 
 @dataclass(frozen=True, kw_only=True)
 class LookupRequest(ScopedSourceRequest):
+    """Request to discover saved sources by ID, version, query text or snapshot.
+
+    ``from_cli`` copies values that argparse has already typed. ``from_named`` validates a
+    JSON object of named inputs and raises ``SourceArchiveError`` with code
+    ``invalid_request`` for a missing or unknown field, a text value that is not a string
+    or is longer than ``MAX_TEXT``, a subject list that does not hold 1 to 64 strings, or
+    an ``offset`` whose type is not exactly ``int`` (a boolean is refused).
+    """
+
     command: ClassVar[Literal["lookup"]] = "lookup"
     source_id: str | None
     source_version: str | None
@@ -100,6 +132,7 @@ class LookupRequest(ScopedSourceRequest):
 
     @classmethod
     def from_cli(cls, args: Namespace) -> LookupRequest:
+        """Bind parsed lookup filters and pagination to the supplied CLI session and scope."""
         return cls(
             **_cli_scope(args),
             source_id=args.source_id,
@@ -111,6 +144,11 @@ class LookupRequest(ScopedSourceRequest):
 
     @classmethod
     def from_named(cls, config: Path, values: JsonObject) -> LookupRequest:
+        """Validate named lookup fields and default the offset to zero.
+
+        Raise SourceArchiveError with ``invalid_request`` for missing scope fields,
+        unexpected fields or an offset whose type is not exactly int.
+        """
         scope = _named_scope(config, values, extra_required=(), optional=(*OPTIONAL_TEXT, "offset"))
         offset = values.get("offset", 0)
         if type(offset) is not int:
@@ -126,6 +164,7 @@ class LookupRequest(ScopedSourceRequest):
         )
 
     def discover(self, archive: Archive) -> SourceDiscovery:
+        """Return an archive discovery page for the bound filters, offset and snapshot digest."""
         return archive.discover(
             source_id=self.source_id,
             source_version=self.source_version,
@@ -144,6 +183,14 @@ def _request_ref(uri: str) -> SourceRef:
 
 @dataclass(frozen=True, kw_only=True)
 class InspectRequest(ScopedSourceRequest):
+    """Request to read one saved source, named by its source URI, within a character budget.
+
+    Both constructors raise ``SourceArchiveError`` with code ``invalid_request`` when the
+    URI does not parse or ``max_chars`` is not an ``int`` from 1 to ``MAX_INSPECT_CHARS``.
+    ``from_named`` also refuses a missing or unknown field and defaults the budget to
+    ``DEFAULT_INSPECT_CHARS``.
+    """
+
     command: ClassVar[Literal["inspect"]] = "inspect"
     source_ref: SourceRef
     max_chars: int
@@ -158,10 +205,15 @@ class InspectRequest(ScopedSourceRequest):
 
     @classmethod
     def from_cli(cls, args: Namespace) -> InspectRequest:
+        """Build an inspection request after checking the source URI and character budget."""
         return cls._from_fields(_cli_scope(args), args.source_uri, args.max_chars)
 
     @classmethod
     def from_named(cls, config: Path, values: JsonObject) -> InspectRequest:
+        """Validate named inspection fields and use the default budget when max_chars is absent.
+
+        Raise SourceArchiveError with ``invalid_request`` for an invalid URI or budget.
+        """
         scope = _named_scope(
             config, values, extra_required=("source_uri",), optional=("max_chars",)
         )
@@ -172,20 +224,31 @@ class InspectRequest(ScopedSourceRequest):
 
 @dataclass(frozen=True, kw_only=True)
 class ListGoogleRequest(ScopedSourceRequest):
+    """Request to list a Google folder by ID, optionally continuing from a page token.
+
+    Construction raises ``SourceArchiveError`` with code ``invalid_request`` when
+    ``folder_id`` does not match ``GOOGLE_RESOURCE_ID``, whichever constructor built the
+    request. ``from_named`` also refuses a missing or unknown field and defaults
+    ``page_token`` to an empty string.
+    """
+
     command: ClassVar[Literal["list-google"]] = "list-google"
     folder_id: str
     page_token: str
 
     def __post_init__(self) -> None:
+        """Reject malformed Google folder IDs with SourceArchiveError ``invalid_request``."""
         if GOOGLE_RESOURCE_ID.fullmatch(self.folder_id) is None:
             raise SourceArchiveError("invalid_request")
 
     @classmethod
     def from_cli(cls, args: Namespace) -> ListGoogleRequest:
+        """Build a scoped folder listing for the parsed folder ID and page token."""
         return cls(**_cli_scope(args), folder_id=args.folder_id, page_token=args.page_token)
 
     @classmethod
     def from_named(cls, config: Path, values: JsonObject) -> ListGoogleRequest:
+        """Validate a folder listing and select its first page when the token is omitted."""
         scope = _named_scope(
             config, values, extra_required=("folder_id",), optional=("page_token",)
         )
@@ -198,6 +261,15 @@ class ListGoogleRequest(ScopedSourceRequest):
 
 @dataclass(frozen=True, kw_only=True)
 class CheckMemoryRequest(ScopedSourceRequest):
+    """Request to check one memory record, optionally at one revision, within read budgets.
+
+    ``from_named`` requires ``id`` and raises ``SourceArchiveError`` with code
+    ``invalid_request`` for a missing or unknown field, or for a ``revision``,
+    ``max_chars`` or ``max_versions`` whose type is not exactly ``int``. It defaults
+    ``max_chars`` to 12,000 and ``max_versions`` to 5. Neither constructor checks the range
+    of those numbers.
+    """
+
     record_id: str
     revision: int | None
     max_chars: int
@@ -205,6 +277,7 @@ class CheckMemoryRequest(ScopedSourceRequest):
 
     @classmethod
     def from_cli(cls, args: Namespace) -> CheckMemoryRequest:
+        """Bind the requested record revision and evidence limits to the parsed source scope."""
         return cls(
             **_cli_scope(args),
             record_id=args.id,
@@ -215,6 +288,11 @@ class CheckMemoryRequest(ScopedSourceRequest):
 
     @classmethod
     def from_named(cls, config: Path, values: JsonObject) -> CheckMemoryRequest:
+        """Build an evidence request with defaults of 12,000 characters and five versions.
+
+        A supplied revision or limit whose type is not exactly int raises
+        SourceArchiveError with ``invalid_request``.
+        """
         scope = _named_scope(
             config,
             values,
@@ -238,6 +316,20 @@ class CheckMemoryRequest(ScopedSourceRequest):
 
 @dataclass(frozen=True, kw_only=True)
 class RenderImageRequest(ScopedSourceRequest):
+    """Request to render a saved image source, whole or cropped, in one of two views.
+
+    Construction raises ``SourceArchiveError`` with code ``invalid_request`` unless the
+    crop satisfies ``0 <= left < right`` and ``0 <= top < bottom``. The check runs when the
+    request is built, before the request is authorized or run. Whether the crop fits inside
+    the image is not known here; it is checked when the pixels are read.
+
+    ``from_named`` also refuses a rectangle that is not a list of four values whose type is
+    exactly ``int``, and a view other than ``presentation`` or ``reconstruction``. It
+    always takes helper programs from the host. ``from_cli`` takes them from the arguments
+    unless the host supplies its own; naming any helper on the command line as well then
+    raises ``SourceArchiveError`` with code ``scope_denied``.
+    """
+
     command: ClassVar[Literal["render-image"]] = "render-image"
     source_ref: SourceRef
     image_rectangle: tuple[int, int, int, int] | None
@@ -245,6 +337,10 @@ class RenderImageRequest(ScopedSourceRequest):
     helpers: IntakeHelpers
 
     def __post_init__(self) -> None:
+        """Require nonnegative crop origins and positive width and height when cropping.
+
+        Invalid coordinate bounds raise SourceArchiveError with ``invalid_request``.
+        """
         if self.image_rectangle is not None:
             left, top, right, bottom = self.image_rectangle
             if not (0 <= left < right and 0 <= top < bottom):
@@ -254,6 +350,11 @@ class RenderImageRequest(ScopedSourceRequest):
     def from_cli(
         cls, args: Namespace, *, host_helpers: IntakeHelpers | None = None
     ) -> RenderImageRequest:
+        """Build an image request with either CLI-selected helpers or the host's helpers.
+
+        Raise SourceArchiveError with ``scope_denied`` if the caller supplied helper paths
+        when host helpers are present.
+        """
         helpers = IntakeHelpers(
             reader_python=args.reader_python,
             av1_validator=args.av1_validator,
@@ -276,6 +377,11 @@ class RenderImageRequest(ScopedSourceRequest):
     def from_named(
         cls, config: Path, values: JsonObject, *, host_helpers: IntakeHelpers
     ) -> RenderImageRequest:
+        """Bind a validated source URI, crop and view to the host's image helpers.
+
+        A crop requires four integer coordinates. The view defaults to presentation.
+        Unsupported fields or invalid values raise SourceArchiveError with ``invalid_request``.
+        """
         scope = _named_scope(
             config,
             values,

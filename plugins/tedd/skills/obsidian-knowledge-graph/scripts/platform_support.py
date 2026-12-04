@@ -267,7 +267,7 @@ def uses_posix_permissions() -> bool:
 
 
 def configure_utf8_standard_streams() -> None:
-    """Make CLI JSON streams UTF-8 even under a legacy Windows code page."""
+    """Set stdout and stderr to UTF-8 when the host streams support reconfiguration."""
 
     for stream_name in ("stdout", "stderr"):
         stream = getattr(sys, stream_name, None)
@@ -283,7 +283,11 @@ def configure_utf8_standard_streams() -> None:
 
 
 def is_link_or_reparse_point(path: Path) -> bool:
-    """Reject POSIX symlinks and every Windows reparse-point redirect."""
+    """Return whether the path itself is a symlink or Windows reparse point.
+
+    A missing path returns False. Callers that need to reject links in parent
+    directories must check those components too.
+    """
 
     try:
         metadata = path.lstat()
@@ -308,10 +312,11 @@ def owner_is_current_user(
     *,
     allow_root: bool = False,
 ) -> bool:
-    """Check path ownership on Windows and UID ownership on POSIX.
+    """Check ownership using a path or open descriptor on either platform.
 
-    A Windows ``os.stat_result`` does not carry an owner SID.  Passing one is
-    therefore treated as unsafe rather than silently skipping the check.
+    POSIX also accepts stat metadata. Windows requires an owner SID and returns
+    False for stat metadata alone. With ``allow_root``, POSIX accepts UID 0 and
+    Windows also accepts SYSTEM, Administrators, or TrustedInstaller ownership.
     """
 
     path = _path_subject(subject)

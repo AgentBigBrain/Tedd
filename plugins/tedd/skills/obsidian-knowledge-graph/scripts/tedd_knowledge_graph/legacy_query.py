@@ -138,6 +138,13 @@ def _string_items(value: object) -> Iterable[str]:
 
 
 def tokenize(value: object, *, normalize_key: Callable[[object], str]) -> set[str]:
+    """Return the set of search tokens in ``value``.
+
+    A token is a run of at least two characters in the key-normalized text that
+    starts with an ASCII letter or digit and continues with ASCII letters, digits,
+    dots, underscores or hyphens. The words and, the, for, with, from, this and that
+    are dropped.
+    """
     return {
         token
         for token in re.findall(r"[a-z0-9][a-z0-9._-]{1,}", normalize_key(value))
@@ -152,6 +159,13 @@ def record_text(
     *,
     normalize_space: Callable[[object], str],
 ) -> str:
+    """Return the searchable text of one record as a single whitespace-normalized line.
+
+    The text joins ``kind``, the record ID, the record's descriptive fields that are
+    not ``None``, the names and aliases of the entities it names in ``entity_refs``,
+    ``owner_refs`` or ``subject_refs`` and that exist in ``entities``, and the
+    scheme, namespace and value of each identity key.
+    """
     parts: list[str] = [kind, normalize_space(record.get("id"))]
     for key in (
         "name",
@@ -196,6 +210,12 @@ def record_text(
 
 
 def record_timestamp(record: JsonObject) -> str:
+    """Return the first non-empty timestamp field of a record, or an empty string.
+
+    Fields are tried in this order: ``verified_at``, ``decided_at``, ``occurred_at``,
+    ``observed_at``, ``valid_from``, ``created_at``, ``captured_at``,
+    ``last_seen_at``, ``first_seen_at``.
+    """
     for key in (
         "verified_at",
         "decided_at",
@@ -213,6 +233,7 @@ def record_timestamp(record: JsonObject) -> str:
 
 
 def timestamp_rank(value: str, *, time_value: Callable[[str], dt.datetime]) -> float:
+    """Return the timestamp as seconds since the epoch for sorting, or 0.0 when invalid."""
     try:
         return time_value(value).timestamp()
     except (TypeError, ValueError):
@@ -225,6 +246,21 @@ def recall_record(
     *,
     scrub_value: ScrubValue,
 ) -> JsonObject:
+    """Return the copy of a record that a result may show in ``mode``.
+
+    ``operator_full`` returns a deep copy. Every other mode returns the record as
+    scrubbed by ``scrub_value`` with these fields, when not empty, replaced by a
+    withheld marker: ``evidence_refs`` (also inside identity keys),
+    ``observation_refs``, ``fingerprint``, ``source_ref``, ``redirect_source_ref``,
+    ``entry_hash`` and ``previous_entry_hash``. When the record is marked
+    ``sensitive``, its non-empty ``excerpt``, ``family``, ``key``, ``name``,
+    ``next_action``, ``rationale``, ``resolution``, ``summary``,
+    ``terminal_condition``, ``title``, ``uri`` and ``value`` are replaced by a
+    redaction marker and non-empty ``aliases`` by an empty list.
+
+    Raises:
+        TypeError: When ``scrub_value`` does not return a dict for the record.
+    """
     if mode == "operator_full":
         return copy.deepcopy(record)
     cleaned_value, _ = scrub_value(record, redact_paths=True)
@@ -270,6 +306,16 @@ def recall_record(
 
 
 def recall_section(collection: str, record: JsonObject) -> str:
+    """Return the name of the recall section a record is listed under.
+
+    Claims go to ``current_claims`` when active with lifecycle ``current``,
+    otherwise to ``historical_or_conflicting_claims``. Decisions and open loops with
+    authority state ``candidate`` go to ``candidate_records``; other decisions to
+    ``decisions``; open loops with status ``open`` to ``active_open_loops``;
+    receipts with ``verified`` true to ``verified_receipts``; other events, open
+    loops and receipts to ``events_and_history``; observations to ``observations``;
+    sources to ``evidence``; every other collection to ``entities_and_relations``.
+    """
     if collection == "claims":
         if record.get("active") and record.get("lifecycle") == "current":
             return "current_claims"
@@ -298,6 +344,12 @@ def relation_visible_in_mode(
     entities: RecordIndex,
     mode: str,
 ) -> bool:
+    """Return whether a relation may be shown or followed in ``mode``.
+
+    A redacted relation is hidden in every mode. In ``review_safe`` mode a relation
+    is also hidden when it is marked sensitive or when an endpoint entity found in
+    ``entities`` is marked sensitive. Every other mode shows it.
+    """
     if relation.get("lifecycle") == "redacted":
         return False
     if mode != "review_safe":
@@ -384,6 +436,16 @@ def _entity_matches(
     query_tokens: set[str],
     dependencies: LegacyQueryDependencies,
 ) -> EntityMatches:
+    """Group the entities that match a query by how specific the match is.
+
+    ``query_text`` must already be key-normalized. ``identifiers`` holds entities
+    whose ID equals it and ``exact_labels`` those whose name or an alias equals it.
+    ``qualified_labels`` holds entities whose namespace joined to a label by a
+    space, colon or slash equals it, or whose namespace tokens all occur in
+    ``query_tokens`` together with at least one label token; the ``global``
+    namespace does not qualify. ``token_fallbacks`` holds entities that share any
+    token with the query. An entity may be in several groups.
+    """
     identifiers: set[str] = set()
     qualified_labels: set[str] = set()
     exact_labels: set[str] = set()
@@ -447,6 +509,16 @@ def _build_recall_scope(
     mode: str,
     dependencies: LegacyQueryDependencies,
 ) -> RecallScope:
+    """Work out the seed entities, their neighbors and the terms that rank a recall.
+
+    Seed entities are the first non-empty group from ``_entity_matches``, tried in
+    the order identifiers, qualified labels, exact labels, token fallbacks, plus the
+    canonical entity of each. The scope is strict when the seeds matched by ID or by
+    qualified label, or when exactly one entity matched by exact label. Neighbors
+    are the other endpoints of relations that are visible in ``mode`` and touch a
+    seed. Expansion terms are the query tokens plus the tokens of the seeds' names
+    and aliases, and ``seed_source_ids`` are the seeds' ``evidence_refs``.
+    """
     query_text = dependencies.normalize_key(query)
     query_tokens = dependencies.tokenize(query)
     entity_records = _records(graph, "entities")
@@ -505,6 +577,23 @@ def _score_recall_record(
     candidate_ids: set[str] | None,
     dependencies: LegacyQueryDependencies,
 ) -> RecallItem | None:
+    """Score one record for a recall request, or return ``None`` when it is left out.
+
+    A record is left out when ``candidate_ids`` is given and does not contain it;
+    when it is redacted; when it is a relation not visible in ``mode``; when the
+    scope is strict and it is a source that is not seed evidence, or it refers to
+    entities but to no seed or neighbor; or when nothing links it to the request.
+    A link is a shared expansion term, the query text inside the record text, a seed
+    or neighbor entity, seed evidence, or, for an empty query with
+    ``candidate_ids``, membership in that set.
+
+    The score is ``base_weight`` plus 1.25 for each shared term, adjusted for an
+    exact phrase, seed or one-hop entities, seed evidence, a change match, current,
+    conflicting or quarantined claims and their source tier, open loops, candidate
+    authority, verified receipts and a timestamp at most 30 days old. ``reasons``
+    names the adjustments that applied, except the source tier. The returned record
+    is the ``mode`` view from ``dependencies.recall_record``.
+    """
     if candidate_ids is not None and record.get("id") not in candidate_ids:
         return None
     if record.get("lifecycle") == "redacted":
@@ -696,6 +785,26 @@ def recall_graph(
     since_watermark: int | None,
     dependencies: LegacyQueryDependencies,
 ) -> JsonObject:
+    """Rank the records of a graph against a query and return a bounded recall result.
+
+    The graph is validated first unless ``skip_validation`` is set. Scored records
+    are sorted by score, then newest timestamp, then ID, and taken in that order
+    until ``limit`` items are held. Each item and its optional conflict summary
+    count toward ``max_chars`` at their individual JSON lengths. Items that do
+    not fit are skipped. The enclosing response can exceed that budget.
+    ``candidate_ids`` restricts the records considered when supplied. ``backend``
+    and ``since_watermark`` are copied into the result.
+
+    Returns:
+        A mapping with the results, their IDs grouped by section in
+        ``recall_order``, the seed and one-hop entity IDs, the graph watermark and
+        up to 20 ``visible_conflicts``, which summarize the conflicting or
+        quarantined claims among the results.
+
+    Raises:
+        ValueError: When ``mode`` is neither ``review_safe`` nor ``operator_full``,
+            or when validation runs and the graph is invalid.
+    """
     if mode not in {"review_safe", "operator_full"}:
         raise ValueError("Recall mode must be review_safe or operator_full")
     if not skip_validation:
@@ -732,6 +841,11 @@ def iter_graph_records(
     *,
     collections: Sequence[str],
 ) -> Iterable[tuple[str, JsonObject]]:
+    """Yield ``(collection, record)`` for every record in the named collections.
+
+    Entries that are not objects and records without a truthy ``id`` are skipped. A
+    collection missing from the graph yields nothing.
+    """
     for collection in collections:
         for record in cast(Iterable[object], graph.get(collection, [])):
             if isinstance(record, dict):
@@ -744,6 +858,12 @@ def indexed_entity_refs(
     collection: str,
     record: JsonObject,
 ) -> list[tuple[str, str]]:
+    """Return the sorted, distinct ``(entity_id, role)`` pairs a record is indexed under.
+
+    Roles are ``entity``, ``owner`` and ``subject`` for the IDs in ``entity_refs``,
+    ``owner_refs`` and ``subject_refs``; ``self`` for an entity's own ID; and
+    ``relation_source`` and ``relation_target`` for a relation's endpoints.
+    """
     refs: list[tuple[str, str]] = []
     for reference_key, role in (
         ("entity_refs", "entity"),
@@ -771,6 +891,18 @@ def journal_entries_between(
     *,
     committed_watermark: Callable[[JsonObject], int],
 ) -> list[JsonObject]:
+    """Return the journal entries above ``since_watermark`` up to an upper watermark.
+
+    The upper watermark is included. It is ``through_watermark`` or, when that is
+    ``None``, the committed watermark of the graph. Entries keep their journal
+    order.
+
+    Raises:
+        ValueError: When ``since_watermark`` is negative or above the committed
+            watermark, when the upper watermark is below ``since_watermark`` or
+            above the committed watermark, or when ``since_watermark`` is below the
+            journal anchor watermark.
+    """
     current_watermark = committed_watermark(graph)
     through = current_watermark if through_watermark is None else through_watermark
     if since_watermark < 0 or since_watermark > current_watermark:
@@ -799,6 +931,11 @@ def changed_ids_since(
     *,
     journal_entries_between: JournalEntriesBetween,
 ) -> set[str]:
+    """Return the IDs of all records changed by journal entries in a watermark range.
+
+    The entries, the range rules and the errors are those of the
+    ``journal_entries_between`` hook.
+    """
     return {
         changed_id
         for entry in journal_entries_between(graph, since_watermark, through_watermark)
@@ -893,6 +1030,16 @@ def change_cursor_key(
     *,
     normalize_space: Callable[[object], str],
 ) -> bytes:
+    """Return the signing key that binds a change cursor to one journal position.
+
+    The key is a SHA-256 over ``through_watermark`` and the ``entry_hash`` recorded
+    for it: the journal anchor's hash when the watermark is the anchor's, otherwise
+    the hash of the journal entry with that watermark.
+
+    Raises:
+        ValueError: When ``through_watermark`` is not zero and no entry hash is
+            found for it.
+    """
     anchor = cast(JsonObject, graph.get("journal_anchor", {}))
     anchor_watermark = int(cast(int | str, anchor.get("watermark", 0)))
     if through_watermark == anchor_watermark:
@@ -922,6 +1069,13 @@ def encode_change_cursor(
     filter_fingerprint: str,
     change_cursor_key: Callable[[JsonObject, int], bytes],
 ) -> str:
+    """Return a signed continuation cursor for the next page of a change feed.
+
+    The cursor is the unpadded URL-safe base64 of a JSON payload (version 1, the
+    starting and snapshot watermarks, the next offset and the filter fingerprint),
+    a dot, and the hex HMAC-SHA256 of that text under the key from
+    ``change_cursor_key`` for ``through_watermark``.
+    """
     payload = {
         "version": 1,
         "since_watermark": since_watermark,
@@ -954,6 +1108,15 @@ def decode_change_cursor(
     normalize_space: Callable[[object], str],
     change_cursor_key: Callable[[JsonObject, int], bytes],
 ) -> tuple[int, int]:
+    """Verify a change-feed cursor and return its next offset and snapshot watermark.
+
+    Raises:
+        ValueError: When the cursor cannot be decoded, is not a version 1 payload,
+            has a watermark or offset that is not an integer, fails signature
+            verification, was issued for a different ``since_watermark`` or filter
+            fingerprint, names a snapshot watermark other than a given
+            ``through_watermark``, or carries an offset that is not positive.
+    """
     try:
         encoded, signature = normalize_space(cursor).rsplit(".", 1)
         padded = encoded + "=" * (-len(encoded) % 4)
@@ -1114,6 +1277,16 @@ def get_graph_record(
     *,
     dependencies: LegacyQueryDependencies,
 ) -> JsonObject:
+    """Return one record by exact ID, in its ``mode`` view, with its collection.
+
+    Returns:
+        A mapping with the ID, the collection, ``mode``, the committed graph
+        watermark, the record from ``dependencies.recall_record`` and an authority
+        note.
+
+    Raises:
+        ValueError: When no record has that ID.
+    """
     for collection, record in dependencies.iter_graph_records(graph):
         if record.get("id") == record_id:
             return {
@@ -1138,6 +1311,18 @@ def get_indexed_graph_record(
     *,
     dependencies: LegacyQueryDependencies,
 ) -> JsonObject:
+    """Return one record by ID after confirming it against the SQLite recall index.
+
+    The index supplies the collection and the graph supplies the record. The result
+    is that of ``dependencies.get_graph_record`` with ``backend`` set to
+    ``sqlite_exact``.
+
+    Raises:
+        ValueError: When ``mode`` is neither ``review_safe`` nor ``operator_full``;
+            when ``expected_canonical_digest`` is given and the index metadata holds
+            a different digest; when the index has no such record; or when the index
+            and the graph disagree about the record's collection.
+    """
     if mode not in {"review_safe", "operator_full"}:
         raise ValueError("Recall mode must be review_safe or operator_full")
     connection = sqlite3.connect(dependencies.sqlite_readonly_uri(index_path), uri=True)

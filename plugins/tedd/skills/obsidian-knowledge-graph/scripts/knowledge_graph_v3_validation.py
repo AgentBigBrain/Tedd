@@ -1,4 +1,17 @@
-"""Pure validation policy for the legacy v3 knowledge-graph representation."""
+"""Pure validation policy for the legacy v3 knowledge-graph representation.
+
+``validate_graph`` checks one decoded version-3 graph and returns a
+``ValidationResult``: a ``valid`` flag, error and warning messages, and a record
+count per collection. Problems found in the graph are reported as messages in that
+result. The checks cover the top-level collections and record IDs, field types,
+entity redirects and identities, references between records, open loops, decision
+successors, the journal watermark sequence and hash chain, candidate authority,
+claims and their surfaces, and a scan for secret material.
+
+The module reads no files and does not import the legacy graph module. The caller
+passes the collection names, schema version, source tiers and helper functions in
+a ``ValidationDependencies`` value.
+"""
 
 from __future__ import annotations
 
@@ -56,6 +69,16 @@ class _ValidationState:
     validation_graph: JsonObject = field(default_factory=dict)
 
     def collect_records(self) -> None:
+        """Index the records and IDs of every required collection and report bad shapes.
+
+        Appends an error for a missing collection, a collection that is not a list, an
+        entry that is not an object, an ID that is missing or does not match the safe
+        record ID pattern, and an ID used twice anywhere in the graph. Entries that are
+        not objects are dropped; a record with an invalid ID stays in
+        ``collection_records`` but its ID is not indexed. Also builds
+        ``validation_graph``, a copy of the graph whose collections hold only the object
+        records. The ``validate_*`` methods read these indexes, so this must run first.
+        """
         for collection in self.dependencies.collections:
             if collection not in self.graph:
                 self.errors.append(f"missing required top-level collection: {collection}")
@@ -123,6 +146,13 @@ class _ValidationState:
         return strings
 
     def validate_scalar_fields(self) -> None:
+        """Report text, boolean and source-tier fields that hold the wrong type or value.
+
+        In every collected record, a field from the fixed set of text fields must be a
+        string or ``None``, and ``active``, ``sensitive`` and ``verified`` must be
+        booleans when present. A non-empty string ``source_tier`` must be one of the
+        configured source tiers.
+        """
         textual_fields = {
             "action",
             "authority_state",
@@ -188,6 +218,19 @@ class _ValidationState:
                     self.errors.append(f"{record.get('id')} has invalid source_tier {tier!r}")
 
     def validate_entities(self) -> None:
+        """Report invalid entity lifecycles, redirects and duplicate identities.
+
+        A lifecycle must be ``active``, ``redirected`` or ``redacted``; a missing one
+        counts as ``active``. A redirected entity must point at an existing entity that
+        is not itself, not redirected and not redacted; its canonical target is then
+        resolved and a resolution error is reported. ``aliases`` must be a list of
+        strings.
+
+        Among entities that are neither redacted nor redirected, no two may share the
+        same normalized namespace, type and name; each needs a non-empty
+        ``identity_keys`` list of objects; and no identity key signature may belong to
+        two entities.
+        """
         entity_ids = self.collection_ids.get("entities", set())
         entity_by_id = self.dependencies.index_by_id(self.collection_records["entities"])
         for entity in self.collection_records["entities"]:
@@ -264,6 +307,11 @@ class _ValidationState:
                 identity_keys[signature] = entity.get("id")
 
     def validate_generic_identities(self) -> None:
+        """Report duplicate episode identities among records that have not been redacted.
+
+        Compare kind, title, collection-specific timestamp, and sorted entity references
+        within each of the events, decisions, open loops, and receipts collections.
+        """
         generic_timestamps = {
             "events": "occurred_at",
             "decisions": "decided_at",
@@ -290,6 +338,7 @@ class _ValidationState:
                 identities[identity] = record.get("id")
 
     def validate_record_references(self) -> None:
+        """Report missing entities and sources named by entity, subject, and evidence references."""
         entity_ids = self.collection_ids.get("entities", set())
         source_ids = self.collection_ids.get("sources", set())
         for collection in (
@@ -316,6 +365,7 @@ class _ValidationState:
                         )
 
     def validate_open_loops(self) -> None:
+        """Report malformed or missing owner references and unparseable checkpoint times."""
         entity_ids = self.collection_ids.get("entities", set())
         for loop in self.collection_records["open_loops"]:
             raw_owner_refs = self.record_list(loop, "owner_refs")
@@ -338,6 +388,10 @@ class _ValidationState:
                     self.errors.append(f"{loop.get('id')} has an invalid checkpoint timestamp")
 
     def validate_decision_successors(self) -> None:
+        """Report missing or self-referential successors and successors on standing decisions.
+
+        A decision naming a successor must itself carry the superseded status.
+        """
         decision_ids = self.collection_ids.get("decisions", set())
         for decision in self.collection_records["decisions"]:
             successor = self.record_string(decision, "superseded_by")
@@ -351,6 +405,7 @@ class _ValidationState:
                 )
 
     def validate_relations_and_observations(self) -> None:
+        """Report missing relation endpoints, relation evidence sources, and observation sources."""
         entity_ids = self.collection_ids.get("entities", set())
         source_ids = self.collection_ids.get("sources", set())
         for relation in self.collection_records["relations"]:
@@ -369,6 +424,21 @@ class _ValidationState:
                 )
 
     def validate_journal(self) -> None:
+        """Report breaks in the journal's watermark sequence, hash chain and references.
+
+        ``journal_anchor`` must be present with ``entry_hash`` and a nonnegative integer
+        ``watermark``. Starting from it, each journal entry in list order must carry the
+        next watermark, a fingerprint no other entry uses, a ``previous_entry_hash``
+        equal to the prior entry's hash and an ``entry_hash`` equal to the recomputed one.
+
+        For each entry, a non-empty ``source_ref`` and every ``changed_ids`` item must
+        name an existing record. The remaining fields are optional and checked only when
+        given: ``based_on_watermark`` must be a nonnegative integer below the entry's
+        watermark; ``producer`` must be an object whose ``agent_id``, ``task_id``,
+        ``parent_task_id`` and ``run_id``, where set, are strings of at most 200
+        characters; and ``discovery_kind`` must be a configured kind. The top-level
+        ``next_watermark`` must equal the last valid watermark plus one.
+        """
         if "journal_anchor" not in self.graph:
             self.errors.append("missing required top-level journal_anchor")
         anchor = self.graph.get("journal_anchor", {})
@@ -466,6 +536,7 @@ class _ValidationState:
             )
 
     def validate_authority_states(self) -> None:
+        """Report candidate decisions and loops that carry validated authority or a standing status."""
         for collection in ("decisions", "open_loops"):
             for record in self.collection_records[collection]:
                 if record.get("authority_state") != "candidate":
@@ -486,6 +557,21 @@ class _ValidationState:
                     )
 
     def validate_claims(self) -> None:
+        """Report invalid claim surfaces and claims.
+
+        A claim surface needs a non-empty family and key, and no two surfaces may share
+        the same normalized family, key and canonical subject entities. Each claim must
+        name an existing surface. Unless the claim is redacted, its family and key must
+        match that surface and its canonical ``entity_refs`` must include the surface's
+        canonical subjects.
+
+        For every claim, ``observation_refs`` and a non-empty ``superseded_by`` must name
+        existing records; a superseded or quarantined claim may not be active; a claim
+        whose source tier ranks below ``validated_structured_candidate`` may not be
+        active or have lifecycle ``current``; and ``valid_to`` may not be earlier than
+        ``valid_from``. A surface may hold at most one claim that is both active and
+        ``current``.
+        """
         surface_ids = self.collection_ids.get("claim_surfaces", set())
         observation_ids = self.collection_ids.get("observations", set())
         surface_by_id = self.dependencies.index_by_id(self.collection_records["claim_surfaces"])

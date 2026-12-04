@@ -50,6 +50,11 @@ def _missing_store_guidance(config_path: Path, store_path: Path) -> str:
 
 
 def _render(response: CommandResponse) -> None:
+    """Write the response as JSON followed by a newline on standard output.
+
+    Use compact UTF-8 for source evidence when the output exposes a binary stream.
+    Other commands use indented JSON and the response's ASCII-escaping policy.
+    """
     if isinstance(response.payload, dict) and response.payload.get("command") == "source-evidence":
         # This new bounded packet has a UTF-8 wire contract. Preserve historical
         # formatting/encoding of every existing command for read parity.
@@ -77,6 +82,18 @@ def _v4_response(
     detected_store: str,
     bindings: V4Bindings,
 ) -> CommandResponse | None:
+    """Handle a command that belongs to the v4 command set, or return ``None``.
+
+    ``init-v4`` is accepted only when the store is missing or is already a v4 SQLite
+    store. Any other command is offered to ``bindings.should_handle``; when that
+    declines, ``None`` tells the caller to continue with the remaining handlers. An
+    accepted command needs a store detected as ``sqlite_v4``. For ``validate`` the
+    exit code is 1 unless the result reports ``valid``.
+
+    Raises:
+        ValueError: When ``init-v4`` meets existing state that is not a v4 store, or
+            when an accepted command runs against a store that is not ``sqlite_v4``.
+    """
     if args.command == "init-v4":
         if detected_store not in {"missing", "sqlite_v4"}:
             if detected_store == "json_v3":
@@ -156,6 +173,24 @@ def _dispatch(
     *,
     require_config: bool,
 ) -> CommandResponse:
+    """Route one parsed command to its handler and return the handler's response.
+
+    ``configure`` is handled before any configuration is loaded. For every other
+    command the configuration and store path are resolved, then the checks run in
+    this order: refuse graph state inside the Obsidian vault (``doctor`` reports it
+    instead); stop on a missing store (``doctor`` returns guidance and ``init-v4``
+    continues); ``upgrade-v4``; refuse ``migrate`` on a v4 store; the v4 command
+    set; refuse a projection from a store other than the configured one; v4
+    ``project``, ``redact`` and ``resolve-loop``; and last the legacy handlers.
+
+    Raises:
+        MissingGraphStore: When no store exists and the command is neither ``doctor``
+            nor ``init-v4``.
+        ValueError: For the refusals above; when ``upgrade-v4`` meets a store that is
+            neither a v3 JSON graph nor a v4 store; and when ``upgrade-v4`` on a v4
+            store lacks ``--apply``, has ``--dry-run``, has no configured migration
+            manifest, or lacks the reviewed source digest or plan fingerprint.
+    """
     if args.command == "configure":
         return _configured_response(args, config_path, dependencies)
 

@@ -16,6 +16,8 @@ from typing import Protocol, cast
 
 
 class ProjectionStore(Protocol):
+    """The part of an open v4 store that projection reads."""
+
     @property
     def connection(self) -> sqlite3.Connection: ...
 
@@ -25,6 +27,12 @@ class ProjectionStore(Protocol):
 
 
 class ProjectGraph(Protocol):
+    """Call shape of the legacy function that projects a legacy graph into a vault.
+
+    ``digest`` is the hash of the graph as selected, and the two keyword arguments
+    name the schema versions of the canonical store and of the projected payload.
+    """
+
     def __call__(
         self,
         graph: dict[str, object],
@@ -44,6 +52,13 @@ class ProjectGraph(Protocol):
 
 @dataclass(frozen=True)
 class ProjectionDependencies:
+    """Legacy callbacks, schema versions and record limits for one projection.
+
+    ``max_records`` is the largest number of records one projection may hold.
+    ``max_root_records`` is the number of priority roots selected first when the
+    store holds more records than that.
+    """
+
     collections: tuple[str, ...]
     max_root_records: int
     max_records: int

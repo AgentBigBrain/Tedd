@@ -118,23 +118,45 @@ SENSITIVE_QUERY_KEYS = {
 
 
 def utc_now() -> str:
+    """Return the current UTC time as ISO 8601 text to the second, with a +00:00 offset."""
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
 
 def normalize_space(value: object) -> str:
+    """Return the text of ``value`` with whitespace runs collapsed and the ends trimmed.
+
+    A falsy value such as ``None``, 0 or an empty string gives an empty string.
+    """
     return re.sub(r"\s+", " ", str(value or "")).strip()
 
 
 def normalize_key(value: object) -> str:
+    """Return a comparison key: whitespace-normalized, NFC-normalized and case-folded."""
     return unicodedata.normalize("NFC", normalize_space(value)).casefold()
 
 
 def normalize_field_key(value: object) -> str:
+    """Return a field name converted to lower snake case.
+
+    An underscore is put between a lower-case letter or digit and a capital that
+    follows it, the text is lower-cased, every run of characters other than ASCII
+    letters and digits becomes one underscore, and underscores at the ends are
+    removed.
+    """
     text = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(value or ""))
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
 
 
 def explicit_record_id(value: object) -> str:
+    """Return a caller-supplied record ID after whitespace normalization, or refuse it.
+
+    An empty value gives an empty string and is not refused.
+
+    Raises:
+        ValueError: When the ID is not empty and does not match ``SAFE_RECORD_ID``:
+            1 to 128 ASCII letters, digits, dots, underscores, colons or hyphens,
+            starting with a letter or digit.
+    """
     record_id = normalize_space(value)
     if record_id and not SAFE_RECORD_ID.fullmatch(record_id):
         raise ValueError(
@@ -145,6 +167,12 @@ def explicit_record_id(value: object) -> str:
 
 
 def sensitive_field(value: object) -> bool:
+    """Return whether a field name marks its value as secret material.
+
+    The name is converted with ``normalize_field_key``. It is sensitive when it is
+    in ``SENSITIVE_FIELD_KEYS`` or ends with an underscore followed by one of a
+    fixed list of suffixes such as ``token``, ``password`` or ``secret_key``.
+    """
     field = normalize_field_key(value)
     if field in SENSITIVE_FIELD_KEYS:
         return True
@@ -179,6 +207,15 @@ def parse_time(
     *,
     clock: Callable[[], str] = utc_now,
 ) -> str:
+    """Return a timestamp normalized to UTC ISO 8601 text that ends in ``Z``.
+
+    An empty ``value`` uses ``fallback`` and, when that is empty too, the result of
+    ``clock``. A timestamp without a time zone is taken as UTC. Fractional seconds
+    are written only when they are not zero.
+
+    Raises:
+        ValueError: When the text is not a valid ISO 8601 timestamp.
+    """
     text = normalize_space(value)
     if not text:
         text = fallback or clock()
@@ -195,6 +232,11 @@ def parse_time(
 
 
 def time_value(value: str) -> dt.datetime:
+    """Return ISO 8601 timestamp text as an aware UTC ``datetime``.
+
+    A value without a time zone is taken as UTC. Text that
+    ``datetime.fromisoformat`` cannot parse raises its ``ValueError``.
+    """
     parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=dt.timezone.utc)
@@ -202,23 +244,41 @@ def time_value(value: str) -> dt.datetime:
 
 
 def latest_time(left: str | None, right: str) -> str:
+    """Return the later of two timestamps; ``right`` when ``left`` is empty or ``None``.
+
+    When both name the same instant, ``left`` is returned.
+    """
     if not left:
         return right
     return right if time_value(right) > time_value(left) else left
 
 
 def earliest_time(left: str | None, right: str) -> str:
+    """Return the earlier of two timestamps; ``right`` when ``left`` is empty or ``None``.
+
+    When both name the same instant, ``left`` is returned.
+    """
     if not left:
         return right
     return right if time_value(right) < time_value(left) else left
 
 
 def stable_hash(value: object, length: int = 20) -> str:
+    """Return the first ``length`` hex characters of a SHA-256 over canonical JSON.
+
+    The value is serialized with sorted keys, compact separators and non-ASCII
+    characters kept, then encoded as UTF-8, so the order of dict keys does not
+    change the hash. The full digest has 64 characters.
+    """
     payload = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:length]
 
 
 def unique_strings(values: Iterable[object]) -> list[str]:
+    """Return the whitespace-normalized texts of ``values`` without empties or repeats.
+
+    The first occurrence of each text keeps its position.
+    """
     seen: set[str] = set()
     result: list[str] = []
     for value in values:
@@ -231,6 +291,15 @@ def unique_strings(values: Iterable[object]) -> list[str]:
 
 
 def redact_uri(value: str) -> str:
+    """Return a URI without user credentials and with sensitive query values replaced.
+
+    For a value with both a scheme and a network location, the network location is
+    rebuilt from the lower-cased host name and the port, which drops any user name
+    and password. Each query parameter whose name, in lower case, is in
+    ``SENSITIVE_QUERY_KEYS`` gets the value ``[redacted]``, and the query is encoded
+    again. A value that ``urlsplit`` rejects, or one without a scheme or network
+    location, is returned unchanged.
+    """
     try:
         parsed = urlsplit(value)
     except ValueError:
@@ -253,6 +322,11 @@ def redact_text(
     redact_paths: bool = True,
     max_length: int = 4000,
 ) -> tuple[str, int]:
+    """Mask recognized secrets, optional local paths, and sensitive URI components.
+
+    Return the redacted text and replacement count. Truncation is applied after
+    redaction and does not contribute to the count.
+    """
     text = value
     redactions = 0
     for pattern in SECRET_PATTERNS:
@@ -276,6 +350,21 @@ def scrub_value(
     redact_paths: bool = True,
     depth: int = 0,
 ) -> tuple[object, int]:
+    """Return a redacted copy of a JSON-like value and the number of redactions made.
+
+    Strings go through ``redact_text``. In a dict, the value of a key that
+    ``sensitive_field`` accepts is replaced by ``[redacted secret]``, and with
+    ``redact_paths`` set the value of a key that ``path_field`` accepts is replaced
+    by ``PATH_MARKER``; a value that is ``None``, an empty string or already that
+    marker is not replaced. Keys are redacted as text and cut to 100 characters. Other
+    dict values and list items are scrubbed recursively, without path redaction for a
+    value that ``route_field_value`` accepts as a route. Any other value is returned
+    as it is.
+
+    Raises:
+        ValueError: When nesting goes deeper than 20 levels, a list has more than
+            500 items or a dict has more than 300 fields.
+    """
     if depth > 20:
         raise ValueError("JSON nesting exceeds the 20-level safety limit")
     if isinstance(value, str):
@@ -320,6 +409,14 @@ def scrub_value(
 
 
 def secret_hits(value: object) -> list[str]:
+    """Return sorted labels for secret material found anywhere in a JSON value.
+
+    ``secret_pattern_N`` is reported when entry N of ``SECRET_PATTERNS``, counted
+    from 1, matches the JSON text of the value. ``sensitive_field:<name>`` is
+    reported for a dict key that ``sensitive_field`` accepts and whose value is not
+    ``None``, an empty string or a redaction marker; ``<name>`` is the key after
+    ``normalize_field_key``. An empty list means nothing was found.
+    """
     serialized = json.dumps(value, ensure_ascii=False)
     hits = [
         f"secret_pattern_{index}"

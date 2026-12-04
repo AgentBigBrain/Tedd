@@ -55,6 +55,14 @@ _LOCKFILES = frozenset(
 
 @dataclass(frozen=True, kw_only=True, repr=False)
 class IntakeHelpers:
+    """Optional helper programs and paths that a source read or intake may use.
+
+    They cover the reader interpreter, the document renderer, the Office converter and its
+    work folder, the SVG renderer and font, and the AV1 validator. ``None`` means the helper
+    is not configured. The class has no generated ``repr``, so the values do not appear when
+    an instance is printed.
+    """
+
     reader_python: str | None = None
     renderer: str | None = None
     office_converter: str | None = None
@@ -66,6 +74,13 @@ class IntakeHelpers:
 
 @dataclass(frozen=True, kw_only=True, repr=False)
 class IntakeFileRequest:
+    """Every input of one ``intake-file`` command, gathered before any of them is acted on.
+
+    ``selection`` is the only behavior; the other fields are carried to the command. The
+    class has no generated ``repr``, so the values do not appear when an instance is
+    printed.
+    """
+
     command: ClassVar[str] = "intake-file"
     config: Path
     session: GraphReadSession
@@ -93,6 +108,15 @@ class IntakeFileRequest:
     helpers: IntakeHelpers
 
     def selection(self) -> IntakeSelection:
+        """Build the retention selection for this request, refusing contradictory inputs first.
+
+        Raises:
+            SourceArchiveError: ``source_corrupt`` when an image unit or document page is
+                named without review-only mode; ``scope_denied`` when a renderer, Office
+                converter or Office work folder is supplied without a document page;
+                ``capture_incomplete`` when only one end of the byte range is given; and
+                whatever ``IntakeSelection`` refuses for the remaining values.
+        """
         # Inactive workflows return before evaluating selection or reading the input.
         if (self.image_unit is not None or self.document_page is not None) and not self.review_only:
             raise SourceArchiveError("source_corrupt")
@@ -130,6 +154,21 @@ class OwnerExport:
     sheet_excerpt: SheetExcerpt | None = None
 
     def metadata(self, scope: SourceScope, task: str, run: str, now: str) -> SourceMetadata:
+        """Describe the proposed archive version using the owner's export claim.
+
+        The payload hash becomes the source version. The gaps always record that the claim
+        is owner-confirmed and not verified with the provider, that the provider revision
+        is unknown and that current permission was not checked. A sheet excerpt adds two
+        more gaps, because copied cell locations are not the original ones. Sensitivity is
+        recorded as ``ordinary``.
+
+        Args:
+            scope: Scope the source is saved under.
+            task: Task performing the import.
+            run: Run performing the import.
+            now: Capture time. It is also hashed into the interaction ID, together with the
+                origin and the payload hash.
+        """
         return SourceMetadata(
             scope,
             self.source_id,
@@ -241,6 +280,16 @@ def owner_export_batch(value: object, root: Path) -> tuple[OwnerExport, ...]:
 
 
 def owner_export_description(batch: tuple[OwnerExport, ...]) -> str:
+    """Build the private confirmation text for the proposed export batch.
+
+    List each file with its claimed source, account, hash and purpose. JSON quoting
+    escapes embedded newlines and tabs. Sheet excerpts also identify the original
+    workbook, selected sheet and retention group.
+
+    Raises:
+        SourceArchiveError: ``scope_denied`` for disallowed C0 or bidirectional control
+            characters, or a description longer than 24,000 characters.
+    """
     lines = [
         "Preserve these ordinary exports in this task's private source archive?",
         "These source/account claims are owner-confirmed, not provider-verified.",
@@ -302,6 +351,11 @@ class IntakeSelection:
     root: Path | None = None
 
     def __post_init__(self) -> None:
+        """Validate retention purpose and require a range or whole-file reason to be exclusive.
+
+        Raise SourceArchiveError with ``scope_denied`` for an unknown purpose or
+        ``limit_exceeded`` for an invalid range or a range combined with a whole-file reason.
+        """
         if self.purpose not in (None, "fact", "context", "keep"):
             raise SourceArchiveError("scope_denied")
         if type(self.use_once) is not bool or type(self.relevant_generated) is not bool:
@@ -320,6 +374,11 @@ class IntakeSelection:
                 raise SourceArchiveError("limit_exceeded")
 
     def path(self, path: Path) -> Path:
+        """Normalize the selected input and require it to lie strictly inside any supplied root.
+
+        Relative paths, parent traversal and paths outside the root raise
+        SourceArchiveError with ``scope_denied``.
+        """
         if not path.is_absolute() or ".." in path.parts:
             raise SourceArchiveError("scope_denied")
         path = Path(os.path.abspath(path))
@@ -332,6 +391,23 @@ class IntakeSelection:
         return path
 
     def skip_reason(self, path: Path) -> str | None:
+        """Return why this file must not be retained, or ``None`` when it may be.
+
+        The first matching reason wins, in this order: ``temporary_only`` (use once),
+        ``no_retention_purpose``, ``excluded_input`` (a credential or application-state
+        name anywhere in the path, or a ``.env`` file), ``generated_or_dependency``
+        (dependency or build folders, lockfiles, minified or compiled files, unless the
+        file is marked relevant and a byte range is given) and
+        ``context_selection_required`` (neither a byte range nor a whole-file reason).
+
+        A file exactly two levels below the Codex home's ``attachments`` directory
+        can pass the ``.codex`` name check when that is its only excluded component.
+        The environment-file, generated-file and context-selection checks still apply.
+
+        Raises:
+            SourceArchiveError: ``scope_denied`` when the path is relative, contains ``..``
+                or lies outside ``root``.
+        """
         path = self.path(path)
         parts = {part.casefold() for part in path.parts}
         if self.use_once:
@@ -371,7 +447,8 @@ def prepare_local(
 
     Byte locations are zero-based half-open. Reading line numbers are relative to
     that explicitly named byte container, not fabricated whole-file line numbers.
-    PDF/Office inspection remains in the existing bounded worker owned by the CLI.
+    For PDF, Office and standalone images, the reading is None. The caller selects
+    the configured reader for those formats.
     """
     if selection.skip_reason(path) is not None:
         return None

@@ -1,4 +1,10 @@
-"""Measured private binding for the supported warm Lima macOS reader runtime."""
+"""Measured private binding for the supported warm Lima macOS reader runtime.
+
+load_mac_runtime_binding reads an existing manifest and verifies the enrolled
+files. MacRuntimeBinding.qualify checks them again around a bounded limactl
+query and compares the running instance and effective configuration with the
+enrollment. The caller provides the enrollment and manages the runtime.
+"""
 
 from __future__ import annotations
 
@@ -65,6 +71,7 @@ _PORT_FORWARD_FIELDS = {
 
 
 def _current_uid() -> int:
+    """Return the real user ID or raise SourceArchiveError with code ``capability_unavailable``."""
     getuid = getattr(os, "getuid", None)
     if not callable(getuid):
         raise SourceArchiveError("capability_unavailable")
@@ -112,11 +119,22 @@ def _darwin_mount_flags(path: Path) -> int:
 
 
 def _ownership_enforced(path: Path) -> None:
+    """Require effective filesystem ownership on Darwin mounts used for reader state.
+
+    Raise SourceArchiveError with code ``privacy_rejected`` if mount flags
+    cannot be read on Darwin or they report disabled ownership. Other
+    platforms skip this mount check.
+    """
     if sys.platform == "darwin" and _darwin_mount_flags(path) & _MNT_IGNORE_OWNERSHIP:
         raise SourceArchiveError("privacy_rejected")
 
 
 def _mapping(value: object, fields: set[str] | None = None) -> dict[str, object]:
+    """Return the input dictionary after checking string keys and any required key set.
+
+    A supplied field set must match exactly. Other shapes raise
+    SourceArchiveError with code ``source_corrupt``.
+    """
     if not isinstance(value, dict) or any(not isinstance(key, str) for key in value):
         raise SourceArchiveError()
     result = cast(dict[str, object], value)
@@ -132,6 +150,12 @@ def _integer(value: object, *, minimum: int = 0) -> int:
 
 
 def _path(value: object) -> Path:
+    """Read an existing absolute path and require its strict resolution to match.
+
+    Reject parent traversal and control characters with ``source_corrupt``.
+    Resolution failure raises SourceArchiveError with code ``source_unavailable``
+    and a different resolved path raises it with ``privacy_rejected``.
+    """
     if not isinstance(value, str) or not value or "\x00" in value:
         raise SourceArchiveError()
     path = Path(value)
@@ -152,11 +176,22 @@ def _path(value: object) -> Path:
 
 
 def _inside(path: Path, root: Path) -> None:
+    """Require the path to equal the root or have it as a lexical ancestor.
+
+    Callers resolve filesystem paths separately. An out-of-root path raises
+    SourceArchiveError with code ``privacy_rejected``.
+    """
     if path != root and root not in path.parents:
         raise SourceArchiveError("privacy_rejected")
 
 
 def _trusted_ancestry(path: Path) -> None:
+    """Check the directory and every ancestor for trusted ownership and permissions.
+
+    Each must be a directory owned by root or the current user with group and
+    other write bits clear. An inaccessible ancestor raises SourceArchiveError
+    with code ``source_unavailable``. A failed trust check uses ``privacy_rejected``.
+    """
     for parent in (path, *path.parents):
         try:
             info = parent.lstat()
@@ -173,6 +208,12 @@ def _trusted_ancestry(path: Path) -> None:
 
 @dataclass(frozen=True, repr=False)
 class _FileIdentity:
+    """Enrolled filesystem identity with an optional digest for a regular file.
+
+    Directory link counts can vary. An absent digest leaves content outside
+    the comparison performed by _check_identity.
+    """
+
     path: Path
     kind: str
     device: int
@@ -183,6 +224,11 @@ class _FileIdentity:
 
 
 def _decode_identity(value: object, *, private_root: Path | None) -> _FileIdentity:
+    """Decode an enrollment entry and check its existing path against any private root.
+
+    Only regular files may carry a SHA-256 digest. The live file's identity
+    and content are checked separately by _check_identity.
+    """
     item = _mapping(value, _IDENTITY_FIELDS)
     path = _path(item["path"])
     if private_root is not None:
@@ -212,6 +258,17 @@ def _file_hash(
     deadline: float,
     cancelled: Event | None,
 ) -> str:
+    """Hash at most 64 MiB from the file matching the caller's stat result.
+
+    Compare the opened descriptor with the supplied device, inode, kind, owner
+    and link count. Before returning the hex digest, recheck identity, size and
+    timestamps on the descriptor and path against the opened file.
+
+    Raises:
+        SourceArchiveError: ``limit_exceeded`` for larger input or
+            ``source_unavailable`` on an observed change, I/O failure,
+            cancellation or expiry during the read.
+    """
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags)
@@ -280,6 +337,20 @@ def _check_identity(
     deadline: float,
     cancelled: Event | None,
 ) -> None:
+    """Compare the live entry with its enrollment and verify any recorded content digest.
+
+    Private entries must belong to the current user, reside on the root device
+    and deny group and other access. Nonprivate entries may also belong to
+    root but cannot be writable by group or others. Regular files must have one
+    link. Directory link counts are excluded from the identity comparison.
+
+    Raises:
+        SourceArchiveError: ``source_unavailable`` if the live identity differs
+            from enrollment. A matching identity that violates the ownership,
+            device, link or permission rules raises ``privacy_rejected``.
+            Digest mismatch, failed inspection or cancellation raises
+            ``source_unavailable``.
+    """
     if _stopped(deadline, cancelled):
         raise SourceArchiveError("source_unavailable")
     try:
@@ -320,6 +391,11 @@ def _check_identity(
 
 
 def _profile_parts(root: Path, lima_home: Path, profile: str) -> tuple[Path, Path]:
+    """Return the instance and additional-disk paths for a valid Colima profile.
+
+    The Lima home must be at or below the private root. The resulting paths
+    are constructed here and checked against the filesystem by the caller.
+    """
     if _PROFILE.fullmatch(profile) is None:
         raise SourceArchiveError()
     _inside(lima_home, root)
@@ -327,6 +403,11 @@ def _profile_parts(root: Path, lima_home: Path, profile: str) -> tuple[Path, Pat
 
 
 def _profile_root(root: Path, profile: str, runtime: ReaderRuntime) -> Path:
+    """Return the socket parent named for this profile under the private root.
+
+    Also check that the runtime state directory is inside the root. A name or
+    containment mismatch raises SourceArchiveError with code ``privacy_rejected``.
+    """
     short = profile.removeprefix("colima-")
     profile_root = runtime.socket.parent
     if profile_root.name != short:
@@ -342,6 +423,12 @@ def _layout_paths(
     profile: str,
     runtime: ReaderRuntime,
 ) -> tuple[set[Path], set[Path], set[Path]]:
+    """Return the directory, static-file and mutable-entry sets for this runtime layout.
+
+    The socket must be docker.sock in the named profile directory. The sets
+    describe the expected paths for enrollment. Callers check what exists and
+    apply their warm or cold inventory rules.
+    """
     instance, disk_root = _profile_parts(root, lima_home, profile)
     profile_root = _profile_root(root, profile, runtime)
     if runtime.socket != profile_root / "docker.sock":
@@ -399,6 +486,13 @@ def _validate_file_inventory(
     profile: str,
     runtime: ReaderRuntime,
 ) -> None:
+    """Check that the warm manifest declares exactly the expected paths and kinds.
+
+    Require a digest for every static file and one hash-named cache image
+    without a content digest. Directories and mutable files and sockets carry
+    no digest. Missing, extra, duplicate or mistyped entries raise
+    SourceArchiveError with code ``source_corrupt``.
+    """
     directories, static, mutable = _layout_paths(root, lima_home, profile, runtime)
     indexed = {identity.path: identity for identity in identities}
     cache_parent = root / "cache" / "caches"
@@ -517,6 +611,11 @@ def _disabled_rosetta(config: dict[str, object]) -> bool:
 
 
 def _validate_networks(value: object) -> list[object]:
+    """Return the checked list containing one user-v2 interface named lima0.
+
+    A list entry that is not an object with string keys raises SourceArchiveError
+    with code ``source_corrupt``. Other unsupported settings use ``capability_unavailable``.
+    """
     if not isinstance(value, list) or len(value) != 1:
         raise SourceArchiveError("capability_unavailable")
     network = _mapping(value[0])
@@ -534,6 +633,11 @@ def _validate_networks(value: object) -> list[object]:
 
 
 def _validate_images(binding: MacRuntimeBinding, value: object) -> None:
+    """Require one aarch64 image at the enrolled cache path.
+
+    A list entry that is not an object with string keys raises SourceArchiveError
+    with code ``source_corrupt``. Other unsupported settings use ``capability_unavailable``.
+    """
     if not isinstance(value, list) or len(value) != 1:
         raise SourceArchiveError("capability_unavailable")
     image = _mapping(value[0])
@@ -556,6 +660,13 @@ def _validate_images(binding: MacRuntimeBinding, value: object) -> None:
 
 
 def _validate_config(binding: MacRuntimeBinding, value: object) -> None:
+    """Verify the effective Lima configuration against the enrolled profile and hash.
+
+    Check the VM shape, disk, image, network and ordered forwarding rules.
+    The digest comparison also binds fields beyond those explicitly checked.
+    An unsupported setting or mismatched digest raises SourceArchiveError
+    with code ``capability_unavailable``.
+    """
     config = _mapping(value)
     additional = [{"name": binding.profile, "format": False, "fsType": "ext4"}]
     firmware = config.get("firmware")

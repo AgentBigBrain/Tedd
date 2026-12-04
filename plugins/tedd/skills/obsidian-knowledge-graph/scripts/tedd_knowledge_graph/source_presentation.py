@@ -46,6 +46,7 @@ class PreviewPolicy:
     exposure: str
 
     def __post_init__(self) -> None:
+        """Validate the scope, absolute vault path, projection root identity and exposure mode."""
         if not isinstance(self.scope, SourceScope) or type(self.enabled) is not bool:
             raise SourceArchiveError("scope_denied")
         if not Path(text(self.vault_path)).is_absolute():
@@ -60,6 +61,21 @@ class PreviewPolicy:
 def decode_preview_policy(
     value: object, config: Mapping[str, object], scope: SourceScope
 ) -> PreviewPolicy | None:
+    """Decode a stored preview policy and check it against the configuration and scope.
+
+    Returns:
+        ``None`` when ``value`` is ``None``, otherwise the policy, whether or not it
+        is enabled.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` when ``value`` is not an object with
+            exactly the policy fields; ``scope_denied`` when the format is not 1,
+            the audience is not ``owner``, the sensitivities are not the single
+            entry ``ordinary``, ``exposure_approved`` is not true, ``enabled`` is not a
+            bool, or the policy's scope, vault path, root name or projection root
+            ID differs from ``scope`` or ``config``. The codes of ``PreviewPolicy``
+            and of the field decoders pass through.
+    """
     if value is None:
         return None
     obj = object_fields(
@@ -114,6 +130,23 @@ class PreparedSourceView:
     image_path: str | None = None
 
     def __post_init__(self) -> None:
+        """Refuse a view that is not a verified, bounded excerpt with linked memories.
+
+        Raises:
+            SourceArchiveError: ``limit_exceeded`` when ``memory_ids`` is not a tuple of
+                1 to ``MAX_SOURCE_VIEWS`` IDs or the encoded units exceed 12,000
+                characters; ``scope_denied`` when the excerpt is not a
+                ``SourceExcerpt`` with verified integrity, original privacy, complete
+                or partial coverage and at least one unit, or ``image_path`` does not
+                have the form
+                ``20 Evidence/source-<binding>-<sha256>-<hex>-<sha256>.png`` for this
+                view's binding; ``source_corrupt`` when a memory ID is
+                malformed or repeated, the title is not text of at most
+                ``SOURCE_TITLE_CHARS`` characters, the history head is not a SHA-256
+                digest, the reference's anchor is not among the excerpt's units, or a
+                unit or version count is not a non-negative integer;
+                ``privacy_rejected`` when the title holds secret material.
+        """
         if type(self.memory_ids) is not tuple or not 1 <= len(self.memory_ids) <= MAX_SOURCE_VIEWS:
             raise SourceArchiveError("limit_exceeded")
         for value in self.memory_ids:
@@ -154,6 +187,7 @@ class PreparedSourceView:
 
     @property
     def binding(self) -> str:
+        """Return the first 32 hex digits of the saved excerpt URI's SHA-256 digest."""
         return digest(self.excerpt.ref.as_uri().encode("utf-8"))[:32]
 
 
@@ -174,6 +208,7 @@ class RetainedSourceView:
 
     @property
     def binding(self) -> str:
+        """Return the same URI-derived binding used when the source preview was prepared."""
         return digest(self.ref.as_uri().encode("utf-8"))[:32]
 
 

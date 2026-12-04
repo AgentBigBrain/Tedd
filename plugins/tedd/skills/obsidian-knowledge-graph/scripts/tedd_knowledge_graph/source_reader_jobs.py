@@ -136,12 +136,28 @@ class ReaderJobs:
     def locked(
         self, deadline: float, cancelled: Event | None = None
     ) -> AbstractContextManager[None]:
-        """Reserve this runtime until the context exits, deadline, or cancellation."""
+        """Hold the exclusive journal lock for the calling thread until context exit.
+
+        While waiting, check the absolute monotonic deadline and the cancellation
+        event. Either can stop acquisition with ``source_unavailable``. Once the
+        lock is held, the caller checks for expiry or cancellation inside the block.
+        """
 
         return self._locked(deadline, cancelled)
 
     @contextmanager
     def _locked(self, deadline: float, cancelled: Event | None) -> Iterator[None]:
+        """Reserve the journal for the current thread until the context exits.
+
+        The monotonic deadline and cancellation event bound acquisition. Once the
+        file lock is held, journal operations use the captured file identities.
+        The caller is responsible for checking the deadline inside the context.
+
+        Raises:
+            SourceArchiveError: ``source_unavailable`` if lock acquisition expires,
+                cancellation is requested while waiting, or the lock cannot be
+                verified or released.
+        """
         if (
             isinstance(deadline, bool)
             or not isinstance(deadline, (int, float))
@@ -219,6 +235,11 @@ class ReaderJobs:
         return time.monotonic() >= deadline or (cancelled is not None and bool(cancelled.is_set()))
 
     def _require_lock(self) -> None:
+        """Verify that the calling thread still holds the lock for this journal.
+
+        Raise SourceArchiveError with code ``source_unavailable`` if the thread
+        lacks a reservation or either file identity has changed.
+        """
         handle = self._handle
         if (
             handle is None
@@ -245,6 +266,12 @@ class ReaderJobs:
             raise SourceArchiveError("source_unavailable") from None
 
     def _read(self) -> dict[str, object]:
+        """Read the current receipt while holding this thread's journal reservation.
+
+        Return the idle, pending or bound record only after checking its version,
+        runtime identity and phase-specific identifiers. A changed lock or journal
+        invalidates the reservation.
+        """
         self._require_lock()
         try:
             value = parse_json(
@@ -291,6 +318,11 @@ class ReaderJobs:
         return record
 
     def _write(self, record: dict[str, object]) -> None:
+        """Replace the reserved journal and remember its new identity for this lock holder.
+
+        The caller supplies a phase record and holds the reservation. An oversized
+        encoded record raises SourceArchiveError with code ``source_corrupt``.
+        """
         self._require_lock()
         payload = encode(record)
         if len(payload) > _JOURNAL_BYTES:

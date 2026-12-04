@@ -108,6 +108,37 @@ def _container_spans(payload: bytes, members: list[zipfile.ZipInfo]) -> dict[str
 def _package(
     payload: bytes, inspect_image: Callable[[bytes, str], int] | None, gaps: set[str]
 ) -> tuple[dict[str, ET.Element], list[tuple[str, int]]]:
+    """Read an OOXML package in memory into screened XML parts and image frame counts.
+
+    Only ``.xml`` and ``.rels`` parts, image parts in a ``media`` folder or as the
+    package thumbnail, and numbered printer-settings parts are admitted. Every part
+    is read under a size bound and compared with its bytes in the container. XML
+    text is screened and its structure bounded; images are counted through
+    ``inspect_image``. Labels for what was found are added to ``gaps``.
+
+    Returns:
+        The root element of each XML part by part name, and each image part's name
+        with its frame count.
+
+    Raises:
+        SourceArchiveError: ``limit_exceeded`` for a member count outside 1 to 4096,
+            a part over ``READING_BYTES``, a package over ``PDF_BYTES`` when
+            expanded, XML deeper than 64 levels or with more than 100,000
+            elements, or more than 256 image frames; ``source_corrupt`` for a
+            member name that is absolute, repeated or not canonical or that
+            contains ``..``, a backslash or a colon, for a directory member and
+            for an encrypted member; ``capability_unavailable`` for a container
+            layout or part type that is not admitted, an embeddings, ActiveX or
+            external-links folder, an image part when ``inspect_image`` is
+            ``None``, an external relationship other than a hyperlink, or custom
+            XML other than an empty bibliography store; ``privacy_rejected`` for a
+            DOCTYPE or ENTITY declaration or text that ``_screen`` refuses;
+            ``capture_incomplete`` for an image or printer-settings relationship
+            whose target is not an admitted part.
+        zipfile.BadZipFile: For a malformed ZIP. XML parse and text decoding
+            errors are raised unchanged as well; ``read_office`` converts them all
+            to ``source_corrupt``.
+    """
     result: dict[str, ET.Element] = {}
     seen: set[str] = set()
     images: set[str] = set()
@@ -371,6 +402,21 @@ def _word_text(element: ET.Element) -> str:
 
 
 def _docx(parts: dict[str, ET.Element], gaps: set[str]) -> tuple[SourceUnit, ...]:
+    """Convert a Word document's body, footnotes and endnotes into reading units.
+
+    Each top-level paragraph becomes a ``section`` unit and each table row a ``row``
+    unit whose cells are labelled ``C1``, ``C2`` and so on; rows after the first
+    repeat the first row as context. Footnote and endnote paragraphs follow as
+    ``section`` units. Blank text adds no unit. Tracked changes are quoted in
+    brackets, not applied. Labels are added to ``gaps`` for tables, unsupported
+    body elements, tracked changes, comment, header and footer parts, note
+    references without note text, drawings and fields.
+
+    Raises:
+        SourceArchiveError: ``capture_incomplete`` when ``word/document.xml`` is
+            missing; ``source_corrupt`` when it has no body or a table row has no
+            cells. The codes of ``_append`` pass through.
+    """
     root = _part(parts, "word/document.xml")
     body = root.find(f"{{{W}}}body")
     if body is None:
@@ -456,6 +502,24 @@ def _cell_position(value: str) -> tuple[int, int]:
 
 
 def _saved_cell(cell: ET.Element, strings: tuple[str, ...], gaps: set[str]) -> str:
+    """Return one worksheet cell's saved value, formula text and style as a string.
+
+    The formula is quoted, not evaluated. The result reads ``saved <type>: <value>``,
+    preceded by the formula when the cell has one and followed by the style index
+    for numeric and date cells and for any cell that carries a style. Labels are
+    added to ``gaps`` for error values, formulas and values whose displayed form is
+    not known.
+
+    Args:
+        strings: The workbook's shared strings, which ``s`` cells index.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` for an unknown cell type, a shared
+            string index that is not a number below ``len(strings)``, a numeric
+            cell whose value is neither empty nor a decimal number with an
+            optional exponent, or a boolean cell whose value is not ``0``, ``1``
+            or empty.
+    """
     value = cell.findtext(f"{{{S}}}v")
     kind = cell.get("t", "n")
     if kind == "s":
@@ -508,6 +572,23 @@ def _saved_cell(cell: ET.Element, strings: tuple[str, ...], gaps: set[str]) -> s
 
 
 def _xlsx(parts: dict[str, ET.Element], gaps: set[str]) -> tuple[SourceUnit, ...]:
+    """Convert a workbook's worksheets into one ``row`` unit per row that has cells.
+
+    Each unit starts with the sheet name, the sheet state and the row's hidden flag,
+    repeats row 1 as header context for later rows, and lists every cell by address
+    with the text from ``_saved_cell``. Labels are added to ``gaps`` for filters,
+    drawings, merged cells, conditional formatting and rows that have no row 1 to
+    serve as header, and ``workbook_locale_timezone_unknown`` is added in every
+    case.
+
+    Raises:
+        SourceArchiveError: ``capture_incomplete`` when the workbook part or a
+            sheet's worksheet part is missing; ``source_corrupt`` when two sheets
+            share an ID or a name (ignoring case), row numbers do not increase, or
+            a cell lies outside its row or does not come after the previous
+            column; ``limit_exceeded`` for a cell address beyond column 16384 or
+            row 1048576. The codes of ``_saved_cell`` and ``_append`` pass through.
+    """
     root = _part(parts, "xl/workbook.xml")
     relations = _relationships(parts, "xl/workbook.xml", "worksheet")
     shared = parts.get("xl/sharedStrings.xml")
@@ -571,6 +652,20 @@ def _xlsx(parts: dict[str, ET.Element], gaps: set[str]) -> tuple[SourceUnit, ...
 
 
 def _pptx(parts: dict[str, ET.Element], gaps: set[str]) -> tuple[SourceUnit, ...]:
+    """Convert a presentation into one ``slide`` unit per slide, in slide-list order.
+
+    A unit holds the slide's paragraph text followed by the body text of its notes
+    slide under ``Speaker notes:``. A slide without readable text gets a fixed
+    sentence saying that the visual source is required. Labels are added to
+    ``gaps`` for graphic frames, connectors and pictures, for timing and
+    transitions, for slides without a notes relationship and for slides without
+    text.
+
+    Raises:
+        SourceArchiveError: ``capture_incomplete`` when the presentation part, a
+            slide part or a notes part is missing; ``source_corrupt`` when two
+            slides share an ID. The codes of ``_append`` pass through.
+    """
     root = _part(parts, "ppt/presentation.xml")
     relations = _relationships(parts, "ppt/presentation.xml", "slide")
     units: list[SourceUnit] = []
@@ -660,6 +755,34 @@ def read_office(
     for_rendering: bool = False,
     sheet_excerpt: bool = False,
 ) -> DocumentReading:
+    """Read a saved ``docx``, ``xlsx`` or ``pptx`` payload into inert reading units.
+
+    The package is parsed in memory; nothing is rendered, calculated or written to
+    disk. Text units come first, followed by one ``image_page`` unit per frame of
+    each embedded image. The reading's gaps include ``office_layout_not_rendered``
+    in every case. Its reader ID is ``tedd-ooxml:`` followed by 2, 5, 6, 7 or 8,
+    chosen by the features the package uses.
+
+    Args:
+        maximum_bytes: Largest payload accepted, at most ``PDF_BYTES``.
+        inspect_image: Callback that validates one embedded image and returns its
+            frame count; without it a package that has images is refused.
+        for_rendering: Also refuse fields and formulas outside the fixed subset
+            that may be passed to a renderer.
+        sheet_excerpt: Require a workbook with exactly one sheet and no formulas
+            or defined names.
+
+    Raises:
+        SourceArchiveError: ``capability_unavailable`` when ``kind`` is not one of
+            the three, or ``for_rendering`` finds a field or formula outside the
+            subset; ``limit_exceeded`` when ``payload`` is not bytes or is longer
+            than ``maximum_bytes``; ``capture_incomplete`` when ``sheet_excerpt``
+            is set and the payload is not such a workbook; ``source_corrupt`` for
+            a malformed ZIP, malformed XML, text that is not UTF-8 or a
+            ``maximum_bytes`` outside 1 to ``PDF_BYTES``. The codes of
+            ``_package``, of the three format readers and of ``DocumentReading``
+            pass through.
+    """
     positive(maximum_bytes, maximum=PDF_BYTES)
     if kind not in ("docx", "xlsx", "pptx"):
         raise SourceArchiveError("capability_unavailable")

@@ -1,4 +1,18 @@
-"""Bounded validation of one reviewed Lima cidata ISO."""
+"""Bounded validation of one reviewed Lima cidata ISO.
+
+The module reads one ``cidata`` ISO 9660 file under a deadline, parses its
+directory tree from the bytes in memory and accepts it only when its files match
+a reviewed baseline: every fixed file by SHA-256, and ``meta-data`` and
+``lima.env`` after their per-boot instance ID is replaced by a placeholder.
+``lima.env`` must also set both local DNS ports to 0. The file is limited to
+64 MiB and 128 entries, and a file that changes while it is read is refused.
+
+Nothing is written, mounted or executed here. The caller supplies the baseline,
+the deadline and the cancellation event, and decides what to do with the
+returned snapshot.
+
+Main entry points: ``validate_cidata``, ``ColdIsoBaseline`` and ``IsoSnapshot``.
+"""
 
 from __future__ import annotations
 
@@ -32,6 +46,17 @@ def _valid_hash(value: object) -> bool:
 
 @dataclass(frozen=True, repr=False)
 class ColdIsoBaseline:
+    """Reviewed contents that a Lima cidata ISO must match.
+
+    ``entries`` maps the path of each fixed file inside the ISO to its SHA-256. The
+    other two fields are the SHA-256 of ``meta-data`` and of ``lima.env`` after
+    their instance ID is replaced by a placeholder. Construction raises
+    ``SourceArchiveError`` with code ``source_corrupt`` when ``entries`` is empty or
+    has more than 126 names, when a name is empty, starts with a slash, has a ``..``
+    component or is ``meta-data`` or ``lima.env``, or when any digest is not 64
+    lowercase hexadecimal characters. ``entries`` is stored as a read-only copy.
+    """
+
     entries: Mapping[str, str]
     meta_data_normalized_sha256: str
     lima_env_normalized_sha256: str
@@ -59,6 +84,12 @@ class ColdIsoBaseline:
 
 @dataclass(frozen=True, repr=False)
 class IsoSnapshot:
+    """Identity of one validated cidata ISO file as it was read.
+
+    Holds the device, inode and size of the opened file, the SHA-256 of its bytes
+    and the instance ID found in it.
+    """
+
     device: int
     inode: int
     size: int
@@ -78,6 +109,20 @@ def _active(deadline: float, cancelled: Event | None) -> None:
 
 
 def _read(path: Path, deadline: float, cancelled: Event | None) -> tuple[bytes, os.stat_result]:
+    """Read the whole ISO file and return its bytes with the stat of the opened file.
+
+    The parent directory and the file must pass ``source_files.check_entry``. The
+    opened file must be the regular file that was checked (same device, inode and
+    size). After reading, the open file and the path are each compared with their
+    earlier stat, including modification and change time, so a file that changed or
+    was replaced during the read is refused.
+
+    Raises:
+        SourceArchiveError: ``limit_exceeded`` when the file is empty or larger than
+            64 MiB; ``source_unavailable`` when the deadline has passed, ``cancelled``
+            is set, the file changed or was replaced, or an ``OSError`` occurs
+            (a missing file included); ``privacy_rejected`` from ``check_entry``.
+    """
     _active(deadline, cancelled)
     try:
         source_files.check_entry(path.parent, directory=True)
@@ -141,6 +186,18 @@ def _dual(data: bytes, offset: int, width: int) -> int:
 
 
 def _name(record: bytes) -> str:
+    """Return the entry name of one ISO 9660 directory record.
+
+    A Rock Ridge ``NM`` alternate name is used when the record has one. Otherwise
+    the ISO name is used, lowercased and without a trailing ``;1``.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` when the name does not fit the
+            record, a system-use entry is malformed, an ``SL``, ``CL``, ``PL`` or ``CE`` entry is
+            present, there is a second ``NM`` entry or one with flags set, the name
+            does not decode, or the name is empty, is ``.`` or ``..``, is longer than
+            128 UTF-8 bytes or contains a slash, a backslash or a NUL character.
+    """
     length = record[32]
     if 33 + length > len(record):
         raise SourceArchiveError()
@@ -196,6 +253,24 @@ def _record(data: bytes, offset: int) -> tuple[int, int, bool, bytes]:
 
 
 def _entries(data: bytes, deadline: float, cancelled: Event | None) -> dict[str, bytes]:
+    """Parse a cidata ISO 9660 image held in memory and return its files by path.
+
+    The image must consist of whole 2048-byte blocks, at least 20 of them and at
+    most 64 MiB, with a primary volume descriptor labelled ``cidata`` in sector 16,
+    the set terminator in sector 17 and no volume descriptor signature in any other
+    sector. The directory tree is walked from the root, at most 16 levels below it.
+
+    Returns:
+        File contents keyed by slash-separated path. Directories are not included.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` when the volume descriptors, a
+            directory record or a name is malformed, a path repeats or is longer
+            than 256 UTF-8 bytes, an extent starts before sector 18 or ends outside
+            the image, two extents overlap, or a directory has no file beneath it;
+            ``limit_exceeded`` for more than 128 files and directories;
+            ``source_unavailable`` when the deadline passes or ``cancelled`` is set.
+    """
     if len(data) % _BLOCK or not 20 * _BLOCK <= len(data) <= _MAX_BYTES:
         raise SourceArchiveError()
     primary = data[16 * _BLOCK : 17 * _BLOCK]
@@ -222,6 +297,13 @@ def _entries(data: bytes, deadline: float, cancelled: Event | None) -> dict[str,
     extents: list[tuple[int, int]] = []
 
     def walk(prefix: str, sector: int, size: int, depth: int) -> None:
+        """Walk one directory extent and record its files, subdirectories and extents.
+
+        Adds to the enclosing ``files``, ``directories`` and ``extents`` and recurses
+        into each subdirectory. The self and parent records are skipped, and must be
+        directory records. A record may not cross a block boundary or the end of the
+        directory. Refusals are those listed for ``_entries``.
+        """
         _active(deadline, cancelled)
         if depth > 16 or size == 0:
             raise SourceArchiveError()
@@ -290,7 +372,11 @@ def _normalized(data: bytes) -> tuple[bytes, bytes]:
 def validate_cidata(
     path: Path, baseline: ColdIsoBaseline, deadline: float, cancelled: Event | None
 ) -> IsoSnapshot:
-    """Accept only the reviewed ISO entry set and per-boot IID variation."""
+    """Verify the extracted files against the baseline and return a whole-ISO snapshot.
+
+    The instance ID may vary across boots and must agree in both files that carry it.
+    The snapshot digest covers the original bytes, including ISO layout and padding.
+    """
 
     if not isinstance(path, Path) or not isinstance(baseline, ColdIsoBaseline):
         raise SourceArchiveError()

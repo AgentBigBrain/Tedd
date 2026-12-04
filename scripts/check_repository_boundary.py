@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Fail closed when private runtime material enters the Tedd source tree."""
+"""Check the Git file inventory and Tedd's plugin packaging rules before release.
+
+The checks flag disallowed paths and file types, SQLite data, and text matching
+the repository's token and local-path patterns. They also check Python syntax,
+plugin and marketplace manifests, the packaged skills, and the repository's
+Python guidance. A finding gives the contributor a location or packaging rule
+to investigate.
+"""
 
 from __future__ import annotations
 
@@ -260,6 +267,18 @@ def synthetic_path_fixture(path: Path, match: re.Match[bytes]) -> bool:
 
 
 def artifact_errors(path: Path, payload: bytes) -> list[str]:
+    """Return every boundary finding for one repository file, or an empty list.
+
+    ``path`` must lie inside the repository and ``payload`` is the file's full content.
+    The findings cover the file's type and name (unapproved type, runtime or configuration
+    names, private or generated suffixes, SQLite sidecars, data streams, forbidden
+    directories, unexpected JSON) and its content (an embedded SQLite database, Python
+    that does not compile, text matching a token pattern, publisher identity outside the
+    files allowed to carry it, and a developer home path).
+
+    A token or home-path match that ``synthetic_security_fixture`` or
+    ``synthetic_path_fixture`` accepts as a synthetic test fixture is not reported.
+    """
     relative = path.relative_to(ROOT)
     parts = set(relative.parts)
     lower_parts = {part.lower() for part in relative.parts}
@@ -707,7 +726,7 @@ def orchestration_skill_contract_errors(skill_root: Path, tedd_skill: Path) -> l
 
 
 def claude_manifest_errors(plugin: Mapping[str, object]) -> list[str]:
-    """Keep the Claude package limited to shared skills and one read-only graph launch."""
+    """Check Claude's package metadata, required file options, graph server and handoff hooks."""
     documents: list[dict[str, object]] = []
     for path in (CLAUDE_PLUGIN_MANIFEST, CLAUDE_MARKETPLACE_MANIFEST):
         try:
@@ -792,6 +811,18 @@ def claude_manifest_errors(plugin: Mapping[str, object]) -> list[str]:
 
 
 def manifest_errors() -> list[str]:
+    """Return every packaging-contract finding for the plugin, or an empty list.
+
+    The checks cover the Codex plugin manifest (allowed fields, name, version format,
+    paths, repository and license values, author, keywords and interface fields), the
+    plugin icon and social preview files, the MCP packaging, the portable and Claude
+    manifests, the marketplace entry, the packaged skills and the references reachable
+    from them, the repository-local Python skill, the Tedd identity and alias skills,
+    and the repository files that must exist.
+
+    A plugin or marketplace manifest that cannot be read or parsed ends the check with
+    that single finding. The function only reads files.
+    """
     errors: list[str] = []
     try:
         plugin = json.loads(PLUGIN_MANIFEST.read_text(encoding="utf-8"))

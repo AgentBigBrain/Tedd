@@ -238,6 +238,20 @@ def _riff_chunks(payload: bytes) -> Iterator[tuple[bytes, bytes]]:
 
 
 def _webp_pixels(chunks: tuple[tuple[bytes, bytes], ...]) -> tuple[int, int]:
+    """Return the width and height declared by one WebP image's bitstream chunks.
+
+    ``chunks`` are the image-data chunks of one still image or one animation frame:
+    a single ``VP8L`` or ``VP8 `` chunk, or an ``ALPH`` chunk followed by one ``VP8 ``
+    chunk. The size is read from the bitstream header, not decoded.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` for no chunks, an ``ALPH``, ``VP8L`` or
+            ``VP8 `` header that is not accepted, an ``ALPH`` chunk not followed by
+            exactly one ``VP8 `` chunk, or uncompressed alpha whose length does not
+            match the pixel count; ``privacy_rejected`` for any additional chunk
+            or a chunk of another type; ``limit_exceeded`` when a side is 0 or
+            above 131072 pixels or the image has more than 128,000,000 pixels.
+    """
     alpha = b""
     if not chunks:
         raise SourceArchiveError()

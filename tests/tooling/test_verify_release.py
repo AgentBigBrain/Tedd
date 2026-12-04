@@ -391,6 +391,14 @@ class VerifyReleaseTests(unittest.TestCase):
                 "--append",
                 "scripts/check_documentation.py",
             ),
+            (
+                sys.executable,
+                "-m",
+                "coverage",
+                "run",
+                "--append",
+                "scripts/check_docstrings.py",
+            ),
         ]
         expected.extend(
             [
@@ -420,9 +428,9 @@ class VerifyReleaseTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in run.call_args_list], expected)
         for index, call in enumerate(run.call_args_list):
             call_env = call.kwargs["env"]
-            if index in (1, 2):
+            if index in (1, 2, 3):
                 self.assertEqual(call_env, check_env)
-            elif index == 3:
+            elif index == 4:
                 self.assertEqual(
                     call_env,
                     {
@@ -441,7 +449,7 @@ class VerifyReleaseTests(unittest.TestCase):
             verify_release.run_tests(env=env, with_coverage=True)
 
         expected = str(verify_release.ROOT / "scripts") + os.pathsep + "existing-imports"
-        for index in (1, 2):
+        for index in (1, 2, 3):
             self.assertEqual(run.call_args_list[index].kwargs["env"]["PYTHONPATH"], expected)
         self.assertEqual(env, {"PYTHONPATH": "existing-imports"})
 
@@ -498,6 +506,32 @@ class VerifyReleaseTests(unittest.TestCase):
                 (sys.executable, "-m", "mypy"),
             ],
         )
+
+    def test_main_runs_every_dependency_free_repository_check(self) -> None:
+        parsed = argparse.Namespace(require_bash=False, expected_python=None, quality=False)
+        fake_parser = mock.Mock()
+        fake_parser.parse_args.return_value = parsed
+        with (
+            mock.patch.object(verify_release, "parser", return_value=fake_parser),
+            mock.patch.object(verify_release, "validate_python_version"),
+            mock.patch.object(verify_release, "run") as run,
+            mock.patch.object(verify_release, "validate_json"),
+            mock.patch.object(verify_release, "validate_shell_scripts"),
+            mock.patch.object(verify_release, "run_quality_checks") as quality,
+            mock.patch.object(verify_release, "run_tests") as tests,
+        ):
+            self.assertEqual(verify_release.main(), 0)
+
+        self.assertEqual(
+            [call.args[0] for call in run.call_args_list],
+            [
+                (sys.executable, "scripts/check_repository_boundary.py"),
+                (sys.executable, "scripts/check_documentation.py"),
+                (sys.executable, "scripts/check_docstrings.py"),
+            ],
+        )
+        quality.assert_not_called()
+        self.assertFalse(tests.call_args.kwargs["with_coverage"])
 
     def test_main_quality_path_enables_coverage(self) -> None:
         parsed = argparse.Namespace(require_bash=False, expected_python=None, quality=True)

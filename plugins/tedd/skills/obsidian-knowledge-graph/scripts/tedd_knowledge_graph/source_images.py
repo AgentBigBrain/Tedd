@@ -72,6 +72,12 @@ class ImageUnit:
     reconstruction_size: tuple[int, int] | None = None
 
     def __post_init__(self) -> None:
+        """Check the unit's role, native index, parent, orientation and image dimensions.
+
+        Only auxiliary units carry a parent index. Dimensions must be positive and at
+        most 131072 per axis. Over 128 million original pixels raises SourceArchiveError
+        with ``limit_exceeded``.
+        """
         if not isinstance(self.role, str) or self.role not in {
             "still",
             "frame",
@@ -103,6 +109,7 @@ class ImageUnit:
         return f"{self.role}:{parent}:{self.native_index}"
 
     def as_dict(self) -> dict[str, object]:
+        """Encode dimensions as arrays and omit reconstruction dimensions when unavailable."""
         value = asdict(self)
         value["size"] = list(self.size)
         if self.reconstruction_size is None:
@@ -114,12 +121,36 @@ class ImageUnit:
 
 @dataclass(frozen=True, repr=False)
 class ImageInventory:
+    """Validated description of one image file's format, units and metadata categories.
+
+    ``units`` lists the file's constituent images and ``metadata_categories`` names
+    which of ``description``, ``identifying`` and ``location`` metadata it carries.
+    Construction applies the rules listed on ``__post_init__``.
+    """
+
     original_sha256: str
     format: str
     units: tuple[ImageUnit, ...]
     metadata_categories: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        """Refuse an inventory that breaks the closed rules for its format.
+
+        Raises:
+            SourceArchiveError: ``capability_unavailable`` when ``format`` is not one of
+                the supported format names; ``capture_incomplete`` when there is no
+                top-level unit or the top-level native indices are not 0, 1, 2 and so
+                on in order; ``limit_exceeded`` when the units total more than
+                256,000,000 pixels, counting the larger of each unit's size and
+                reconstruction size; ``source_corrupt`` when the digest is malformed,
+                the categories are not a sorted tuple without repeats drawn from
+                ``description``, ``identifying`` and ``location``, the units are not a
+                tuple of 1 to 256 ``ImageUnit`` values, a role is not allowed for the
+                format, a reconstruction size appears on a format other than ``avif``
+                or ``heif``, two units share a selector, an auxiliary unit's parent is
+                not a top-level index, a ``still`` unit comes with more than one
+                top-level unit, or a ``poster`` unit is not first.
+        """
         sha256(self.original_sha256)
         if not isinstance(self.format, str) or self.format not in _ROLES:
             raise SourceArchiveError("capability_unavailable")
@@ -194,6 +225,7 @@ class ImageInventory:
         )
 
     def source_units(self) -> tuple[SourceUnit, ...]:
+        """Return one text-free image page per inventory unit, numbered from one in order."""
         return tuple(
             SourceUnit(
                 f"u{position}",
@@ -219,6 +251,7 @@ class ImageInventory:
             raise SourceArchiveError("privacy_rejected")
 
     def as_dict(self) -> dict[str, object]:
+        """Encode the original digest, format, units and version-one metadata categories."""
         return {
             "original_sha256": self.original_sha256,
             "format": self.format,
@@ -229,6 +262,17 @@ class ImageInventory:
 
     @classmethod
     def decode(cls, value: object) -> ImageInventory:
+        """Build an inventory from the JSON form that ``as_dict`` produces.
+
+        Raises:
+            SourceArchiveError: ``source_corrupt`` when ``value`` is not an object with
+                exactly the ``as_dict`` fields, ``metadata_profile`` is not the integer
+                1, the categories are not a list of at most 3 items, the units are not
+                a list of 1 to 256 objects with exactly the unit fields
+                (``reconstruction_size`` is optional), or a size is not a two-item list
+                of positive integers. The ``ImageUnit`` and ``ImageInventory``
+                construction rules then apply with their own codes.
+        """
         obj = object_fields(
             value, {"original_sha256", "format", "units", "metadata_profile", "metadata_categories"}
         )
@@ -285,6 +329,11 @@ class ImageReading:
     view: str = "presentation"
 
     def __post_init__(self) -> None:
+        """Check that the selected view, unit, PNG and crop describe one valid rendering.
+
+        An inventory-only reading carries no PNG or crop and uses the presentation
+        view. A rendered unit requires a PNG of at most 8 MiB with matching geometry.
+        """
         if not isinstance(self.inventory, ImageInventory):
             raise SourceArchiveError()
         if self.view not in ("presentation", "reconstruction"):
@@ -304,6 +353,7 @@ class ImageReading:
 
     @property
     def document(self) -> DocumentReading:
+        """Build the image document reading from the inventory's digest, page units and gaps."""
         return DocumentReading(
             self.inventory.original_sha256,
             self.inventory.source_units(),
@@ -313,6 +363,12 @@ class ImageReading:
         )
 
     def review(self, scope_key: str, source_key: str, audience: str) -> ReviewRendering:
+        """Bind the PNG and its pixel coverage to the source, unit, view and audience.
+
+        This constructs rendering metadata. Offering a token and acknowledging delivery
+        belong to the review book. Raise SourceArchiveError with ``capture_incomplete`` for
+        an inventory-only reading or ``capability_unavailable`` for missing reconstruction size.
+        """
         if self.position is None or self.png is None:
             raise SourceArchiveError("capture_incomplete")
         unit = self.inventory.units[self.position - 1]
@@ -337,6 +393,11 @@ class ImageReading:
     def require_reviews(
         self, book: ReviewBook, scope_key: str, source_key: str, audience: str
     ) -> None:
+        """Require a review for each unit's presentation and any available reconstruction.
+
+        Presentation reviews use the unit's orientation. Reconstruction reviews use the
+        reconstruction dimensions and orientation 1.
+        """
         for position, unit in enumerate(self.inventory.units, 1):
             views = [("presentation", unit.size, unit.orientation)]
             if unit.reconstruction_size is not None:
@@ -357,6 +418,18 @@ class ImageReading:
         size: tuple[int, int],
         orientation: int,
     ) -> None:
+        """Refuse unless ``book`` holds an acknowledged review of one whole unit view.
+
+        A review counts when it is acknowledged, has the same scope, source, original
+        digest, unit, audience, original size, orientation and view, and is either an
+        overview without a rectangle or a rectangle that covers the full oriented image.
+        Nothing is offered to or recorded in ``book``.
+
+        Raises:
+            SourceArchiveError: ``privacy_rejected`` when no such review exists;
+                ``scope_denied`` when ``book`` is closed or the audience or view is not
+                one that ``ReviewRendering`` accepts.
+        """
         oriented = size[::-1] if orientation >= 5 else size
         # A lookup probe, never an offered/delivered receipt. Actual approvals
         # come only from this turn's book and its exact source/unit binding.
@@ -380,6 +453,25 @@ class ImageReading:
 
     @classmethod
     def decode(cls, payload: bytes, value: object) -> ImageReading:
+        """Build a reading from the image worker's result object for ``payload``.
+
+        The result must report status ``text_screened``, resources ``bounded``, kind
+        ``image`` and reader ``tedd-image:1``, carry the digest of ``payload`` both at the
+        top level and in its inventory, and list exactly the units and gaps that the
+        inventory implies. A result with ``png_base64`` is a rendered unit: its PNG is
+        decoded and checked against ``png_sha256``, and its reported original size,
+        output size and orientation must equal those derived from the inventory and the
+        PNG header.
+
+        Returns:
+            An inventory-only reading, or a rendered reading with its position, PNG,
+            rectangle and view.
+
+        Raises:
+            SourceArchiveError: ``source_corrupt`` when ``value`` is not an object with
+                exactly the expected fields or one of the checks above fails. Codes from
+                ``ImageInventory.decode`` and from constructing the reading pass through.
+        """
         if not isinstance(value, dict):
             raise SourceArchiveError()
         rendered = "png_base64" in value

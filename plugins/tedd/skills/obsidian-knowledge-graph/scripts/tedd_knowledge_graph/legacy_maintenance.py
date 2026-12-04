@@ -48,6 +48,19 @@ def redact_payload(
     include_identity: bool,
     utc_now: Callable[[], str],
 ) -> None:
+    """Tombstone ``record`` in place: redact its text fields and mark it redacted.
+
+    Each text field that is present and not empty (among them name, title, summary,
+    value, excerpt, uri, rationale, resolution, type, kind, family and key) becomes
+    ``[redacted]``. Aliases and identity keys are emptied, ``redirect_to`` and
+    ``redirect_source_ref`` are removed, and ``status`` and ``authority_state``
+    become ``redacted`` when present. ``lifecycle`` is set to ``redacted``,
+    ``active`` to false and ``redacted_at`` to the clock's time. Other fields, such
+    as the ID and references, are left as they are.
+
+    Args:
+        include_identity: Ignored; identity text is redacted in both cases.
+    """
     del include_identity  # v1 tombstones all user-controlled text, including identity text.
     text_fields = {
         "excerpt",
@@ -93,6 +106,22 @@ def redact_record(
     record_id: str,
     dependencies: MaintenanceDependencies,
 ) -> JsonObject:
+    """Redact one record by ID together with the records that carry its evidence.
+
+    The graph is changed in place and no journal entry is written here. Besides the
+    record itself, the cascade tombstones: entities that redirect to it (when it is
+    an entity), the observations in its ``observation_refs``, and the sources named
+    by its ``evidence_refs`` or ``source_ref`` or by the ``source_ref`` of those
+    observations.
+
+    Returns:
+        ``id``, ``collection``, ``status`` (``redacted``), ``cascaded_ids`` and
+        ``changed``. ``changed`` is false, and nothing is modified, when the record
+        was already redacted.
+
+    Raises:
+        ValueError: When no collection holds a record with ``record_id``.
+    """
     for collection in dependencies.collections:
         for record in _records(graph, collection):
             if record.get("id") != record_id:
@@ -143,6 +172,19 @@ def resolve_loop(
     resolution: str,
     dependencies: MaintenanceDependencies,
 ) -> JsonObject:
+    """Mark one open loop resolved with the given resolution text.
+
+    The loop is changed in place (``status``, ``resolved_at``, ``resolution``) and
+    no journal entry is written here.
+
+    Returns:
+        ``id``, ``status`` (``resolved``) and ``changed``. ``changed`` is false when
+        the loop was already resolved with the same resolution after whitespace
+        normalization.
+
+    Raises:
+        ValueError: When ``loop_id`` is unknown or the loop is redacted.
+    """
     loop = dependencies.index_by_id(_records(graph, "open_loops")).get(loop_id)
     if not loop:
         raise ValueError(f"Unknown open-loop id: {loop_id}")
@@ -168,6 +210,16 @@ def mutation_journal(
     details: JsonObject | None,
     dependencies: MaintenanceDependencies,
 ) -> int:
+    """Append a journal entry for a non-capture mutation and return its watermark.
+
+    The entry records ``action`` and ``changed_ids`` with a fingerprint derived
+    from them and the next watermark. The producer, discovery kind, read-basis
+    watermark and a deep copy of ``details`` are added when given.
+
+    Raises:
+        ValueError: When ``discovery_kind`` is not a supported kind, or when
+            ``based_on_watermark`` is negative or above the committed watermark.
+    """
     watermark = dependencies.integer_value(graph.get("next_watermark", 1))
     entry: JsonObject = {
         "fingerprint": dependencies.stable_hash(

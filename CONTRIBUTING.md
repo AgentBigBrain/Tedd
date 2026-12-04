@@ -87,6 +87,15 @@ function name, rule, measured count, and limit. Follow the
 to review the design or document why the higher limit is warranted.
 The Linux 3.10, Windows 3.14, and macOS 3.14 matrix runs each measure branch coverage.
 
+Give each production module a short overview. Document shared definitions and
+functions that save data, publish it, or decide who can read it. Describe what
+the caller can rely on, including what happens if an operation fails partway.
+The verifier checks for missing overviews, docstrings on functions and methods
+spanning at least 30 lines, and definitions it can trace through imports.
+Reviewers check wording and calls the static check cannot trace, including
+methods reached through an instance. See the
+[Python documentation rule](.agents/skills/python-development/references/coding-documentation-api-contracts.md#required-documentation).
+
 CI runs on pull requests and pushes to `main`, `fix/**`, and `tedd-*-beta.*`.
 Check the run for the exact commit being proposed. A green run on an earlier
 commit does not qualify later changes, and CI does not prove desktop discovery

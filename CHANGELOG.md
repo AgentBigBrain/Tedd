@@ -60,6 +60,10 @@ in the maintainers' private archive and are kept as historical references.
   complexity and statement limits. The full suite now requires 70% coverage
   with branches enabled on Linux, Windows, and macOS.
 
+- Added module overviews and documented the contracts of shared functions,
+  including how graph writes, source access, and recovery work. The release
+  verifier now checks docstring coverage across the production Python files.
+
 - Graph commands now return `store_missing` when the configured graph file is
   absent. A save can no longer create an empty v3 graph at that path. Run
   `doctor` to see which file Tedd looked for.

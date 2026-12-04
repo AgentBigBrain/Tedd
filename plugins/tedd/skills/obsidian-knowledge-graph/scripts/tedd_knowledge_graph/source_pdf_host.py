@@ -26,11 +26,15 @@ IS_LINUX = sys.platform == "linux"
 
 
 class PosixResource(Protocol):
+    """The part of the POSIX ``resource`` module that ``limit_worker`` uses."""
+
     RLIMIT_AS: int
     RLIMIT_CPU: int
     RLIMIT_CORE: int
 
-    def setrlimit(self, resource: int, limits: tuple[int, int]) -> None: ...
+    def setrlimit(self, resource: int, limits: tuple[int, int]) -> None:
+        """Set the soft and hard process limits for the specified POSIX resource."""
+        ...
 
 
 def limit_worker(memory_bytes: int, seconds: int) -> int:
@@ -306,6 +310,19 @@ def render(payload: bytes, page: int, renderer: Path) -> dict[str, object]:
 
 
 def main() -> int:
+    """Run one PDF worker request from standard input and write its JSON result.
+
+    The scripts folder that holds this package is added to ``sys.path`` when absent.
+    Worker limits are applied before any input is read; when they cannot be set the
+    result is ``capability_unavailable``. With no arguments the payload goes to
+    ``extract``; with ``--render-page N --renderer PATH`` it goes to ``render``. Any
+    other argument list, or a page that is not an integer, gives
+    ``source_corrupt``, and running out of memory gives ``limit_exceeded``. The
+    result is written to standard output as one JSON object.
+
+    Returns:
+        0 when the result status is ``text_screened`` or ``rendered``, otherwise 1.
+    """
     import json
 
     # -I excludes user imports. Load only this script's own trusted sibling modules.

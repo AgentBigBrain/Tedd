@@ -166,6 +166,13 @@ class ErrorClassifier(Protocol):
 
 @dataclass(frozen=True)
 class GraphReadLimits:
+    """Upper bounds that a ``GraphReadService`` applies to request values.
+
+    ``max_page_size`` bounds result limits and context item budgets and counts
+    items; the other fields count characters. ``max_context_chars`` bounds every
+    character budget a request may ask for.
+    """
+
     max_query_chars: int = 2_000
     max_page_size: int = 500
     max_context_chars: int = 100_000
@@ -182,6 +189,19 @@ class ReadAuthorityMode(str, Enum):
 
 @dataclass(frozen=True)
 class GraphReadDependencies:
+    """Injected policies and callbacks that a ``GraphReadService`` reads through.
+
+    For every read the service calls ``load_config``, ``resolve_store_path``,
+    ``validate_store_path``, ``detect_store``, ``load_plan_key`` and ``open_store``
+    in that order; ``inspect_store`` is used only by the brain status read.
+    ``sanitize`` is applied to each payload before it is returned.
+    ``classify_error`` turns an unexpected exception into a category and public
+    message. When it is ``None`` the service maps ``OSError`` to
+    ``unavailable_capability``, ``ValueError`` to ``invalid_request`` and anything
+    else to ``internal_error``. ``authority_mode`` decides whether a subscription
+    read must carry the session of the subscription's owner.
+    """
+
     load_config: LoadConfig
     resolve_store_path: ResolveStorePath
     validate_store_path: ValidateStorePath
@@ -241,6 +261,11 @@ class GraphReadService:
         self._dependencies = dependencies
 
     def brain_status(self, request: BrainStatusRequest) -> GraphReadResult:
+        """Return public store health, graph state, and any requested consumer's status.
+
+        The request must pass session and scope validation. A valid subscription scope
+        raises GraphReadError with category ``scope_denied`` because status requires global CLI scope.
+        """
         self._validate_scope(request.session, request.scope)
         if request.scope.kind is not ReadScopeKind.GLOBAL_CLI:
             self._raise(GraphReadErrorCategory.SCOPE_DENIED, "brain status requires global scope")
@@ -259,6 +284,28 @@ class GraphReadService:
         return self._execute("brain_status", operation)
 
     def recall_context(self, request: RecallContextRequest) -> GraphReadResult:
+        """Return task context for a subscription, or search results in global scope.
+
+        In subscription scope the result is the subscription's context pack together
+        with its ``preferences``, ``current_state``, ``waiting`` counts and up to five
+        ``overdue`` loops, fitted to ``max_chars``. ``max_items`` bounds the records,
+        and a ``plan_token`` is added when ``plan_fingerprint`` is given. The search
+        fields of the request are not used in this scope.
+
+        In global scope the result is a search for ``query`` narrowed by
+        ``collections`` and ``subject_ids``. Results are dropped from the end until
+        the list fits ``max_chars``; ``truncated_by_char_budget`` is then set to true.
+
+        Raises:
+            GraphReadError: ``stale_state`` when ``at_watermark`` is given in global
+                scope and is not the current watermark. ``invalid_request`` when a
+                limit or budget is not a positive integer or exceeds the service
+                limits, when the query is too long or ``max_chars`` is below 2 in
+                global scope, when the plan fingerprint is blank or longer than 256
+                characters, or when ``max_chars`` cannot hold the context metadata.
+                Scope, ownership and backend failures are raised as the helpers
+                classify them.
+        """
         self._validate_scope(request.session, request.scope)
         if request.scope.kind is ReadScopeKind.SUBSCRIPTION:
             subscription_id = self._require_subscription(request.session, request.scope)
@@ -323,6 +370,11 @@ class GraphReadService:
         return result
 
     def loops_review(self, request: LoopsReviewRequest) -> GraphReadResult:
+        """Read loops from the session's subscription with the requested limits and age filters.
+
+        Validate subscription ownership before querying the store. A global-scope request
+        raises GraphReadError with category ``scope_denied``.
+        """
         self._validate_scope(request.session, request.scope)
         if request.scope.kind is not ReadScopeKind.SUBSCRIPTION:
             self._raise(
@@ -380,6 +432,15 @@ class GraphReadService:
             }
 
         def disclose(sections: _ContextSections) -> JsonObject:
+            """Return the sanitized context payload for one choice of sections.
+
+            When fewer records are included than were read, ``item_count``,
+            ``char_count`` and ``truncated`` are rewritten to describe the included
+            records. When the request carries a plan fingerprint, ``plan_token`` is
+            signed over the included records and the included items of the
+            current-state, overdue and preference sections. The sanitizer runs on
+            this newly built value, not on an earlier disclosure.
+            """
             candidate = {
                 **payload,
                 "records": sections.records,
@@ -500,7 +561,7 @@ class GraphReadService:
         """Turn reviewed answers into one capture packet without saving anything.
 
         Records outside the subscription, sensitive records, and answers that do
-        not fit a record's current status are refused as ``INVALID_REQUEST``.
+        not fit a record's current status are refused as ``invalid_request``.
         The packet repeats stored titles exactly, so compose this service
         without a review sanitizer and keep the result in private storage.
         """
@@ -545,6 +606,21 @@ class GraphReadService:
         return self._execute(operation, callback)
 
     def search_memory(self, request: SearchMemoryRequest) -> GraphReadResult:
+        """Search the records one owned subscription may read and return the matches.
+
+        Results are dropped from the end until the list fits ``max_chars``. The
+        payload's ``truncated`` is true when that happened or when the store reported
+        truncation itself.
+
+        Raises:
+            GraphReadError: ``scope_denied`` when the scope is not a subscription.
+                ``invalid_request`` when the query is not text, is blank or exceeds
+                ``max_query_chars``; when ``limit`` is not a positive integer or is
+                above 100 or ``max_page_size``; when ``max_chars`` is not an integer
+                from 2 to ``max_context_chars``; or when ``match`` is not ``all``,
+                ``any`` or ``auto``. Other scope failures, ownership failures and
+                backend failures are raised as the helpers classify them.
+        """
         self._validate_scope(request.session, request.scope)
         if request.scope.kind is not ReadScopeKind.SUBSCRIPTION:
             self._raise(GraphReadErrorCategory.SCOPE_DENIED, "search requires subscription scope")
@@ -576,6 +652,27 @@ class GraphReadService:
         return result
 
     def pull_changes(self, request: PullChangesRequest) -> GraphReadResult:
+        """Return one page of changes from a subscription inbox or the global feed.
+
+        In subscription scope the page comes from the subscription's inbox, which
+        starts at its last acknowledged watermark and uses its stored selector, so
+        ``since_watermark``, ``subject_ids`` and ``discovery_kinds`` are not used.
+        Reading a page does not acknowledge it.
+
+        In global scope the page comes from the mutation feed after
+        ``since_watermark``. With ``subject_ids`` or ``discovery_kinds`` it holds only
+        changes that reference one of those subjects or carry one of those kinds;
+        with neither it holds every change.
+
+        A blank ``cursor`` counts as no cursor.
+
+        Raises:
+            GraphReadError: ``invalid_request`` when the cursor is not text or exceeds
+                ``max_cursor_chars``, when ``limit`` is not a positive integer or
+                exceeds ``max_page_size``, and in global scope when ``since_watermark``
+                is negative or ``through_watermark`` precedes it. Scope, ownership and
+                backend failures are raised as the helpers classify them.
+        """
         self._validate_scope(request.session, request.scope)
         cursor = self._optional_cursor(request.cursor)
         if request.scope.kind is ReadScopeKind.SUBSCRIPTION:
@@ -629,6 +726,21 @@ class GraphReadService:
         *,
         disclose: Callable[[GraphReadStore, JsonObject], JsonObject] | None = None,
     ) -> GraphReadResult:
+        """Run one read inside a snapshot of the read-only store and return its result.
+
+        The configured path is resolved and validated, the store is opened read-only
+        and ``callback`` runs inside one read snapshot. Its payload then goes through
+        ``disclose`` when given, still inside that snapshot, and otherwise through the
+        injected sanitizer. ``warnings`` on the result are the payload's ``warnings``
+        when that is a list of text, else empty.
+
+        Raises:
+            GraphReadError: ``unavailable_capability`` when the path does not hold a
+                ``sqlite_v4`` store or the opened store is not read-only. A
+                ``GraphReadError`` raised inside passes through unchanged. Any other
+                exception is replaced by the category and public message that the
+                error classifier returns for it.
+        """
         try:
             config = self._dependencies.load_config()
             path = self._dependencies.resolve_store_path(config)
@@ -663,6 +775,21 @@ class GraphReadService:
         raise AssertionError("unreachable")
 
     def _validate_scope(self, session: GraphReadSession, scope: GraphReadScope) -> None:
+        """Refuse a scope and session pair that cannot authorize a read.
+
+        This checks the request only and does not read the store. Whether the stored
+        subscription belongs to the session is checked by
+        ``_validate_subscription_owner``.
+
+        Raises:
+            GraphReadError: ``invalid_request`` when the scope kind is not a
+                ``ReadScopeKind``, or when a subscription read has a missing or
+                blank subscription ID or an unsupported authority mode. ``scope_denied``
+                when a global scope names a subscription or its session names a
+                consumer. ``authority_denied`` when, in ``EXACT_SESSION`` mode, a
+                subscription scope comes without a consumer ID, agent ID or task ID;
+                ``TRUSTED_LOCAL_CLI`` mode skips that check.
+        """
         if not isinstance(scope.kind, ReadScopeKind):
             self._raise(GraphReadErrorCategory.INVALID_REQUEST, "read scope is invalid")
         if scope.kind is ReadScopeKind.GLOBAL_CLI:
@@ -694,6 +821,7 @@ class GraphReadService:
             return
 
     def _require_subscription(self, session: GraphReadSession, scope: GraphReadScope) -> str:
+        """Check the read scope and return the subscription ID with outer whitespace removed."""
         self._validate_scope(session, scope)
         subscription_id = scope.subscription_id
         if subscription_id is None:
@@ -708,6 +836,19 @@ class GraphReadService:
         subscription_id: str,
         session: GraphReadSession,
     ) -> None:
+        """Refuse the read unless the stored subscription matches this session.
+
+        A backend failure other than ``ValueError`` propagates unchanged; it is not
+        reported as a missing subscription.
+
+        Raises:
+            GraphReadError: ``invalid_request`` when the store refuses the ID with
+                ``ValueError``. ``scope_denied`` when no active subscription has
+                exactly this ID, or when the session names a consumer other than the
+                subscription's. ``authority_denied`` when the stored agent ID or task
+                ID differs from the session's; ``TRUSTED_LOCAL_CLI`` mode skips that
+                last check.
+        """
         try:
             identity = store.subscription_identity(subscription_id)
         except GraphReadError:
@@ -735,17 +876,26 @@ class GraphReadService:
             )
 
     def _bounded_positive(self, value: int, label: str) -> int:
+        """Accept page sizes from one through the configured maximum.
+
+        Raise GraphReadError with category ``invalid_request`` for other values.
+        """
         number = self._positive(value, label)
         if number > self._dependencies.limits.max_page_size:
             self._raise(GraphReadErrorCategory.INVALID_REQUEST, f"{label} is too large")
         return number
 
     def _positive(self, value: int, label: str) -> int:
+        """Accept positive integers, raising GraphReadError with ``invalid_request`` for others."""
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             self._raise(GraphReadErrorCategory.INVALID_REQUEST, f"{label} must be positive")
         return value
 
     def _bounded_context_chars(self, value: int) -> int:
+        """Accept positive character budgets through the configured context limit.
+
+        Raise GraphReadError with category ``invalid_request`` outside that range.
+        """
         number = self._positive(value, "context character budget")
         if number > self._dependencies.limits.max_context_chars:
             self._raise(
@@ -755,6 +905,10 @@ class GraphReadService:
         return number
 
     def _optional_cursor(self, value: object) -> str | None:
+        """Strip the cursor and treat missing or blank text as the first page.
+
+        Raise GraphReadError with category ``invalid_request`` for nontext or oversized cursors.
+        """
         if value is None:
             return None
         if not isinstance(value, str):
@@ -771,6 +925,10 @@ class GraphReadService:
         return isinstance(value, str) and bool(value.strip())
 
     def _search_char_budget(self, value: int) -> int:
+        """Accept search budgets of at least two characters within the context limit.
+
+        Raise GraphReadError with category ``invalid_request`` for unsupported budgets.
+        """
         max_chars = self._bounded_context_chars(value)
         if max_chars < 2:
             self._raise(
@@ -829,6 +987,7 @@ class GraphReadService:
 
     @staticmethod
     def _raise(category: GraphReadErrorCategory, message: str) -> NoReturn:
+        """Raise the public GraphReadError with the supplied category and message."""
         raise GraphReadError(category, message) from None
 
 

@@ -1,4 +1,10 @@
-"""Versioned synthetic scenarios for the memory evaluation lab."""
+"""Versioned synthetic scenarios for the memory evaluation lab.
+
+scenarios builds the catalog in seed order, including retrieval judgments,
+expected payload fields, and exposure labels. validate_catalog checks the
+relationships between those labels and the fixtures. catalog_digest identifies
+the catalog contents. The sandbox creates graph records from these fixtures.
+"""
 
 from __future__ import annotations
 
@@ -30,6 +36,16 @@ def _record(
     details: dict[str, object] | None = None,
     refs: tuple[tuple[str, str], ...] = (),
 ) -> RecordFixture:
+    """Build a synthetic fixture with a collection-specific payload and search text.
+
+    Args:
+        details: Payload fields to add or override before adding optional padding.
+        filler: Number of padding characters to add for budget-pressure cases.
+        refs: Additional target ID and relationship pairs for the sandbox to seed.
+
+    Raises:
+        ValueError: If the collection has no authored fixture format.
+    """
     record_id = f"lab_{case}_{name}"
     payload: dict[str, object] = {
         "id": record_id,
@@ -629,7 +645,7 @@ def scenarios() -> tuple[Scenario, ...]:
 
 
 def subject_ids(catalog: Iterable[Scenario]) -> tuple[str, ...]:
-    """Return every referenced synthetic subject exactly once."""
+    """Return distinct fixture subject IDs in their first-seen order."""
 
     return tuple(
         dict.fromkeys(fixture.subject_id for scenario in catalog for fixture in scenario.records)

@@ -108,9 +108,10 @@ def capture_document(
 ) -> CaptureReceipt:
     """Publish a direct local reading through the existing archive transaction.
 
-    The CLI prepares its reading before the final config/graph reservation, just
-    like PDF extraction. No JSON-supplied reading or cloud access assertion enters
-    this path. A real provider-operation boundary must qualify cloud capture first.
+    The CLI prepares the reading before taking the final configuration and graph
+    reservation. Office files and standalone images require a prepared reading.
+    Standalone images also require the applicable audience's reviews. Provider
+    acquisitions use a separate capture command.
     """
     validate_document_capture(archive, metadata, acquired_sha256)
     if metadata.kind in OFFICE_KINDS | {"image"} and reading is None:
@@ -184,6 +185,25 @@ def capture_pdf(
     reading: PdfReading | None,
     publication: AbstractContextManager[None] | None = None,
 ) -> CaptureReceipt:
+    """Publish a PDF with the page reading its host made, through ``archive.publish``.
+
+    The reading must describe exactly ``payload``: one unit per page, numbered from 1
+    in order, each of kind ``page``, ``ocr_page`` or ``image_page``. The published
+    metadata records ``reading.reader_id`` as its tool and, when details are present,
+    as their reader. When any unit is an ``ocr_page`` or ``image_page`` the returned
+    receipt's warnings are ``visual_check_required``.
+
+    Raises:
+        SourceArchiveError: ``capability_unavailable`` when ``reading`` is ``None`` or
+            its ``resources`` is not ``bounded``; ``privacy_rejected`` when its
+            ``screening`` is not ``screened`` or its reader ID holds secret material;
+            ``source_corrupt`` when the metadata kind is not ``pdf``, the payload does
+            not start with ``%PDF-``, its digest differs from
+            ``reading.original_sha256``, the reader ID is not a string of 1 to 4096
+            characters or the page count is not between 1 and ``MAX_PDF_PAGES``;
+            ``capture_incomplete`` when the units do not match the pages as described
+            above. Codes raised by ``archive.publish`` pass through.
+    """
     if reading is None or reading.resources != "bounded":
         raise SourceArchiveError("capability_unavailable")
     if reading.screening != "screened":

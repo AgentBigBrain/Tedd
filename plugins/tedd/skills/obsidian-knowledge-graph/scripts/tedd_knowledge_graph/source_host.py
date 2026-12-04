@@ -1,7 +1,9 @@
 """Trusted in-process host capabilities; never deserialize these from source data.
 
-The default CLI has no host. A qualified embedding supplies actual callbacks;
-constructing this value is not proof of acquisition or private-viewer qualification.
+Most CLI commands run without a host. Explicit private viewing supplies display
+callbacks. The MCP host can also supply provider access, retention checks and
+delivery reservations. The caller establishes acquisition authority and viewer
+qualification separately.
 """
 
 from __future__ import annotations
@@ -21,6 +23,14 @@ from .v4_application_contracts import GraphReadSession
 
 @dataclass(frozen=True, repr=False)
 class SourceHost:
+    """Capabilities supplied in process by the trusted host for source operations.
+
+    Each optional field defaults to ``None``. The host supplies the reader, file
+    selections and retention checks, Google access, review and display callbacks,
+    and reservations for publication and delivery. Source data and serialized tool
+    arguments cannot grant these capabilities.
+    """
+
     # Optional qualified parser/renderer capability. Merely injecting it grants
     # no source access, retention, review acknowledgment, publication or delivery.
     reader: SourceReader | None = field(default=None, kw_only=True)

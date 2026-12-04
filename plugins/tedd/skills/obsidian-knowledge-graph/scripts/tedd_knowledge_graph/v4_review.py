@@ -73,6 +73,12 @@ class CurrentClaim(TypedDict):
 
 
 class CurrentState(TypedDict):
+    """Dated fact sheet of the current claims that one subscription may read.
+
+    ``truncated`` is true when more claims qualify than ``items`` holds.
+    ``omitted`` is false in the value that ``current_state`` returns.
+    """
+
     label: str
     items: list[CurrentClaim]
     truncated: bool
@@ -98,6 +104,8 @@ class NoteCounts(TypedDict):
 
 
 class WaitingSummary(TypedDict):
+    """Exact counts of unfinished commitments, undecided proposals and unfolded notes."""
+
     commitments: CommitmentCounts
     proposals: ProposalCounts
     notes: NoteCounts
@@ -149,6 +157,12 @@ class SubjectNotesSection(TypedDict):
 
 
 class ReviewQueue(TypedDict):
+    """What waits on a person in one subscription: totals and three capped sections.
+
+    ``summary`` holds exact totals. ``commitments``, ``proposals`` and ``notes``
+    each hold a limited list of items and a ``truncated`` flag.
+    """
+
     subscription_id: str
     summary: WaitingSummary
     commitments: CommitmentSection
@@ -187,6 +201,13 @@ class SlotSection(TypedDict):
 
 
 class FoldCandidates(TypedDict):
+    """Unfolded notes of one subscription beside the claim slots that could take them.
+
+    ``subject_id`` and ``family`` repeat the filters that were applied.
+    ``unfolded`` and ``families`` cover every unfolded note for the subject,
+    before the family filter and the note limit.
+    """
+
     subscription_id: str
     subject_id: str | None
     family: str | None
@@ -220,6 +241,7 @@ def _instant(value: object) -> dt.datetime | None:
 
 
 def _bounded(value: int, maximum: int, label: str) -> int:
+    """Accept integers from one through the maximum, raising ValueError for other values."""
     # An exact type check keeps a JSON boolean from passing as a count.
     if type(value) is not int or not 1 <= value <= maximum:
         raise ValueError(f"{label} is outside its supported range")
@@ -364,9 +386,9 @@ def current_state(
 
     Preferences have their own section and are left out.  Claims whose subject
     the subscription names explicitly come first, then the most recently
-    changed.  ``last_confirmed_at`` is the latest validated evidence time, so a
-    restated claim shows when it was last checked.  At most
-    ``CURRENT_STATE_ITEMS`` items are returned; ``truncated`` reports more.
+    changed. ``last_confirmed_at`` uses the latest dated confirming evidence
+    or, when none is available, the claim's ``asserted_at``. At most
+    ``CURRENT_STATE_ITEMS`` items are returned. ``truncated`` reports more.
     """
 
     items, truncated = _current_claims(
@@ -468,6 +490,17 @@ def _commitments(
     age_days: int,
     limit: int,
 ) -> CommitmentSection:
+    """Return the unfinished loops in scope, overdue ones first, capped at ``limit``.
+
+    A loop is overdue when its checkpoint has passed, or when it has no
+    checkpoint and was first observed more than ``age_days`` days before ``now``.
+    Overdue loops come first, most days overdue first; the others follow, those
+    with a checkpoint before those without, then by elapsed time, largest first.
+    ``days_overdue`` is ``None`` for a loop that is not overdue; for an overdue
+    loop without a checkpoint it counts the days beyond ``age_days``.
+    ``owner_kind`` is ``none``, ``agent`` when every owner is an agent entity, or
+    ``named`` otherwise.
+    """
     rows = connection.execute(
         f"""
         WITH scoped AS ({_unfinished_loops(predicate)}),
@@ -517,6 +550,13 @@ def _proposals(
     now: str,
     limit: int,
 ) -> ProposalSection:
+    """Return the undecided decisions in scope, oldest first, capped at ``limit``.
+
+    A decision is undecided when its ``authority_state`` is ``candidate`` or its
+    ``status`` is ``proposed`` or ``candidate``. ``age_days`` counts whole days up
+    to ``now`` from ``decided_at``, or from ``first_observed_at`` when the decision
+    has no ``decided_at``.
+    """
     rows = connection.execute(
         f"""
         SELECT r.record_id,p.payload_json,CAST({_PROPOSAL_AGE} AS INTEGER) AS age_days
@@ -555,6 +595,13 @@ def _subject_notes(
     subject_ids: Sequence[str],
     limit: int,
 ) -> SubjectNotesSection:
+    """Count unfolded observations for each subject that the subscription names.
+
+    A subject in ``subject_ids`` is listed when at least one visible, unfolded
+    observation in scope refers to it with an ``entity`` reference. Subjects are
+    ordered by count, largest first, and capped at ``limit``. An empty
+    ``subject_ids`` yields an empty section that is not truncated.
+    """
     if not subject_ids:
         return {"items": [], "truncated": False}
     placeholders = ",".join("?" for _ in subject_ids)

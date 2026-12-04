@@ -1,4 +1,19 @@
-"""Legacy identity and entity-registry mutation semantics."""
+"""Legacy identity and entity-registry mutation semantics.
+
+``LegacyIdentityService`` decides which entity a name, ID or identity key
+refers to in an in-memory version-3 graph and applies entity, relation and
+redirect changes to that graph. It resolves packet-local and stored
+references to canonical entity IDs by following redirects, validates and caps
+source tiers, and leaves redacted entities and relations as they are.
+
+The module reads and writes no files and takes no lock. It changes the graph
+object it is given and leaves journaling and saving to its callers. Every
+helper arrives through ``IdentityDependencies``.
+
+Entry points on the service: ``upsert_entity``, ``upsert_relation``,
+``add_entity_redirect``, ``resolve_entity_ref``, ``canonical_entity_id``,
+``canonical_entity_refs``, ``source_tier`` and ``capped_source_tier``.
+"""
 
 from __future__ import annotations
 
@@ -25,6 +40,7 @@ class LegacyIdentityService:
         self.dependencies = dependencies
 
     def index_by_id(self, records: list[JsonObject]) -> dict[str, JsonObject]:
+        """Index records with nonempty string IDs, keeping the last record for a repeated ID."""
         return {
             record_id: record
             for record in records
@@ -36,6 +52,11 @@ class LegacyIdentityService:
     def identity_key_signature(
         self, raw: JsonObject, default_namespace: str
     ) -> tuple[str, str, str]:
+        """Return a normalized scheme, namespace, and case-preserving NFC identity value.
+
+        A blank namespace uses the supplied default. A blank scheme or value raises
+        ValueError.
+        """
         scheme = self.dependencies.normalize_key(raw.get("scheme"))
         namespace = self.dependencies.normalize_key(raw.get("namespace")) or default_namespace
         value = unicodedata.normalize("NFC", str(raw.get("value") or "").strip())
@@ -46,6 +67,11 @@ class LegacyIdentityService:
     def normalized_identity_keys(
         self, raw: JsonObject, default_namespace: str
     ) -> list[tuple[str, str, str]]:
+        """Return distinct identity signatures in first-seen order, or an empty list if absent.
+
+        Raises:
+            ValueError: If the field is not a list of objects or a key lacks a scheme or value.
+        """
         values = raw.get("identity_keys", [])
         if not isinstance(values, list):
             raise ValueError("Entity identity_keys must be a list")
@@ -59,6 +85,11 @@ class LegacyIdentityService:
         return signatures
 
     def canonical_entity_id(self, graph: JsonObject, entity_id: str) -> str:
+        """Follow entity redirects and return the ID at the end of the chain.
+
+        Raises:
+            ValueError: If a referenced entity is absent or a redirect repeats an ID.
+        """
         entities = self.dependencies.index_by_id(_records(graph, "entities"))
         current = entity_id
         seen: set[str] = set()
@@ -75,12 +106,22 @@ class LegacyIdentityService:
             current = target
 
     def canonical_entity_refs(self, graph: JsonObject, refs: Iterable[object]) -> list[str]:
+        """Resolve entity IDs through redirects and keep each resulting ID once."""
         return self.dependencies.unique_strings(
             self.dependencies.canonical_entity_id(graph, self.dependencies.normalize_space(ref))
             for ref in refs
         )
 
     def resolve_entity_ref(self, ref: object, local_refs: dict[str, str], graph: JsonObject) -> str:
+        """Resolve a packet-local ref, entity ID, or unique name or alias to its canonical ID.
+
+        Local references take precedence over exact IDs, followed by normalized names
+        and aliases of non-redacted entities. Multiple matches are allowed when their
+        redirects lead to the same entity.
+
+        Raises:
+            ValueError: If the reference is unknown or ambiguous, or a redirect is invalid.
+        """
         text = self.dependencies.normalize_space(ref)
         if text in local_refs:
             return self.dependencies.canonical_entity_id(graph, local_refs[text])
@@ -109,6 +150,11 @@ class LegacyIdentityService:
         raise ValueError(f"Unknown entity reference {text!r}")
 
     def source_tier(self, value: object, fallback: str = "assistant_inference") -> str:
+        """Normalize the tier, substituting the fallback for blank input.
+
+        Raises:
+            ValueError: If the resulting tier has no configured rank.
+        """
         tier = self.dependencies.normalize_key(value) or fallback
         if tier not in self.dependencies.source_tiers:
             raise ValueError(f"Unsupported source tier: {tier}")
@@ -122,6 +168,10 @@ class LegacyIdentityService:
     def capped_source_tier(
         self, value: object, ceiling: str, fallback: str = "assistant_inference"
     ) -> tuple[str, bool]:
+        """Return the effective tier and whether the ceiling lowered the requested tier.
+
+        Supply a registered ceiling. Blank input uses the fallback before the comparison.
+        """
         requested = self.dependencies.source_tier(value, fallback)
         effective = (
             requested
@@ -138,6 +188,34 @@ class LegacyIdentityService:
         observed_at: str,
         incoming_tier: str,
     ) -> tuple[str, bool]:
+        """Create or update the entity described by ``raw`` and return its ID.
+
+        The entity is matched by its explicit ``id`` (following redirects), else by
+        identity key, else by namespace, type and name; redacted entities are not
+        matched by key or name. A new entity gets the explicit ID or, without one, an
+        ID derived from namespace, type and its lowest-sorting identity key, or its
+        name when it has no keys.
+
+        On an existing entity the evidence, the first and last seen times and the
+        sensitive flag are updated in every case. Aliases, identity keys and source
+        tier change only when ``incoming_tier`` is at least the stored tier, and the
+        name only when the observation is also not older than the last one. Status
+        changes only when one is given, the observation is not older and
+        ``incoming_tier`` is at least the stored status tier. A redacted entity is
+        left as it is.
+
+        Returns:
+            The entity ID and whether the graph was changed, which is false only for a
+            redacted entity.
+
+        Raises:
+            ValueError: When the name is missing; a type in ``scoped_entity_types``
+                uses the ``global`` namespace; the explicit ID, the aliases or the
+                identity keys are malformed;
+                the identity keys, or the namespace, type and name, match more than
+                one entity; the explicit ID differs from the entity that already holds
+                this identity; or the matched entity has another namespace or type.
+        """
         name = self.dependencies.normalize_space(raw.get("name"))
         entity_type = self.dependencies.normalize_key(raw.get("type")) or "thing"
         namespace = self.dependencies.normalize_key(raw.get("namespace")) or "global"
@@ -338,6 +416,23 @@ class LegacyIdentityService:
         observed_at: str,
         incoming_tier: str,
     ) -> tuple[str, bool]:
+        """Create or update the relation between two resolved entities; return its ID.
+
+        The relation ID is derived from the canonical source and target entity IDs and
+        the relation type, so the same triple maps to the same record. On an existing
+        relation the evidence, the observation times and the sensitive flag are
+        updated; status and source tier change only when a status is given, the
+        observation is not older than the last one and ``incoming_tier`` is at least
+        the stored status tier. A redacted relation is left as it is.
+
+        Returns:
+            The relation ID and whether the graph was changed, which is false only for
+            a redacted relation.
+
+        Raises:
+            ValueError: When the relation type is missing, or when ``source`` or
+                ``target`` does not resolve to one entity.
+        """
         source = self.dependencies.resolve_entity_ref(raw.get("source"), local_refs, graph)
         target = self.dependencies.resolve_entity_ref(raw.get("target"), local_refs, graph)
         relation_type = self.dependencies.normalize_key(raw.get("type"))
@@ -400,6 +495,11 @@ class LegacyIdentityService:
         local_refs: dict[str, str],
         graph: JsonObject,
     ) -> list[str]:
+        """Read a packet reference list and return its distinct canonical entity IDs.
+
+        An absent field yields an empty list. A non-list or an unresolvable reference
+        raises ValueError.
+        """
         refs = raw.get(field, [])
         if not isinstance(refs, list):
             raise ValueError(f"{field} must be a list")
@@ -410,6 +510,7 @@ class LegacyIdentityService:
     def record_entity_refs(
         self, raw: JsonObject, local_refs: dict[str, str], graph: JsonObject
     ) -> list[str]:
+        """Return the distinct canonical IDs named by a record's entity_refs field."""
         return self.dependencies.resolved_entity_refs(raw, "entity_refs", local_refs, graph)
 
     def add_entity_redirect(
@@ -419,6 +520,24 @@ class LegacyIdentityService:
         local_refs: dict[str, str],
         source: JsonObject,
     ) -> tuple[str, bool]:
+        """Redirect one entity to another and return the redirected entity's ID.
+
+        The ``from`` entity is marked ``redirected`` with the canonical target, the
+        reason, the capture time and the evidence source. No other record is changed
+        here. Repeating a redirect that already leads to the same target changes
+        nothing.
+
+        Returns:
+            The redirected entity's ID and whether the graph was changed.
+
+        Raises:
+            ValueError: When the evidence source ranks below
+                ``validated_structured_candidate``; ``from`` or ``to`` is neither a
+                stored entity ID nor a packet-local ref; the entity would redirect to
+                itself; either entity is redacted; the entity already redirects to a
+                different target; namespace or type differ; the redirect would make
+                two distinct claim surfaces identical; or the reason is missing.
+        """
         if (
             self.dependencies.source_tier_rank(source.get("source_tier"))
             < self.dependencies.source_tiers["validated_structured_candidate"]

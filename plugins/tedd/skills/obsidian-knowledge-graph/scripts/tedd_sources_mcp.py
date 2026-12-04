@@ -70,10 +70,11 @@ def load_mac_cold_reader(path: Path) -> ReaderCoordinator:
 
 
 class SourceOperations:
-    """Adapt existing commands; configuration and Google account are host-owned.
+    """Host-configured source command adapter for the selected Google account and local readers.
 
-    The endpoint serializes operations, not lifecycle notifications. Only one
-    selected-file session is retained; replacing it discards the previous token.
+    Source commands share one worker slot. Google connection controls use another.
+    The adapter caches one Google session for selected files or linked folders.
+    Replacing it discards its in-memory bearer and selections.
     No provider request or interactive consent runs inside a publication lock.
     """
 
@@ -94,6 +95,17 @@ class SourceOperations:
         browser_export_root: Path | None = None,
         reader: SourceReader | None = None,
     ) -> None:
+        """Bind host-selected source readers, viewers and Google access settings.
+
+        Google access requires the client and account together. Saved credentials
+        require that pair. SVG requires its renderer, font and reader interpreter.
+        AV1 validation also requires the interpreter. Office conversion requires its
+        converter, work root, reader interpreter and page renderer. A browser export
+        root requires an absolute path and either a reader or a reader interpreter.
+
+        Raises:
+            SourceArchiveError: ``capability_unavailable`` for an incomplete combination.
+        """
         if (client is None) != (account is None) or (credentials is not None and client is None):
             raise SourceArchiveError("capability_unavailable")
         self._config, self._client, self._account = config, client, account
@@ -126,6 +138,7 @@ class SourceOperations:
         self._browser_export_root = browser_export_root
 
     def close(self) -> None:
+        """Discard the in-memory Google bearer and selections and forget their source turn."""
         if self._google is not None:
             self._google.disconnect()
             self._google = None
@@ -152,6 +165,18 @@ class SourceOperations:
         return credentials
 
     def control(self, action: str, operation_id: str, turn: SourceTurn) -> JsonObject:
+        """Disconnect the configured Google account or prepare it for fresh sign-in.
+
+        A new disconnect or a recovery uses a private owner confirmation window.
+        Disconnect may remove saved credentials and attempt provider revocation.
+        When local access is reported disabled, discard the cached source session.
+        Return the connection operation's report, including cancellation or a prior
+        disconnect outcome for reconciliation.
+
+        Raises:
+            SourceArchiveError: ``capability_unavailable`` without a configured client,
+                account and credential store, or for an unknown action.
+        """
         from tedd_knowledge_graph import source_files, source_google_oauth
         from tedd_knowledge_graph.source_google_connection import GoogleConnection
         from tedd_knowledge_graph.source_google_control import disconnect_google, reconnect_google
@@ -171,6 +196,7 @@ class SourceOperations:
         )
 
         def confirm(description: str, purpose: str) -> bool:
+            """Ask the owner to approve the named connection action in a private viewer."""
             with closing(PrivateViewer(confirmation=True)) as viewer:
                 return viewer.confirm(description, turn.cancelled, action=purpose)
 
@@ -186,6 +212,15 @@ class SourceOperations:
         )
 
     def _intake_request(self, args: argparse.Namespace, turn: SourceTurn) -> IntakeFileRequest:
+        """Build a host-owned intake request and check the input against the turn selection.
+
+        The turn may permit use of the file while excluding retention. Capture checks
+        that decision again before retaining it.
+
+        Raises:
+            SourceArchiveError: ``capability_unavailable`` for a document page without a
+                reader or converter, or ``scope_denied`` for an unselected path.
+        """
         from tedd_sources import intake_file_request
 
         page = args.document_page
@@ -202,6 +237,12 @@ class SourceOperations:
         return request
 
     def _parse(self, command: str, argv: list[str]) -> argparse.Namespace:
+        """Parse an allowed source command with the host configuration.
+
+        Raises:
+            SourceArchiveError: ``capability_unavailable`` for unsupported commands or help
+                flags, or ``invalid_request`` for rejected CLI arguments.
+        """
         import tedd_sources
 
         if command not in SOURCE_COMMANDS or any(arg in {"--help", "-h"} for arg in argv):
@@ -217,6 +258,11 @@ class SourceOperations:
             raise SourceArchiveError("invalid_request") from error
 
     def _image_helpers(self, args: argparse.Namespace) -> None:
+        """Reject caller-supplied image helpers and install the host SVG and AV1 settings.
+
+        Raises:
+            SourceArchiveError: ``scope_denied`` if any helper was selected by the caller.
+        """
         if (
             args.svg_renderer is not None
             or args.svg_font is not None
@@ -228,6 +274,12 @@ class SourceOperations:
         args.av1_validator = self._image_reader.av1_validator
 
     def _office_helpers(self, args: argparse.Namespace) -> None:
+        """Bind host conversion settings when a document page was requested.
+
+        Raises:
+            SourceArchiveError: ``scope_denied`` for caller-supplied conversion settings,
+                or ``capability_unavailable`` for a page without a reader or conversion pair.
+        """
         if args.office_converter is not None or args.office_work_root is not None:
             raise SourceArchiveError("scope_denied")
         if args.document_page is not None:
@@ -239,18 +291,33 @@ class SourceOperations:
             args.office_work_root = _path_argument(self._office_work_root)
 
     def _document_renderer(self, args: argparse.Namespace) -> None:
+        """Reject a caller-selected renderer before binding the host setting for a page.
+
+        Raises:
+            SourceArchiveError: ``scope_denied`` if the caller supplied a renderer.
+        """
         if args.renderer is not None:
             raise SourceArchiveError("scope_denied")
         if args.document_page is not None:
             args.renderer = str(self._renderer)
 
     def _reader_helper(self, args: argparse.Namespace) -> None:
+        """Bind the host reader interpreter or raise SourceArchiveError with ``scope_denied``.
+
+        Refuse an interpreter supplied in the request even when it matches the host's.
+        """
         # A model cannot select an executable or substitute its workflow state.
         if args.reader_python is not None:
             raise SourceArchiveError("scope_denied")
         args.reader_python = _path_argument(self._reader_python)
 
     def _viewer_helpers(self, args: argparse.Namespace) -> None:
+        """Bind the host reader settings required by the selected private viewer operation.
+
+        Raises:
+            SourceArchiveError: ``scope_denied`` for caller-supplied helpers, or
+                ``capability_unavailable`` for an image or page without suitable readers.
+        """
         if args.reader_python is not None or args.renderer is not None:
             raise SourceArchiveError("scope_denied")
         if args.page is not None or args.document_page is not None:
@@ -277,6 +344,19 @@ class SourceOperations:
     def _google_session(
         self, command: str, turn: SourceTurn, scope: SourceScope, resource: str
     ) -> GoogleSourceSession:
+        """Reuse or establish a Google session for this scope, resource and turn.
+
+        A new session can refresh saved credentials or request consent. With a
+        credential store, it is bound to the current turn and linked files or folders.
+        Without that store, lookup, graph capture and evidence checking require an
+        existing usable session. Later checks in the same tool call keep the first provider hold so a
+        replacement connection cannot authorize that call. The next ordinary call clears it.
+
+        Raises:
+            SourceArchiveError: ``capability_unavailable`` without a client and account,
+                or ``scope_denied`` on cancellation, missing persistent selections or a
+                resource outside a file-only session's selection.
+        """
         from tedd_knowledge_graph import source_google_oauth
 
         _require_active(turn)
@@ -345,6 +425,17 @@ class SourceOperations:
         turn: SourceTurn,
         collecting: Callable[[GraphReadSession, SourceScope], AbstractContextManager[None]],
     ) -> Iterator[SourceHost]:
+        """Yield a command host whose access, review and delivery hooks belong to this turn.
+
+        An owner-view request must explicitly select its private viewer. The viewer
+        starts before command execution and is closed on context exit. Its display
+        callbacks take a turn delivery reservation. Owner review and export consent
+        create their own confirmation windows when invoked.
+
+        Raises:
+            SourceArchiveError: ``capability_unavailable`` for owner view without an
+                explicit private viewer request.
+        """
         from tedd_knowledge_graph.source_viewer import PrivateViewer
 
         google = _GoogleAccess(
@@ -377,6 +468,7 @@ class SourceOperations:
                     viewer.display_rendering(rendering, png)
 
             def confirm_exports(description: str) -> bool:
+                """Ask the owner to confirm export retention in a private window for this turn."""
                 _require_active(turn)
                 with closing(PrivateViewer(confirmation=True)) as confirmation:
                     return confirmation.confirm(description, turn.cancelled, exports=True)
@@ -384,6 +476,7 @@ class SourceOperations:
             def review_owner_image(
                 rendering: ReviewRendering, png: bytes, handoff: AbstractContextManager[None]
             ) -> bool:
+                """Request private confirmation for an image under its handoff reservation."""
                 _require_active(turn)
                 with closing(PrivateViewer(confirmation=True)) as confirmation:
                     return confirmation.review_image(
@@ -413,6 +506,15 @@ class SourceOperations:
     def _request(
         self, command: str, arguments: list[str] | JsonObject, turn: SourceTurn
     ) -> CommandRequest | CheckMemoryRequest:
+        """Build one source command request with the host's configuration and helper policy.
+
+        Lookup, image rendering, inspection, evidence checking and Google folder
+        listing accept named fields or CLI arguments. Other commands use CLI arguments.
+        File intake also checks the input against this turn's local selection.
+
+        Raises:
+            SourceArchiveError: ``invalid_request`` for named arguments to a CLI-only command.
+        """
         if command == "lookup":
             return self.lookup_request(arguments)
         if command == "render-image":
@@ -444,6 +546,7 @@ class SourceOperations:
         return args
 
     def lookup_request(self, arguments: list[str] | JsonObject) -> LookupRequest:
+        """Parse named or CLI lookup arguments against the host configuration."""
         if isinstance(arguments, dict):
             return LookupRequest.from_named(self._config, arguments)
         return LookupRequest.from_cli(self._parse("lookup", arguments))
@@ -454,6 +557,12 @@ class SourceOperations:
         return _bounded(_run_command(request, host))
 
     def __call__(self, command: str, argv: list[str] | JsonObject, turn: SourceTurn) -> JsonObject:
+        """Execute one source operation and bound its reply before returning it to the turn.
+
+        Clear the previous local delivery reservation before parsing. Check cancellation
+        before execution and again before returning. Close the Google session if the
+        turn was cancelled during host execution.
+        """
         turn.local_delivery_hold = None
         _require_active(turn)
         args = self._request(command, argv, turn)
@@ -481,6 +590,7 @@ def _path_argument(path: Path | None) -> str | None:
 
 
 def _require_active(turn: SourceTurn) -> None:
+    """Raise SourceArchiveError with ``scope_denied`` when the source turn is cancelled."""
     if turn.cancelled.is_set():
         raise SourceArchiveError("scope_denied")
 
@@ -493,11 +603,18 @@ class _GoogleAccess:
     session_for: Callable[[SourceScope, str], GoogleSourceSession]
 
     def _source_session(self, source: SourceMetadata) -> GoogleSourceSession:
+        """Require retention permission for capture before selecting a scoped Google session."""
         if self.command in {"capture-google", "capture"}:
             self.turn.check_retention(source)
         return self.session_for(source.scope, source.source_id)
 
     def list_folder(self, scope: SourceScope, folder: str, page: str) -> dict[str, object]:
+        """List one Google folder page and recheck cancellation before returning it.
+
+        Raises:
+            SourceArchiveError: ``scope_denied`` without persistent access and a turn-linked
+                folder, or when the turn has been cancelled.
+        """
         if not self.persistent or not self.turn.google_folders:
             raise SourceArchiveError("scope_denied")
         result = self.session_for(scope, folder).list_folder(folder, page)
@@ -515,6 +632,11 @@ class _GoogleAccess:
     def check(
         self, source: SourceMetadata, checksum: str, operation: str, audience: str
     ) -> AccessDecision:
+        """Check live provider access for the source binding, operation and audience.
+
+        Session acquisition can refuse the request. The provider check returns an
+        allowed, denied or unknown decision and propagates reauthentication requests.
+        """
         return self._source_session(source).check(source, checksum, operation, audience)
 
 
@@ -523,6 +645,7 @@ def _collection_guard(
     args: argparse.Namespace | IntakeFileRequest | ScopedSourceRequest,
     turn: SourceTurn,
 ) -> Callable[[GraphReadSession, SourceScope], AbstractContextManager[None]]:
+    """Build a turn reservation bound to the request's session and set of subjects."""
     if isinstance(args, (ScopedSourceRequest, IntakeFileRequest)):
         expected_session, subjects = args.session, args.subject_ids
     else:
@@ -533,6 +656,11 @@ def _collection_guard(
 
     @contextmanager
     def collecting(session: GraphReadSession, scope: SourceScope) -> Iterator[None]:
+        """Hold turn delivery for the matching session and subject set.
+
+        Raises:
+            SourceArchiveError: ``scope_denied`` when the session or subjects differ.
+        """
         if session != expected_session or set(scope.subject_ids) != set(subjects):
             raise SourceArchiveError("scope_denied")
         with turn.delivery():
@@ -544,6 +672,12 @@ def _collection_guard(
 def _retain_delivery(
     turn: SourceTurn, reservation: Callable[[], AbstractContextManager[None]]
 ) -> None:
+    """Save the local reservation for the sender to enter during the transport write.
+
+    A failure to enter it is translated to ``source_unavailable`` for filesystem,
+    value or graph errors. Existing SourceArchiveError codes and errors from the
+    transport write propagate.
+    """
     import knowledge_graph_v4 as v4
 
     @contextmanager
@@ -581,6 +715,16 @@ def _run_evidence(args: CheckMemoryRequest, host: SourceHost) -> dict[str, objec
 def _run_bind_memory(
     args: argparse.Namespace, config_path: Path, host: SourceHost, turn: SourceTurn
 ) -> dict[str, object]:
+    """Run a review-safe graph capture tied to a saved source and the active turn.
+
+    Dispatch through the graph CLI so dry-run and application follow its capture
+    contract. A successful application that changes claims can report the saved
+    source reference and IDs of the bound claims.
+
+    Raises:
+        SourceArchiveError: ``scope_denied`` for a mode other than review_safe or input
+            from stdin, or ``capability_unavailable`` if the graph CLI cannot dispatch.
+    """
     import knowledge_graph_v4 as v4
     import knowledge_graph_v4_capture as graph_capture
     import knowledge_graph_v4_cli as graph_cli
@@ -589,6 +733,15 @@ def _run_bind_memory(
     store_path = _store_path(config_path)
 
     def capture(store: object, request: graph_capture.CaptureRequest) -> dict[str, object]:
+        """Apply the graph capture request with its parsed source reference and host checks.
+
+        A captured result with changed claims includes bound-stage receipts for those
+        claims. Other results pass through.
+
+        Raises:
+            SourceArchiveError: ``scope_denied`` for missing input bytes, a missing source
+                subscription, absent source or URI fields, or a cancelled turn.
+        """
         from tedd_knowledge_graph.source_contracts import parse_source_uri
 
         if request.input_bytes is None or request.source_subscription_id is None:
@@ -643,11 +796,23 @@ def _run_command(request: CommandRequest, host: SourceHost) -> dict[str, object]
 
 
 def _bounded(result: dict[str, object]) -> JsonObject:
+    """Check that the encoded response fits the limit for its payload before returning it.
+
+    Use the MCP response byte limit for a result with PNG data and the manifest
+    byte limit for other results. Exceeding the limit raises SourceArchiveError
+    with ``limit_exceeded``.
+    """
     limit = MAX_RESPONSE_BYTES if "png_base64" in result else MANIFEST_BYTES
     return cast(JsonObject, parse_json(encode(result), maximum_bytes=limit))
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Serve the source MCP endpoint on stdio with the configured host capabilities.
+
+    Warm and cold Mac reader configurations are mutually exclusive and cannot be
+    combined with individual helper options. Release the operation's cached Google
+    session when serving ends and return the transport's exit code.
+    """
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--google-client", type=Path)

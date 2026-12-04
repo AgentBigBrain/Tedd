@@ -91,6 +91,17 @@ class ClaudeLookupServer(McpLifecycle):
         return result_message(request_id, {})
 
     def receive_line(self, line: bytes, reply: Reply) -> None:
+        """Start a prepared lookup or cancel the matching active request.
+
+        Delegate other protocol messages to the base lifecycle. Each lookup uses
+        the host's single-use ``claudecode/toolUseId``. A closed session, missing
+        preparation or expired preparation gives ``scope_denied``. A valid
+        preparation is consumed even if another lookup occupies the slot, in which
+        case the caller receives ``capability_unavailable``.
+
+        An accepted lookup runs on a worker thread. A cancellation notification
+        must match both the type and value of the active request ID.
+        """
         try:
             msg = decode_request_line(line)
         except McpProtocolError:
@@ -158,6 +169,18 @@ class ClaudeLookupServer(McpLifecycle):
             raise SourceArchiveError("scope_denied")
 
     def _lookup(self, rid: RequestId, args: JsonValue, turn: SourceTurn, reply: Reply) -> None:
+        """Read scoped source metadata and recheck access before sending it to Claude.
+
+        The final scope check and successful reply run under the project-bindings
+        lock and the local delivery hold. A cancelled turn or missing hold is
+        refused. Only the active turn can send its reply, and a transport failure
+        releases that turn's slot.
+
+        Source refusals retain their public code. Storage and I/O errors give
+        ``source_unavailable``. Unexpected exceptions use a fixed JSON-RPC error
+        message to keep paths and source metadata out of the response.
+        """
+
         def finish(message: JsonObject) -> None:
             # A client can send its next call as soon as it receives these bytes.
             # A failed transport can also close the server from inside reply().

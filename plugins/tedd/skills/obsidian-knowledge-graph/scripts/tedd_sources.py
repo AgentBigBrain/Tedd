@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Explicit, scope-checked source capture and maintenance; never a retrieval hook."""
+"""Manage the private archive and run explicit source capture, lookup, inspection and rendering."""
 
 from __future__ import annotations
 
@@ -100,10 +100,17 @@ QUALIFIED_PRIVATE_VIEWER_PLATFORMS = frozenset({"win32", "linux"})
 
 class Parser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
+        """Raise SourceArchiveError with ``invalid_request`` without printing parser input."""
         raise SourceArchiveError("invalid_request")
 
 
 def parser() -> argparse.ArgumentParser:
+    """Build the parser for explicit source, configuration and archive commands.
+
+    All commands require a configuration path. The subcommand defines which
+    session, source and review arguments must accompany the request. Parsing an
+    invalid command line raises SourceArchiveError with ``invalid_request``.
+    """
     result = Parser(description=__doc__)
     result.add_argument("--config", required=True)
     commands = result.add_subparsers(dest="command", required=True, parser_class=Parser)
@@ -117,7 +124,7 @@ def parser() -> argparse.ArgumentParser:
         control.add_argument(
             "--operation-id",
             default=None,
-            help="Opaque prior disconnect ID for receipt reconciliation",
+            help="Prior disconnect ID to recheck its receipt with disconnect-google",
         )
     for name in (
         "init",
@@ -226,7 +233,7 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--reader-python")
             command.add_argument(
                 "--visual-review-sha256",
-                help="Exact original digest after reviewing every embedded image; never inferred from text extraction",
+                help="SHA-256 of the original after reviewing all embedded Office images or, for PDF intake, all pages",
             )
         if name == "intake-file":
             command.add_argument("--review-only", action="store_true")
@@ -350,6 +357,15 @@ def intake_file_request(
 
 
 def load_config(path: Path) -> tuple[bytes, dict[str, object]]:
+    """Read the private source configuration and retain its exact on-disk bytes.
+
+    Returns:
+        The byte snapshot for later change detection and the decoded JSON object.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` if the configuration is not an object
+            or exceeds the manifest size limit.
+    """
     snapshot = source_files.read_bytes(
         graph.secure_state_path(path, "Source configuration"), MANIFEST_BYTES
     )
@@ -360,6 +376,14 @@ def load_config(path: Path) -> tuple[bytes, dict[str, object]]:
 
 
 def save_config(path: Path, expected: bytes, config: dict[str, object]) -> None:
+    """Replace the source configuration only if its bytes still match the snapshot.
+
+    Hold the configuration lock across the read and replacement. Write the encoded
+    configuration with a trailing newline.
+
+    Raises:
+        SourceArchiveError: ``capture_incomplete`` if the bytes differ from ``expected``.
+    """
     with graph.store_lock(path, 5):
         current, _ = load_config(path)
         if current != expected:
@@ -368,10 +392,18 @@ def save_config(path: Path, expected: bytes, config: dict[str, object]) -> None:
 
 
 def _paths_overlap(left: Path, right: Path) -> bool:
+    """Return whether the paths are equal or one is a lexical ancestor of the other."""
     return left == right or left in right.parents or right in left.parents
 
 
 def archive_path(value: object, store: Path, config: dict[str, object]) -> Path:
+    """Normalize an absolute archive path and check its separation from managed data.
+
+    Raises:
+        SourceArchiveError: ``privacy_rejected`` for a relative path or one equal to,
+            inside or above the store directory or configured vault. This check uses
+            the normalized candidate path and does not inspect its filesystem entries.
+    """
     path = Path(text(value))
     if not path.is_absolute():
         raise SourceArchiveError("privacy_rejected")
@@ -394,6 +426,11 @@ def open_archive(
     provider_check: ProviderCheck | None = None,
     audience: str = "model",
 ) -> Archive:
+    """Open the scoped archive with the access policy for the requested audience.
+
+    Use the owner-view policy for the owner and the source-access policy otherwise.
+    If a policy is present, attach the supplied provider check for this open.
+    """
     key = "source_owner_view_access_policy" if audience == "owner" else "source_access_policy"
     access = decode_access_policy(config.get(key), scope=scope, audience=audience)
     return Archive.open(
@@ -486,6 +523,13 @@ def host_reading_response(
 def pdf_reading(
     payload: bytes, args: argparse.Namespace | IntakeFileRequest, *, host: SourceHost | None = None
 ) -> PdfReading:
+    """Read PDF units after checking the review digest against the acquired bytes.
+
+    Raises:
+        SourceArchiveError: ``privacy_rejected`` when the review digest differs, the
+            reported page count differs from the reviewed count, or the reader omits
+            the required visual-review flag.
+    """
     if sha256(args.visual_review_sha256) != digest(payload):
         raise SourceArchiveError("privacy_rejected")
     helpers = args.helpers if isinstance(args, IntakeFileRequest) else args
@@ -515,6 +559,16 @@ def office_reading(
     sheet_excerpt: bool = False,
     host: SourceHost | None = None,
 ) -> DocumentReading:
+    """Extract Office units and declared coverage gaps bound to the original bytes.
+
+    Use the configured host reader for DOCX text or the Office worker for other
+    supported formats and sheet excerpts.
+
+    Raises:
+        SourceArchiveError: ``capability_unavailable`` if a host reader is configured
+            and the request is not plain DOCX extraction. A mismatched kind or digest,
+            an unbounded resource report or malformed result raises ``source_corrupt``.
+    """
     if host is not None and host.reader is not None:
         if kind != "docx" or sheet_excerpt:
             raise SourceArchiveError("capability_unavailable")
@@ -578,6 +632,18 @@ def image_reading(
     av1: Av1Validator | None = None,
     host: SourceHost | None = None,
 ) -> ImageReading:
+    """Inspect image bytes or render a selected unit and verify the returned reading.
+
+    Args:
+        position: One-based unit number, up to 256. Omit for an inventory only.
+        rectangle: Four oriented pixel coordinates for a selected unit.
+        view: Presentation by default. Reconstruction requires a selected unit.
+
+    Raises:
+        SourceArchiveError: ``capability_unavailable`` if the configured host reader
+            is asked for a crop, reconstruction or external SVG or AV1 helper.
+            A result for a different unit, rectangle or view raises ``source_corrupt``.
+    """
     if (
         view not in ("presentation", "reconstruction")
         or position is None
@@ -706,6 +772,22 @@ def capture(
     *,
     host: SourceHost | None = None,
 ) -> dict[str, object]:
+    """Review a selected local source or publish its checked bytes and extracted units.
+
+    Check the input against the acquisition digest and the metadata against the task,
+    run and subject scope. Extraction precedes the final configuration and scope
+    check. Image publication requires review receipts for the applicable audience.
+
+    Returns:
+        A ``not_preserved`` reason for skipped intake, a ``source_review`` response
+        without an archive write for review-only intake, or the archive receipt.
+        Owner image review sends the PNG to the private viewer.
+
+    Raises:
+        SourceArchiveError: ``scope_denied`` for a mismatched scope, task or run,
+            ``source_corrupt`` for an acquisition digest mismatch, or
+            ``privacy_rejected`` if the owner declines the image review.
+    """
     from tedd_knowledge_graph import source_intake
 
     helpers: IntakeHelpers | argparse.Namespace
@@ -841,6 +923,7 @@ def capture(
 
                     @contextmanager
                     def owner_handoff() -> Iterator[None]:
+                        """Recheck scope and PNG identity and mark a successful owner handoff."""
                         with (
                             _capture_reservation(archive, args, scope, session, check_access=True),
                             collecting(session, scope),
@@ -915,6 +998,7 @@ def capture(
 
                     @contextmanager
                     def review_delivery() -> Iterator[None]:
+                        """Recheck scope and local file access for delivery of the review."""
                         with _capture_reservation(archive, args, scope, session, check_access=True):
                             if host.authorize_local is None or not host.authorize_local(
                                 Path(args.input)
@@ -1051,6 +1135,14 @@ def _image_geometry(preview: ReviewRendering | None) -> dict[str, object]:
 def render_image(
     archive: Archive, args: RenderImageRequest, host: SourceHost | None = None
 ) -> dict[str, object]:
+    """Render the saved image unit and verify its reference before returning the PNG.
+
+    The response carries base64 PNG data, the original and derivative hashes and
+    the unit position. Standalone images also include geometry and coverage gaps.
+
+    Raises:
+        SourceArchiveError: ``invalid_request`` when the worker rejects a crop.
+    """
     ref = args.source_ref
     try:
         payload, png, selected, preview, gaps = _saved_image(
@@ -1081,6 +1173,13 @@ def render_image(
 
 
 def _render_office_png(payload: bytes, kind: str, selected: SourceUnit, reader: object) -> bytes:
+    """Render a selected embedded Office image and check it against the saved unit.
+
+    Raises:
+        SourceArchiveError: ``source_unavailable`` if the unit is not an image page.
+            A mismatched source, position, unit, reader or PNG digest raises
+            ``source_corrupt``.
+    """
     if selected.kind != "image_page":
         raise SourceArchiveError("source_unavailable")
     result = object_fields(
@@ -1119,6 +1218,16 @@ def _office_document_page(
     kind: str,
     host: SourceHost | None,
 ) -> dict[str, object]:
+    """Render one Office page for intake review or display of a saved document.
+
+    The configured host reader supports DOCX pages only. The conversion route
+    starts the worker with a private staging directory under its configured root.
+
+    Raises:
+        SourceArchiveError: ``capability_unavailable`` if the page or required helpers
+            are missing or the host reader cannot handle the kind. A conversion root
+            overlapping the archive, store directory or vault raises ``privacy_rejected``.
+    """
     if host is not None and host.reader is not None:
         if kind != "docx" or args.document_page is None:
             raise SourceArchiveError("capability_unavailable")
@@ -1234,6 +1343,16 @@ def _execute(
     provider_check: ProviderCheck | None = None,
     host: SourceHost | None = None,
 ) -> dict[str, object]:
+    """Dispatch a local archive command using the configured store and subscription.
+
+    Status reads configuration and recovery state. Disable turns off capture and
+    configured previews and attempts preview cleanup. An inactive capture returns
+    before opening the archive. Other commands resolve the authorized scope from
+    the graph before acting on its archive.
+
+    Initialization may create the archive and saves the enabled configuration after
+    checking the original snapshot. Backup and restore leave the destination inactive.
+    """
     config_path = Path(args.config)
     snapshot, config = load_config(config_path)
     enabled = config.get("source_capture_enabled", False)
@@ -1405,7 +1524,11 @@ def execute(
     *,
     host: SourceHost | None = None,
 ) -> dict[str, object]:
-    """Fresh release-boundary checks for all source-discovery/read routes."""
+    """Dispatch a parsed source command or a typed intake, listing or read request.
+
+    Lookup, inspection and rendering recheck local authority before releasing
+    results. Other commands use their own capture, maintenance or display checks.
+    """
     if isinstance(args, ListGoogleRequest):
         return list_google_command(args, host)
     if isinstance(args, SourceReadRequest):
@@ -1454,6 +1577,18 @@ def execute(
 def _read_source(
     args: argparse.Namespace | SourceReadRequest, host: SourceHost | None
 ) -> dict[str, object]:
+    """Prepare a source response and recheck local authority before releasing it.
+
+    Lookup repeats discovery and returns the newly authorized page. Inspection
+    checks its related versions and history head. Rendering checks the selected
+    reference. When the host supports it, retain the local reservation so the
+    sender can check authority again during delivery.
+
+    Raises:
+        SourceArchiveError: ``capture_incomplete`` when discovery snapshots differ or
+            ``scope_denied`` if the configuration, graph state or authorized scope
+            changes before the local delivery reservation.
+    """
     config_path = Path(args.config)
     config_bytes, config = load_config(config_path)
     store_path = graph.secure_state_path(config.get("store_path"), "Canonical store")
@@ -1642,6 +1777,11 @@ def import_exports_command(args: argparse.Namespace, host: SourceHost | None) ->
     def confirmed(
         source: SourceMetadata, checksum: str, operation: str, audience: str
     ) -> AccessDecision:
+        """Authorize model capture only for an owner-confirmed export binding.
+
+        Recheck retention exclusions and refuse cancellation, other operations, audiences
+        or bindings with SourceArchiveError code ``scope_denied``.
+        """
         assert host.check_retention is not None and host.cancelled is not None
         host.check_retention(source)
         binding = access_binding(source, checksum)
@@ -1658,6 +1798,7 @@ def import_exports_command(args: argparse.Namespace, host: SourceHost | None) ->
 
     @contextmanager
     def publication(source: SourceMetadata) -> Iterator[None]:
+        """Recheck the source's retention authority under the turn reservation before writing."""
         assert host.collecting is not None and host.check_retention is not None
         with host.collecting(session, scope):
             # The archive enters this after waiting for its lock. A new denial
@@ -1740,6 +1881,15 @@ def _cleanup_export_copies(
     export_root: Path,
     copies: list[tuple[Path, tuple[int, int], bytes]],
 ) -> dict[str, object]:
+    """Attempt to remove the acquired export copies and report each cleanup outcome.
+
+    Match each copy by file identity and exact bytes. Linux uses scoped recovery
+    entries under the configuration lock and saves a recovery key if needed.
+
+    Returns:
+        A one-based item number and removal flag per copy, plus recovery status on
+        Linux. An unconfirmed removal leaves that item's flag false.
+    """
     results: list[dict[str, object]] = [
         {"item": index, "removed": False} for index in range(1, len(copies) + 1)
     ]
@@ -2297,6 +2447,12 @@ def forget_command(args: argparse.Namespace) -> dict[str, object]:
             raise SourceArchiveError("capture_incomplete")
 
         def preflight() -> None:
+            """Deny the reviewed source versions under the caller's SQLite writer reservation.
+
+            Raises:
+                SourceArchiveError: ``scope_denied`` if scope or configuration changed, or
+                    ``capture_incomplete`` if the reviewed impact has changed.
+            """
             # Called with SQLite's writer reserved; only nonlocking config reads.
             with v4.open_store(store_path, readonly=True) as guard, guard.read_snapshot():
                 current = authorized_scope(guard, session, graph_scope, tuple(args.subject_id))
@@ -2548,6 +2704,7 @@ def _publish_owner_preview(
     expected_state = prepared.state_sha256
 
     def check_state(store: v4.KnowledgeGraphV4) -> None:
+        """Recheck local scope, graph state and cited versions before publishing owner notes."""
         verify_evidence_state(store, archive, prepared.request, expected_state, refs, heads)
 
     with v4.open_store(store_path, readonly=True) as store, store.read_snapshot():
@@ -2637,6 +2794,12 @@ def _publish_owner_preview(
 
 
 def _recovery_root(config_path: Path, config: dict[str, object], name: str) -> Path:
+    """Return a recovery path separate from the configured graph file, archive and vault.
+
+    Raises:
+        SourceArchiveError: ``privacy_rejected`` when the paths coincide or one
+            contains the other.
+    """
     root = Path(os.path.abspath(config_path.parent / name))
     # Config may legitimately sit beside the SQLite file. Exclude the actual
     # graph file, archive and whole configured vault, not their shared parent.
@@ -2894,6 +3057,7 @@ def evidence_command(
         def retain_selection(
             state: Mapping[str, object], refs: tuple[SourceRef, ...], heads: Mapping[SourceRef, str]
         ) -> None:
+            """Bind the selected evidence and history heads to the host's delivery reservation."""
             if host is not None and host.retain_delivery is not None:
                 host.retain_delivery(
                     partial(
@@ -3048,6 +3212,11 @@ def execute_cli(args: argparse.Namespace) -> dict[str, object]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run one source command and write its JSON result followed by a newline to stdout.
+
+    Return one for handled failures, incomplete forget or disconnect, or an explicit
+    incomplete cleanup status. Other returned results yield zero.
+    """
     try:
         result = execute_cli(parser().parse_args(argv))
     except MacOSWorkerUnavailable as error:

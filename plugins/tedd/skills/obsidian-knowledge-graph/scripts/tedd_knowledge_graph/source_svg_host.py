@@ -34,6 +34,17 @@ class SvgRenderer:
     deadline: float | None = None
 
     def render(self, payload: bytes) -> tuple[SvgInventory, bytes]:
+        """Render admitted SVG bytes with the pinned renderer and font.
+
+        Returns:
+            The SVG inventory and a PNG whose header dimensions match the inventory.
+
+        Raises:
+            SourceArchiveError: ``capability_unavailable`` for an unsupported font or
+                platform, a launch failure, timeout, nonzero exit, or any renderer warning
+                on stderr. Output outside the byte bound or with an unexpected PNG header
+                or dimensions raises ``source_corrupt``.
+        """
         inventory = inspect_svg(payload)
         if any(family != _FONT_FAMILY for family in inventory.font_families):
             # Never silently substitute an unavailable named font.

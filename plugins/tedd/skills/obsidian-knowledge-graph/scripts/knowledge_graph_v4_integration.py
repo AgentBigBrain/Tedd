@@ -39,23 +39,41 @@ class _LegacyPolicy(Protocol):
     CONFIG_SCHEMA_VERSION: str
     GRAPH_SCHEMA_VERSION: str
 
-    def ensure_private_directory(self, path: Path) -> None: ...
+    def ensure_private_directory(self, path: Path) -> None:
+        """Create a missing directory with private permissions for migration output."""
+        ...
 
-    def validate_graph(self, graph: dict[str, object]) -> _v4_migrations.LegacyValidationResult: ...
+    def validate_graph(self, graph: dict[str, object]) -> _v4_migrations.LegacyValidationResult:
+        """Return the legacy validation result before migration or projection."""
+        ...
 
-    def committed_watermark(self, graph: dict[str, object]) -> int: ...
+    def committed_watermark(self, graph: dict[str, object]) -> int:
+        """Return the last committed watermark in the legacy graph."""
+        ...
 
-    def stable_hash(self, value: object, length: int = 20) -> str: ...
+    def stable_hash(self, value: object, length: int = 20) -> str:
+        """Hash canonical JSON and return the requested prefix of its SHA-256 hex digest."""
+        ...
 
-    def store_lock(self, path: Path, timeout_seconds: float) -> object: ...
+    def store_lock(self, path: Path, timeout_seconds: float) -> object:
+        """Return the context that serializes store access within the acquisition timeout."""
+        ...
 
-    def load_config(self, config_path: Path) -> dict[str, object]: ...
+    def load_config(self, config_path: Path) -> dict[str, object]:
+        """Read the legacy configuration or return an empty mapping for a missing file."""
+        ...
 
-    def atomic_write(self, path: Path, content: str, mode: int = 0o600) -> None: ...
+    def atomic_write(self, path: Path, content: str, mode: int = 0o600) -> None:
+        """Publish text with the requested mode through the legacy atomic writer."""
+        ...
 
-    def utc_now(self) -> str: ...
+    def utc_now(self) -> str:
+        """Return the UTC timestamp used in persisted migration and projection metadata."""
+        ...
 
-    def recall_record(self, record: dict[str, object], mode: str) -> dict[str, object]: ...
+    def recall_record(self, record: dict[str, object], mode: str) -> dict[str, object]:
+        """Return the record as it may appear in the selected recall visibility mode."""
+        ...
 
     def scrub_value(
         self,
@@ -63,15 +81,25 @@ class _LegacyPolicy(Protocol):
         *,
         redact_paths: bool = True,
         depth: int = 0,
-    ) -> tuple[object, int]: ...
+    ) -> tuple[object, int]:
+        """Return the scrubbed value and its redaction count for review-safe output."""
+        ...
 
-    def normalize_space(self, value: object) -> str: ...
+    def normalize_space(self, value: object) -> str:
+        """Collapse whitespace and trim text using the legacy comparison rules."""
+        ...
 
-    def normalize_key(self, value: object) -> str: ...
+    def normalize_key(self, value: object) -> str:
+        """Return the case-folded and Unicode-normalized legacy comparison key."""
+        ...
 
-    def secure_state_path(self, value: object, label: str) -> Path: ...
+    def secure_state_path(self, value: object, label: str) -> Path:
+        """Return the checked private state path, including when the file is still absent."""
+        ...
 
-    def blank_graph(self) -> dict[str, object]: ...
+    def blank_graph(self) -> dict[str, object]:
+        """Return an empty legacy graph with its initial collections and journal metadata."""
+        ...
 
     def project_graph(
         self,
@@ -86,15 +114,23 @@ class _LegacyPolicy(Protocol):
         force_current_digest: str | None = None,
         canonical_store_schema_version: str | None = None,
         projection_payload_schema_version: str | None = None,
-    ) -> dict[str, object]: ...
+    ) -> dict[str, object]:
+        """Validate the legacy projection payload and publish owned files under the vault lock."""
+        ...
 
-    def producer_from_args(self, args: argparse.Namespace) -> dict[str, str]: ...
+    def producer_from_args(self, args: argparse.Namespace) -> dict[str, str]:
+        """Extract normalized producer and task identifiers from the command arguments."""
+        ...
 
     def resolve_loop(
         self, graph: dict[str, object], loop_id: str, resolution: str
-    ) -> dict[str, object]: ...
+    ) -> dict[str, object]:
+        """Resolve the loop in the supplied graph and report whether its record changed."""
+        ...
 
-    def redact_record(self, graph: dict[str, object], record_id: str) -> dict[str, object]: ...
+    def redact_record(self, graph: dict[str, object], record_id: str) -> dict[str, object]:
+        """Tombstone the record and its associated evidence in the supplied graph."""
+        ...
 
 
 class _StoragePolicy(Protocol):
@@ -104,7 +140,9 @@ class _StoragePolicy(Protocol):
     SCHEMA_VERSION: str
     RecordChange: _v4_lifecycle.RecordChangeFactory
 
-    def canonical_json(self, value: object) -> str: ...
+    def canonical_json(self, value: object) -> str:
+        """Serialize a value in the deterministic format used for store comparisons."""
+        ...
 
     def _read_verified_published_bytes(
         self,
@@ -112,19 +150,25 @@ class _StoragePolicy(Protocol):
         expected_identity: tuple[int, int],
         *,
         maximum_bytes: int,
-    ) -> bytes: ...
+    ) -> bytes:
+        """Read bounded bytes from a published file matching the staged device and inode."""
+        ...
 
     def _sha256_verified_published_file(
         self,
         path: Path,
         expected_identity: tuple[int, int],
-    ) -> tuple[str, int]: ...
+    ) -> tuple[str, int]:
+        """Return the digest and byte count of the file matching the staged identity."""
+        ...
 
-    def detect_store(self, path: str | Path) -> str: ...
+    def detect_store(self, path: str | Path) -> str:
+        """Identify the existing store format or report that the path is missing."""
+        ...
 
-    def create_store(
-        self, path: str | Path, *, plan_hmac_key: bytes | str | None = None
-    ) -> object: ...
+    def create_store(self, path: str | Path, *, plan_hmac_key: bytes | str | None = None) -> object:
+        """Create and open a new private v4 store at an unused destination."""
+        ...
 
     def open_store(
         self,
@@ -132,7 +176,9 @@ class _StoragePolicy(Protocol):
         *,
         readonly: bool = False,
         plan_hmac_key: bytes | str | None = None,
-    ) -> object: ...
+    ) -> object:
+        """Open the existing private store with the requested read-only or writable policy."""
+        ...
 
     def import_v3_graph(
         self,
@@ -140,7 +186,9 @@ class _StoragePolicy(Protocol):
         target_path: str | Path,
         source_sha256: str,
         **kwargs: object,
-    ) -> object: ...
+    ) -> object:
+        """Import validated legacy state into a new v4 store using the source file's digest."""
+        ...
 
 
 def _legacy_module() -> _LegacyPolicy:
@@ -191,6 +239,7 @@ def _sha256_file(path: Path) -> str:
 
 
 def _fsync_parent(path: Path) -> None:
+    """Synchronize the supplied directory after publishing a migration artifact."""
     fsync_directory(path, os_module=os)
 
 
@@ -276,6 +325,7 @@ def _finalize_publication_link(
 
 
 def _atomic_bytes(path: Path, payload: bytes) -> None:
+    """Publish private bytes by replacing the destination and synchronizing its directory."""
     _legacy_module().ensure_private_directory(path.parent)
     descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     temporary_path = Path(temporary)
@@ -350,6 +400,20 @@ def migration_recovery_source(
     expected_plan_fingerprint: str,
     transform_version: str,
 ) -> Path:
+    """Return the v3 source path recorded in a migration cutover manifest.
+
+    ``manifest_path`` is resolved through the legacy ``secure_state_path`` policy
+    and then checked by ``v4_migrations.migration_recovery_source``. Reading the
+    manifest first finishes an interrupted hard-link publication of it, if one is
+    found, which removes the staged link.
+
+    Raises:
+        ValueError: When the manifest is not canonical or not of the expected
+            format; when its source digest, plan fingerprint or transform version
+            differ from the expected values; when its target or configuration path
+            differ from ``target_path`` or ``config_path``; or when the manifest
+            is not at the path derived from its source and plan fingerprint.
+    """
     secured_manifest = _legacy_module().secure_state_path(
         manifest_path,
         "v4 migration manifest",
@@ -448,6 +512,16 @@ def _records_graph(
 def _projection_graph(
     store: _v4_projection.ProjectionStore,
 ) -> tuple[dict[str, object], dict[str, object]]:
+    """Return the bounded current-state legacy graph for ``store`` and its metadata.
+
+    Forwards to ``v4_projection.projection_graph`` with legacy and storage policy
+    resolved at call time and the limits ``MAX_PROJECTION_ROOT_RECORDS`` and
+    ``MAX_PROJECTION_RECORDS``.
+
+    Returns:
+        The legacy-shaped graph and the selection metadata that is also stored in
+        the graph under ``projection_hot_set``.
+    """
     return _v4_projection.projection_graph(store, dependencies=_projection_dependencies())
 
 
@@ -462,6 +536,18 @@ def project_v4(
     timeout_seconds: float,
     force_current_digest: str | None = None,
 ) -> dict[str, object]:
+    """Project the bounded current state of the store at ``store_path`` into a vault.
+
+    Opens the store read-only for the duration of the call and forwards to
+    ``v4_projection.project_v4`` with policy resolved at call time. The vault is
+    written by the legacy ``project_graph`` callback. In ``review_safe`` mode the
+    URIs of archived sources are masked before the graph is handed over.
+
+    Returns:
+        The legacy projection result plus ``hot_set`` (how the records were
+        selected) and ``projection_digest`` (hash of the selected graph, taken
+        before any masking).
+    """
     storage = _storage_module()
     with cast(
         _v4_lifecycle.LifecycleStore,
@@ -503,6 +589,30 @@ def initialize_v4(
     config_path: Path,
     lock_timeout: float,
 ) -> dict[str, object]:
+    """Initialize the configured v4 target or adopt an existing empty store.
+
+    Forwards to ``v4_lifecycle.initialize_v4`` with legacy and storage callbacks
+    resolved at call time. Under the configuration lock and then the target lock it
+    creates a missing store or validates an existing v4 store read-only. A store
+    already named in the configuration may contain records. If the plan key is
+    missing, it opens the database for writing to create the key and checkpoint
+    the store. It rewrites the configuration if its schema version,
+    store path or format changes. If fresh initialization fails, cleanup removes
+    newly created database, WAL, shared-memory and plan-key files.
+
+    Args:
+        lock_timeout: Seconds to wait for each of the two locks.
+
+    Returns:
+        A result whose ``status`` is ``initialized_empty_store``,
+        ``already_initialized`` or ``recovered_empty_store`` (an existing empty
+        store that the configuration did not yet name).
+
+    Raises:
+        ValueError: When the configuration names a different store, the target
+            holds a v3 JSON graph or other non-v4 state, full validation fails, or
+            an existing store that the configuration does not name is not empty.
+    """
     return _v4_lifecycle.initialize_v4(
         request,
         config_path=config_path,
@@ -517,6 +627,28 @@ def upgrade_v3_to_v4(
     config_path: Path,
     lock_timeout: float,
 ) -> dict[str, object]:
+    """Plan or apply the side-by-side upgrade of a v3 JSON graph to a v4 store.
+
+    Forwards to ``v4_migrations.upgrade_v3_to_v4`` with legacy, storage and
+    publication callbacks resolved at call time and ``UPGRADE_TRANSFORM_VERSION``.
+    A dry run checks for path aliases, reads and validates the v3 source, and
+    reports whether the target exists without writing files. An apply holds the
+    configuration, source and target locks, in that order, while it backs up the
+    source, publishes the v4 database and its plan key, switches the configuration
+    to the target and replaces the v3 source file with a tombstone. An existing
+    cutover manifest for the reviewed plan allows an interrupted apply to resume.
+
+    Args:
+        request: Treated as a ``v4_migrations.UpgradeRequest``; it is cast, not
+            checked.
+        lock_timeout: Seconds to wait for each lock.
+
+    Returns:
+        For a dry run, the plan with ``status`` ``would_upgrade`` or
+        ``blocked_target_exists``. For an apply, ``status``
+        ``upgraded_and_activated``, with ``cutover_recovered`` true when an existing
+        cutover was completed.
+    """
     return _v4_migrations.upgrade_v3_to_v4(
         cast(_v4_migrations.UpgradeRequest, request),
         config_path=config_path,
@@ -551,10 +683,32 @@ def _producer_arguments(
 
 
 def resolve_loop_v4(store_path: Path, args: argparse.Namespace) -> dict[str, object]:
+    """Resolve one open loop in the v4 store at ``store_path``.
+
+    Forwards to ``v4_lifecycle.resolve_loop_v4`` with legacy and storage callbacks
+    resolved at call time. ``args`` supplies the loop ``id``, the ``resolution``
+    text, the producer identity read by the legacy ``producer_from_args``,
+    ``based_on_watermark`` and an optional ``discovery_kind``.
+
+    Returns:
+        ``status`` is ``unchanged`` when the loop already has this resolution.
+        Otherwise the store supplies the mutation status, ``applied`` or ``duplicate``.
+    """
     return _v4_lifecycle.resolve_loop_v4(store_path, args, dependencies=_mutation_dependencies())
 
 
 def redact_v4(store_path: Path, args: argparse.Namespace) -> dict[str, object]:
+    """Redact one record and its dependents in the v4 store at ``store_path``.
+
+    Forwards to ``v4_lifecycle.redact_v4`` with legacy and storage callbacks
+    resolved at call time. ``args`` supplies the record ``id``, the producer
+    identity read by the legacy ``producer_from_args``, ``based_on_watermark`` and
+    an optional ``discovery_kind``.
+
+    Returns:
+        ``status`` is ``unchanged`` when the record was already redacted.
+        Otherwise the store supplies the mutation status, ``applied`` or ``duplicate``.
+    """
     return _v4_lifecycle.redact_v4(store_path, args, dependencies=_mutation_dependencies())
 
 

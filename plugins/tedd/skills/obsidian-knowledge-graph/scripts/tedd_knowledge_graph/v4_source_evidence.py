@@ -1,4 +1,18 @@
-"""Explicit graph-linked evidence read. Ordinary recall never imports this module."""
+"""Explicit graph-linked evidence read. Ordinary recall never imports this module.
+
+This module follows the evidence and observation links of one graph record to
+its archived sources (``tedd-source:`` URIs) and reads bounded excerpts of them
+from the source archive. Selection resolves the caller's authorized scope,
+which must equal the archive's scope, and refuses a record that is sensitive,
+redacted or outside that scope with ``SourceArchiveError`` code
+``scope_denied``. The graph is only read here. ``prepare_source_views``
+prepares views but does not authorize publishing them; its caller must repeat
+the state check first.
+
+Entry points: ``EvidenceRequest``, ``gather`` (evidence for one record),
+``prepare_source_views`` and ``PreparedSourceProjection`` (owner preview),
+``verify_evidence_state``, ``forget_inventory`` and ``active_preview_memories``.
+"""
 
 from __future__ import annotations
 
@@ -44,6 +58,20 @@ class EvidenceStore(AuthorityStore, Protocol):
 
 @dataclass(frozen=True)
 class EvidenceRequest:
+    """Request to read the saved sources linked to one graph record.
+
+    ``revision`` selects one revision of the record; ``None`` means the current
+    one. ``max_chars`` is the character budget of the result and ``max_versions``
+    the largest number of source versions read.
+
+    Construction raises ``SourceArchiveError``: with code ``limit_exceeded`` when
+    ``max_chars`` is an integer outside 1 to 48,000 or ``max_versions`` is an
+    integer outside 1 to 5; with code ``source_corrupt`` when ``record_id`` is not
+    a valid identifier, when ``revision`` is given and is not a positive integer,
+    or when either limit is not an integer; and with code ``privacy_rejected``
+    when the secret scan flags ``record_id``.
+    """
+
     session: GraphReadSession
     scope: GraphReadScope
     subject_ids: tuple[str, ...]
@@ -53,6 +81,12 @@ class EvidenceRequest:
     max_versions: int = 5
 
     def __post_init__(self) -> None:
+        """Validate the record ID, optional revision, and evidence response budgets.
+
+        Character and version limits must be positive, with maxima of 48,000 characters
+        and five versions. Out-of-range integer budgets raise SourceArchiveError with
+        ``limit_exceeded``.
+        """
         identifier(self.record_id)
         if self.revision is not None:
             positive(self.revision)
@@ -65,12 +99,22 @@ class EvidenceRequest:
 
 
 def _mapping(value: object) -> Mapping[str, object]:
+    """Return ``value`` narrowed to a mapping.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` when ``value`` is not a mapping.
+    """
     if not isinstance(value, Mapping):
         raise SourceArchiveError()
     return cast(Mapping[str, object], value)
 
 
 def _ids(value: object) -> tuple[str, ...]:
+    """Validate the supplied identifiers, treating a missing collection as empty.
+
+    Raise SourceArchiveError with ``limit_exceeded`` unless a supplied collection is
+    a list or tuple with at most 100 entries.
+    """
     if value is None:
         return ()
     if not isinstance(value, (list, tuple)) or len(value) > 100:
@@ -79,6 +123,11 @@ def _ids(value: object) -> tuple[str, ...]:
 
 
 def _payload(record: Mapping[str, object]) -> Mapping[str, object]:
+    """Return an available record payload eligible for an evidence read.
+
+    Raise SourceArchiveError with ``scope_denied`` for an unavailable, sensitive,
+    redacted, or redirected payload.
+    """
     if record.get("payload_available") is not True:
         raise SourceArchiveError("scope_denied")
     payload = _mapping(record.get("payload"))
@@ -93,6 +142,21 @@ def _payload(record: Mapping[str, object]) -> Mapping[str, object]:
 
 
 def _within(record: Mapping[str, object], scope: SourceScope) -> Mapping[str, object]:
+    """Return the record's payload when the record lies inside ``scope``.
+
+    The record's subjects are every ID in its ``subject_ids``, ``entity_refs``,
+    ``entity_ids``, ``subject_refs`` and ``owner_refs``, plus both endpoints of a
+    relation and the record ID of an entity. All of them must be among the
+    scope's subject IDs.
+
+    Raises:
+        SourceArchiveError: ``scope_denied`` when the payload is unavailable,
+            sensitive, redacted or redirected, when the record names no subject,
+            or when a subject is outside the scope. ``limit_exceeded`` when a
+            subject field that is present is not a list or holds more than 100
+            values. ``source_corrupt`` when the payload is not an object or an ID
+            is malformed.
+    """
     payload = _payload(record)
     subjects = set(_ids(payload.get("subject_ids"))) | set(_ids(payload.get("entity_refs")))
     subjects |= set(_ids(payload.get("entity_ids")))
@@ -359,6 +423,16 @@ def verify_evidence_state(
 
 @dataclass(frozen=True, repr=False)
 class PreparedSourceProjection:
+    """Source views prepared for one owner preview at one exact graph state.
+
+    ``request`` is the first request of the batch, whose session, scope and
+    budget every request shared. ``state_sha256`` is the digest of the graph
+    state at which the views were selected. ``views`` were prepared for this
+    batch and ``retained_views`` were reused from earlier ones after their
+    history heads were verified. Built by ``prepare_source_views``; holding one
+    does not authorize publication.
+    """
+
     request: EvidenceRequest
     policy: PreviewPolicy
     state_sha256: str

@@ -1,4 +1,20 @@
-"""Status and read-only command handlers for the legacy v3 graph."""
+"""Configuration, status, recall, and indexing commands for the legacy v3 graph.
+
+Each handler serves one command of the version-3 command line and returns a
+``CommandResponse``. Parsing, routing and printing stay with
+``legacy_dispatch``, which also resolves the configuration and the store path
+and passes them in. Every graph, index and projection operation comes from the
+``LegacyDispatchDependencies`` argument.
+
+No handler changes the canonical graph file. ``configured_response`` saves the
+configuration through ``dependencies.configure``, and ``reindex_response``,
+``recall_response`` and ``get_response`` may build or refresh the recall index
+file.
+
+Entry points: ``configured_response``, ``doctor_response``,
+``validate_response``, ``index_status_response``, ``reindex_response``,
+``recall_response`` and ``get_response``.
+"""
 
 from __future__ import annotations
 
@@ -32,6 +48,19 @@ def configured_response(
     config_path: Path,
     dependencies: LegacyDispatchDependencies,
 ) -> CommandResponse:
+    """Run ``configure`` and return the saved configuration without private fields.
+
+    The payload has ``status`` ``configured`` and ``config``: the saved mapping
+    without ``projection_manifest_key``, ``source_export_recovery_key``,
+    ``source_owner_access_policy`` and ``source_owner_view_access_policy``, and
+    with ``projection_manifest_authentication`` set to ``configured``.
+    ``owner_preview`` is added only when the change invalidated an owner preview
+    approval.
+
+    Raises:
+        ValueError: When the configuration result carries an ``owner_preview`` that
+            is not an ``OwnerPreviewTransition``.
+    """
     result = dependencies.configure(
         args,
         config_path,
@@ -69,6 +98,18 @@ def doctor_response(
     privacy_warnings: list[str],
     dependencies: LegacyDispatchDependencies,
 ) -> CommandResponse:
+    """Build the ``doctor`` report for a version-3 store.
+
+    The payload names the store and configuration paths and reports the stored and
+    loaded schema versions, whether a migration is required, the canonical digest
+    and watermark, the validation result, the recall index status, the projection
+    target check and the given privacy warnings. A projection target that fails
+    its check is reported under ``projection`` with ``healthy`` false and the
+    error text; it is not raised. The exit code is 1 when the graph is invalid.
+
+    Raises:
+        ValueError: When a vault is configured and its path or root name is not a string.
+    """
     graph, canonical_digest, stored_version = dependencies.load_graph_with_digest(store_path)
     validation = dependencies.validate_graph(graph)
     vault = config.get("vault_path")
@@ -109,6 +150,11 @@ def validate_response(
     store_path: Path,
     dependencies: LegacyDispatchDependencies,
 ) -> CommandResponse:
+    """Validate the stored graph and report the result.
+
+    The payload is the validation result plus ``stored_schema_version`` and
+    ``migration_required``. The exit code is 1 when the graph is invalid.
+    """
     graph, _, stored_version = dependencies.load_graph_with_digest(store_path)
     validation = dependencies.validate_graph(graph)
     result: JSONMap = dict(validation)
@@ -121,6 +167,10 @@ def index_status_response(
     store_path: Path,
     dependencies: LegacyDispatchDependencies,
 ) -> CommandResponse:
+    """Report the recall index status for the stored graph without rebuilding it.
+
+    The payload is the ``index_status`` result plus ``stored_schema_version``.
+    """
     graph, canonical_digest, stored_version = dependencies.load_graph_with_digest(store_path)
     return CommandResponse(
         {
@@ -135,6 +185,11 @@ def reindex_response(
     store_path: Path,
     dependencies: LegacyDispatchDependencies,
 ) -> CommandResponse:
+    """Build or refresh the recall index for the stored graph and report the result.
+
+    ``--force`` is passed on to ``ensure_recall_index``. The payload is its result
+    plus ``stored_schema_version``.
+    """
     graph, canonical_digest, stored_version = dependencies.load_graph_with_digest(store_path)
     result = dependencies.ensure_recall_index(
         graph,
@@ -151,6 +206,27 @@ def recall_response(
     store_path: Path,
     dependencies: LegacyDispatchDependencies,
 ) -> CommandResponse:
+    """Run the ``recall`` command: ranked recall, with a change feed when asked.
+
+    With ``--since-watermark`` a change feed is built, filtered by the query when
+    there is one, and recall is limited to the records on that feed page.
+    ``--limit`` is clamped to 1..50 and ``--max-chars`` to 1000..50000.
+
+    The recall index is refreshed and used unless ``--no-index`` is given. When
+    that fails with ``OSError``, ``sqlite3.Error``, ``TimeoutError`` or
+    ``ValueError``, the graph is validated and scanned instead, the backend is
+    ``scan_degraded`` and the error text is returned as ``index_warning``.
+
+    Returns:
+        The recall result, with ``index``, ``index_warning`` and ``change_feed``
+        added when they apply.
+
+    Raises:
+        ValueError: When there is neither a query nor ``--since-watermark``; when
+            ``--through-watermark``, ``--change-cursor`` or a ``--change-limit``
+            other than 50 is given without ``--since-watermark``; or when a scan
+            is needed and the graph is invalid.
+    """
     query = dependencies.normalize_space(args.query)
     if not query and args.since_watermark is None:
         raise ValueError("Recall requires a query or --since-watermark")
@@ -299,6 +375,13 @@ def get_response(
     store_path: Path,
     dependencies: LegacyDispatchDependencies,
 ) -> CommandResponse:
+    """Return one record by exact ID, through the recall index when that works.
+
+    When refreshing or reading the index fails with ``OSError``,
+    ``sqlite3.Error``, ``TimeoutError`` or ``ValueError``, the record is read from
+    the loaded graph instead, ``backend`` is ``scan_degraded`` and the error text
+    is returned as ``index_warning``.
+    """
     graph, canonical_digest, _ = dependencies.load_graph_with_digest(store_path)
     try:
         index_result = dependencies.ensure_recall_index(

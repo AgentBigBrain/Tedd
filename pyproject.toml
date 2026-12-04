@@ -49,8 +49,10 @@ exclude = []
 [tool.mypy]
 python_version = "3.10"
 platform = "win32"
+mypy_path = "$MYPY_CONFIG_FILE_DIR/scripts"
 files = [
     "scripts",
+    "tests/tooling/test_docstring_check.py",
     "tests/tooling/test_macos_reader_guest.py",
     "plugins/tedd/skills/tedd/scripts/tedd_claude_lookup.py",
     "tests/tooling/test_macos_reader_spike.py",
@@ -157,6 +159,11 @@ warn_redundant_casts = true
 warn_return_any = true
 warn_unreachable = true
 warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+# Check the real return types even when running mypy on the tooling test alone.
+module = ["check_docstrings", "verify_release"]
+follow_imports = "normal"
 
 [[tool.mypy.overrides]]
 module = [

@@ -20,9 +20,10 @@ def run_lab(
     """Read every frozen project through every arm in one private synthetic graph.
 
     The graph, its configuration, and its vault exist only inside a private
-    temporary directory that is removed on exit, including on failure.  The
-    returned report holds aggregates only and is checked for payload, path,
-    and identifier leaks before it is returned.
+    temporary directory that is removed on exit, including on failure. The
+    report includes case-level scores, aggregates, timings and qualification
+    checks. Before returning it, scan for forbidden fields, lab identifiers,
+    payload sentinels and the sandbox paths.
 
     Raises:
         ValueError: If a count or the timeout is outside its allowed range.

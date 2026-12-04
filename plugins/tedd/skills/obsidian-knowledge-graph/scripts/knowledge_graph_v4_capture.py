@@ -104,6 +104,22 @@ def execute_capture(
 
     @contextmanager
     def reserve_source_configuration() -> Iterator[None]:
+        """Hold the source configuration lock, and any host reservation, around a commit.
+
+        The body runs with the lock on the request's source configuration file held
+        (lock timeout 5 seconds). When the source host supplies ``collecting``, a read
+        session is built from the request envelope and consumer, its scope for the
+        request's source subscription and subjects is resolved against a read-only open
+        of the store, and the reservation ``collecting`` returns for that session and
+        scope is entered before the lock is taken.
+
+        Raises:
+            SourceArchiveError: ``scope_denied`` when the request has no source
+                configuration path; when ``collecting`` is supplied and ``store`` is
+                not a v4 store; or when a source host is given and, under the lock,
+                ``check_source`` has recorded no configuration snapshot or the file's
+                bytes differ from that snapshot.
+        """
         from tedd_knowledge_graph.source_authority import authorized_scope
         from tedd_knowledge_graph.v4_application_contracts import (
             GraphReadScope,

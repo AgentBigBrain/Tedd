@@ -1,9 +1,9 @@
-"""A small inert owner-only text viewer: anonymous pipes, no web server or files.
+"""Private desktop viewer for selected text, PNG images and owner confirmations.
 
 The parent starts the blank worker before taking archive locks, then makes one
-bounded authorized handoff. The worker never writes evidence to stdout, logs,
-clipboard, a vault or a cache. This is a same-user desktop boundary, not protection
-against an administrator, screen capture or another unrestricted same-user process.
+bounded authorized handoff through an anonymous pipe. The worker never writes evidence
+to stdout, logs, clipboard, a vault or a cache. This is a same-user desktop boundary,
+not protection against an administrator, screen capture or another unrestricted same-user process.
 """
 
 from __future__ import annotations
@@ -51,6 +51,17 @@ _IMAGE_DISPLAY_LIMITS = (
 
 
 def decode_view(payload: bytes) -> dict[str, str]:
+    """Validate a viewer packet and return its kind, label and body as strings.
+
+    For an image, check the base64 encoding, size, PNG header and declared
+    dimensions. The returned body retains its base64 encoding for the viewer.
+
+    Raises:
+        SourceArchiveError: ``scope_denied`` for unsupported kinds, invalid field values,
+            invalid base64, or an image that exceeds 8 MiB or fails the PNG header check.
+            Zero dimensions, a side over 8192 pixels or an area over 16 million pixels
+            raise ``limit_exceeded``. Packet-size and JSON checks also apply.
+    """
     value = object_fields(parse_json(payload, maximum_bytes=MAX_PACKET), {"kind", "body", "label"})
     if (
         value["kind"] not in ("text", "png", *_CONFIRMATIONS)
@@ -78,6 +89,12 @@ def decode_view(payload: bytes) -> dict[str, str]:
 
 
 def text_packet(excerpt: SourceExcerpt) -> bytes:
+    """Encode one verified excerpt unit with its version, coverage and other-unit count.
+
+    Raises:
+        SourceArchiveError: ``scope_denied`` if multiple or no units are selected, or
+            the excerpt's integrity has not been marked verified.
+    """
     if len(excerpt.units) != 1 or excerpt.integrity != "verified":
         raise SourceArchiveError("scope_denied")
     other_units = excerpt.previous_units + excerpt.remaining_units
@@ -93,6 +110,14 @@ def text_packet(excerpt: SourceExcerpt) -> bytes:
 
 
 def image_packet(_ref: SourceRef, png: bytes) -> bytes:
+    """Build the viewer packet for a saved image or page derivative.
+
+    The caller supplies the authorized PNG. The packet carries the display warning
+    and image data. It neither checks the reference nor includes it in the packet.
+
+    Raises:
+        SourceArchiveError: ``limit_exceeded`` for a PNG larger than 8 MiB.
+    """
     if len(png) > MAX_IMAGE:
         raise SourceArchiveError("limit_exceeded")
     payload: bytes = encode(
@@ -143,6 +168,15 @@ class PrivateViewer:
     """One explicitly requested display; constructing it is not host qualification."""
 
     def __init__(self, *, confirmation: bool = False) -> None:
+        """Start a blank viewer worker and wait up to five seconds for its ready signal.
+
+        The worker receives input through a pipe. Starting it sends no evidence.
+        Set confirmation to allow one owner decision to be read after display.
+
+        Raises:
+            SourceArchiveError: ``capability_unavailable`` when the ready signal is late
+                or unexpected. The worker is closed on a failed readiness check.
+        """
         # In particular, do not inherit PYTHON*, TCL*, TK*, credentials or a shell.
         env = {
             key: os.environ[key]
@@ -184,6 +218,11 @@ class PrivateViewer:
             raise
 
     def _expect(self, expected: bytes, timeout: float = 2) -> None:
+        """Require the expected worker signal within the timeout in seconds.
+
+        Raises:
+            SourceArchiveError: ``capability_unavailable`` on a missing or unexpected signal.
+        """
         try:
             result = self._messages.get(timeout=timeout)
         except queue.Empty:
@@ -192,12 +231,15 @@ class PrivateViewer:
             raise SourceArchiveError("capability_unavailable")
 
     def display(self, excerpt: SourceExcerpt) -> None:
+        """Display a single verified excerpt in the worker and wait for its display signal."""
         self._display(text_packet(excerpt))
 
     def display_image(self, ref: SourceRef, png: bytes) -> None:
+        """Display the supplied saved image derivative with the viewer's coverage warning."""
         self._display(image_packet(ref, png))
 
     def display_rendering(self, rendering: ReviewRendering, png: bytes) -> None:
+        """Display a saved PNG after checking its digest, dimensions and owner audience."""
         self._display(image_review_packet(rendering, png, saved=True))
 
     def review_image(
@@ -208,6 +250,11 @@ class PrivateViewer:
         *,
         handoff: AbstractContextManager[None] | None = None,
     ) -> bool:
+        """Ask the owner to accept the exact PNG bound to this pre-publication receipt.
+
+        The optional handoff covers staging and display. Return whether the owner
+        accepted before cancellation or timeout.
+        """
         return self._confirm(image_review_packet(rendering, png), cancelled, handoff=handoff)
 
     def confirm(
@@ -252,6 +299,12 @@ class PrivateViewer:
         *,
         handoff: AbstractContextManager[None] | None = None,
     ) -> bool:
+        """Display one packet and wait up to five minutes for explicit owner acceptance.
+
+        Hold the supplied reservation only through display. Cancellation before the
+        handoff raises SourceArchiveError with ``scope_denied``. A decline, timeout or
+        cancellation while waiting returns false.
+        """
         if not self._confirmation or cancelled.is_set():
             raise SourceArchiveError("scope_denied")
         try:
@@ -273,6 +326,12 @@ class PrivateViewer:
             self.close()
 
     def _display(self, payload: bytes) -> None:
+        """Stage a packet, authorize its display, and wait for the worker's acknowledgment.
+
+        Raises:
+            SourceArchiveError: ``scope_denied`` on reuse after display, or
+                ``capability_unavailable`` if the worker fails to acknowledge either step.
+        """
         if self._displayed:
             raise SourceArchiveError("scope_denied")
         assert self._process.stdin is not None
@@ -297,6 +356,11 @@ class PrivateViewer:
         self._displayed = True
 
     def close(self) -> None:
+        """Close the pipes and terminate a worker that has not displayed its packet.
+
+        After display the owner controls the window's lifetime. A background thread
+        waits for the worker to exit.
+        """
         if not self._displayed and self._process.poll() is None:
             self._process.terminate()
             self._process.wait(timeout=5)
@@ -362,6 +426,7 @@ def worker() -> int:
     if confirmation:
 
         def accept() -> None:
+            """Record the owner's affirmative click before closing the confirmation window."""
             nonlocal accepted
             accepted = True
             root.destroy()

@@ -63,6 +63,12 @@ def _mount_type(path: Path) -> str | None:
 
 
 def inspect_store_path(path: Path) -> v4_store.StorePathAssessment:
+    """Assess ``path`` as a local store location, using this platform's checks.
+
+    Nothing is created or changed. The findings are those of
+    ``v4_store.inspect_store_path``; the result's ``safe`` is true only when no reason
+    was recorded.
+    """
     return v4_store.inspect_store_path(
         path,
         dependencies=v4_store.PathInspectionDependencies(
@@ -79,6 +85,19 @@ def inspect_store_path(path: Path) -> v4_store.StorePathAssessment:
 
 
 def private_root(root: Path, *, create: bool = False) -> Path:
+    """Return the absolute form of ``root`` after checking it is a private folder.
+
+    With ``create``, create the folder with owner-only access and sync its parent
+    where supported. An existing folder raises ``FileExistsError`` on creation.
+    Opening a missing folder raises ``FileNotFoundError``.
+
+    Raises:
+        SourceArchiveError: ``privacy_rejected`` when the parent is not a directory,
+            ``inspect_store_path`` reports the path unsafe, the path is a filesystem
+            root or the home directory, the path or an ancestor is a link or reparse
+            point or holds a ``.git`` or ``.obsidian`` entry, an ancestor holds
+            ``archive.json``, or the folder fails ``check_entry``.
+    """
     path = Path(os.path.abspath(root))
     if not path.parent.is_dir() or not inspect_store_path(path)["safe"]:
         raise SourceArchiveError("privacy_rejected")
@@ -103,6 +122,20 @@ def private_root(root: Path, *, create: bool = False) -> Path:
 def check_entry(
     path: Path, *, directory: bool = False, recovery_links: bool = False
 ) -> os.stat_result:
+    """Return the ``lstat`` result of a private file or directory, refusing any other.
+
+    A missing entry raises ``FileNotFoundError``.
+
+    Args:
+        directory: Expect a directory instead of a regular file.
+        recovery_links: Accept a regular file whose hard-link count is not one.
+
+    Raises:
+        SourceArchiveError: ``privacy_rejected`` when the entry is a link or reparse
+            point, is not of the expected type, is not owned by the current user,
+            grants any group or other permission, or is a file with a hard-link count
+            other than one while ``recovery_links`` is false.
+    """
     info = path.lstat()
     if (
         is_link_or_reparse_point(path)
@@ -116,6 +149,15 @@ def check_entry(
 
 
 def directory(path: Path) -> None:
+    """Create ``path`` as an owner-only directory when missing, then check it is private.
+
+    The parent must exist. Creating the directory syncs its parent where supported.
+    An existing directory is checked for privacy.
+
+    Raises:
+        SourceArchiveError: ``privacy_rejected`` when the entry fails ``check_entry``
+            as a directory.
+    """
     if not path.exists():
         path.mkdir(mode=0o700)
         set_private_path_mode(path, 0o700)
@@ -124,6 +166,19 @@ def directory(path: Path) -> None:
 
 
 def descriptor(path: Path, identity: tuple[int, int]) -> tuple[int, os.stat_result]:
+    """Open a private published file read-only and return its descriptor and stat result.
+
+    The caller must close the returned descriptor.
+
+    Args:
+        identity: Device and inode the opened file must have.
+
+    Raises:
+        SourceArchiveError: ``source_unavailable`` when the path is not a regular file
+            or its device and inode differ from ``identity``; ``privacy_rejected``
+            when the file is not owned by the current user, grants any group or other
+            permission, or does not have exactly one hard link.
+    """
     try:
         return v4_store.published_file_descriptor(
             path,
@@ -142,6 +197,18 @@ def descriptor(path: Path, identity: tuple[int, int]) -> tuple[int, os.stat_resu
 
 
 def read_bytes(path: Path, maximum: int) -> bytes:
+    """Return the content of a private file that holds at most ``maximum`` bytes.
+
+    The parent directory and the file are checked with ``check_entry`` first, and the
+    file is then read through ``descriptor``. A missing file raises
+    ``FileNotFoundError``.
+
+    Raises:
+        SourceArchiveError: ``privacy_rejected`` when the parent, the file or the
+            opened descriptor fails its privacy check; ``source_unavailable`` when the
+            file was replaced before it was opened or changed while it was read;
+            ``source_corrupt`` when the file is larger than ``maximum``.
+    """
     check_entry(path.parent, directory=True)
     before = check_entry(path)
     try:
@@ -273,6 +340,18 @@ def stage(path: Path, payload: bytes) -> Path:
 
 
 def write_bytes(path: Path, payload: bytes, *, overwrite: bool = False) -> None:
+    """Write ``payload`` to ``path`` through a synced owner-only staged file.
+
+    The parent must already be a private directory. An existing destination raises
+    ``FileExistsError`` unless overwrite is enabled. After publication, sync the
+    parent directory where supported and reopen the file to verify its identity and
+    privacy. An error during those checks can leave the new file at its destination.
+
+    Raises:
+        SourceArchiveError: ``privacy_rejected`` when the parent, the staged file or
+            the published file fails its privacy check; ``source_unavailable`` when
+            the file at ``path`` is not the one just published.
+    """
     temporary = stage(path, payload)
     try:
         identity = publish_staged_file(temporary, path, overwrite=overwrite)
@@ -286,6 +365,28 @@ def write_bytes(path: Path, payload: bytes, *, overwrite: bool = False) -> None:
 def mutate_owned_preview(
     path: Path, identity: tuple[int, int], expected: bytes, replacement: bytes | None
 ) -> bool:
+    """Delete or rewrite a private preview file that still holds exactly ``expected``.
+
+    The file is checked and deleted while a guarded handle pins it. A rewrite stages
+    the replacement before the deletion and publishes it afterwards without
+    overwriting.
+
+    Args:
+        identity: Device and inode the file must still have.
+        replacement: New content, or ``None`` to delete the file.
+
+    Returns:
+        True when the file was deleted or rewritten. False, with nothing changed, when
+        the file's identity, size or content does not match.
+
+    Raises:
+        SourceArchiveError: ``privacy_rejected`` when the file is not a regular
+            single-link file owned by the current user without group or other
+            permissions, or the path is a link or reparse point.
+        FileExistsError: When the path still exists after the deletion, or another
+            file appeared there before the replacement was published.
+        MutationGuardUnavailable: On a platform other than Windows.
+    """
     return _mutate_owned_file(path, identity, expected, replacement, private=True)
 
 
@@ -361,6 +462,21 @@ def _mutate_owned_file(
 
 @contextmanager
 def locked(root: Path, *, shared: bool) -> Iterator[None]:
+    """Hold the lock on ``root``'s ``archive.lock`` for the duration of the block.
+
+    ``root`` must pass ``private_root`` and already contain a private
+    ``archive.lock`` file, which is opened read-only and not written. The lock is
+    tried without blocking every 10 ms for up to 5 seconds.
+
+    Args:
+        shared: Take a shared lock when true, an exclusive lock when false.
+
+    Raises:
+        SourceArchiveError: ``source_unavailable`` when the lock is still held
+            elsewhere after 5 seconds or the lock file was replaced while it was
+            being opened; ``privacy_rejected`` when ``root`` or the lock file fails
+            its privacy check.
+    """
     private_root(root)
     path = root / "archive.lock"
     info = check_entry(path)

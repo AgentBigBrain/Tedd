@@ -62,6 +62,10 @@ class BmffItem:
 
     @property
     def coded_size(self) -> tuple[int, int]:
+        """Return coded pixel dimensions from the item's spatial extent property.
+
+        A missing or incorrectly sized extent raises SourceArchiveError with ``source_corrupt``.
+        """
         extent = dict(self.properties).get(b"ispe", b"")
         if len(extent) != 12:
             raise SourceArchiveError()
@@ -69,6 +73,12 @@ class BmffItem:
 
     @property
     def aperture(self) -> tuple[int, int, int, int]:
+        """Return the clean aperture in coded pixels, using the full extent if none is given.
+
+        Coordinates are left and top inclusive, right and bottom exclusive. A fractional
+        boundary raises SourceArchiveError with ``capability_unavailable``. Out-of-bounds
+        or empty apertures raise ``source_corrupt``.
+        """
         width, height = self.coded_size
         clean = dict(self.properties).get(b"clap")
         if clean is None:
@@ -94,6 +104,11 @@ class BmffItem:
 
     @property
     def orientation(self) -> int:
+        """Return the orientation after the item's counterclockwise rotation and mirroring.
+
+        Raise SourceArchiveError with ``capability_unavailable`` if the aperture, rotation
+        and mirroring properties occur out of order.
+        """
         # MIAF orders clean aperture, counterclockwise rotation, then mirroring.
         transforms = [name for name, _ in self.properties if name in (b"clap", b"irot", b"imir")]
         if transforms != sorted(transforms, key=(b"clap", b"irot", b"imir").index):
@@ -113,6 +128,7 @@ class BmffItem:
 
     @property
     def display_size(self) -> tuple[int, int]:
+        """Return the clean aperture's width and height after applying the item's orientation."""
         left, top, right, bottom = self.aperture
         size = right - left, bottom - top
         return size[::-1] if self.orientation >= 5 else size
@@ -130,6 +146,12 @@ class AvifTrack:
 
 @dataclass(frozen=True, repr=False)
 class BmffInventory:
+    """Primary item, image relationships and optional sequence tracks in a HEIF or AVIF file.
+
+    Top-level item IDs exclude hidden items, grid children, thumbnails and auxiliary images.
+    The coded pixel total includes the stored image items and the samples in each track.
+    """
+
     format: str
     primary_id: int
     items: tuple[BmffItem, ...]
@@ -138,6 +160,10 @@ class BmffInventory:
 
     @property
     def top_ids(self) -> tuple[int, ...]:
+        """Return visible top-level image IDs in inventory order.
+
+        Exclude Exif entries, derived-image components, auxiliaries and thumbnails.
+        """
         children = {
             target
             for item in self.items
@@ -165,6 +191,7 @@ class BmffInventory:
         )
 
     def auxiliary_ids(self, parent_id: int) -> tuple[int, ...]:
+        """Return auxiliary and thumbnail item IDs that reference the selected parent."""
         return tuple(
             item.item_id
             for item in self.items
@@ -274,6 +301,11 @@ def validate_relationships(items: tuple[BmffItem, ...], primary_id: int) -> None
 
 
 def _property(kind: bytes, data: bytes) -> None:
+    """Check the complete payload of one supported HEIF or AVIF image property.
+
+    Dimension, channel, colour and codec properties each have their own accepted layout.
+    An unrecognized property raises ``SourceArchiveError`` with code ``privacy_rejected``.
+    """
     reader = _Fields(data)
     if kind == b"ispe":
         if reader.number(4):
@@ -534,6 +566,11 @@ def _handler(data: bytes, categories: set[str]) -> None:
 def _description(
     box: _Box, boxes: Boxes, size: tuple[int, int], categories: set[str]
 ) -> tuple[tuple[bytes, bytes], ...]:
+    """Read the AV1 sample description for a track with the given pixel dimensions.
+
+    Return the properties used to check its samples. A nonempty, admitted compressor name
+    adds the description category to the caller's set.
+    """
     table = _table(box.data)
     if table.number(4) != 1:
         raise SourceArchiveError("capability_unavailable")
@@ -585,6 +622,12 @@ def _description(
 def _samples(
     table: dict[bytes, _Box], properties: tuple[tuple[bytes, bytes], ...], payload: bytes
 ) -> tuple[tuple[BmffItem, ...], tuple[tuple[int, int], ...], tuple[int, ...], tuple[bool, ...]]:
+    """Resolve an AVIF track's time and chunk tables into individual coded samples.
+
+    The four tuples share sample order: coded items, half-open byte ranges in the
+    payload, durations in track time units, and flags identifying sync samples. The
+    tables must account for every sample and agree on its size and location.
+    """
     timing = _table(table[b"stts"].data)
     durations: list[int] = []
     for _ in range(_count(timing)):
