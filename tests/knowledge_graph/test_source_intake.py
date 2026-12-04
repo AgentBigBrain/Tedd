@@ -592,7 +592,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
             {"session_id": "thread", "turn_id": turn_id}, {"threadId": "thread"}
         )
 
-    def _source_call(self, name: str, arguments: JsonValue) -> JsonObject:
+    def _source_call(self, name: str, arguments: JsonValue, *, timeout: float = 10) -> JsonObject:
         metadata = {
             "threadId": "thread",
             "callId": name,
@@ -617,7 +617,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
             ),
             replies.put,
         )
-        response = replies.get(timeout=10)
+        response = replies.get(timeout=timeout)
         self.assertTrue(self._source_server._busy.acquire(timeout=5))
         self._source_server._busy.release()
         self.assertIn("result", response)
@@ -2191,6 +2191,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
         import knowledge_graph_v4_capture as graph_capture
         from tedd_knowledge_graph.source_contracts import SourceRef
         from tedd_knowledge_graph.source_mcp import SourceTurn
+        from tedd_knowledge_graph.source_office_host import DOCUMENT_WALL_SECONDS
         from tedd_knowledge_graph.v4_cli_contracts import CaptureRequest, ProducerEnvelope
         from tedd_sources_mcp import SourceOperations
 
@@ -2212,7 +2213,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
             office_converter=Path(os.environ["TEDD_TEST_OFFICE_CONVERTER"]),
             office_work_root=root,
         )
-        self.addCleanup(operations.close)
+        self._serve(operations)
         path = fixture.root / "neutral.txt"
         turn = SourceTurn(local_files=frozenset({str(path)}))
         argv = [
@@ -2244,8 +2245,30 @@ class SourceIntakeCommandTests(unittest.TestCase):
             turn,
         )
         self.assertEqual(rendered["original_sha256"], digest(raw))
+        self.assertEqual(rendered["page"], 2)
         self.assertEqual(rendered["page_count"], 2)
         self.assertEqual(rendered["png_sha256"], reviewed["png_sha256"])
+        reply = self._source_call(
+            "render_document",
+            {**self._source_read_inputs(ref.as_uri()), "document_page": 2},
+            timeout=DOCUMENT_WALL_SECONDS + 10,
+        )
+        named = self._source_content(reply)
+        for field in (
+            "status",
+            "source_uri",
+            "page",
+            "page_count",
+            "original_sha256",
+            "png_sha256",
+        ):
+            self.assertEqual(named[field], rendered[field], field)
+        blocks = reply["content"]
+        assert isinstance(blocks, list)
+        self.assertEqual(
+            [block for block in blocks if isinstance(block, dict) and block.get("type") == "image"],
+            [{"type": "image", "mimeType": "image/png", "data": rendered["png_base64"]}],
+        )
         self.assertEqual(self.archive_bytes(), archived)
         self.assertEqual(fixture.store.read_bytes(), before[1])
         self.assertEqual(list(root.iterdir()), [])
@@ -3439,6 +3462,48 @@ class SourceIntakeCommandTests(unittest.TestCase):
                     ],
                     {"status": "scope_denied"},
                 )
+
+    def test_render_document_cli_withholds_page_after_consumer_rebind(self) -> None:
+        import json
+        from contextlib import redirect_stdout
+
+        import knowledge_graph_v4 as v4
+        import tedd_sources
+
+        from tests.knowledge_graph.test_source_office import png_image, word_document
+
+        fixture = self.fixture
+        uri = self._save_office_source(word_document())
+        page = {"page": 2, "png_base64": base64.b64encode(png_image()).decode("ascii")}
+
+        def render_then_rebind(*_: object) -> dict[str, object]:
+            with v4.open_store(fixture.store) as writer:
+                writer.rebind_consumer(
+                    "consumer", task_id="task", expected_old_agent_id="agent", new_agent_id="other"
+                )
+            return page
+
+        args = [
+            "--config",
+            str(fixture.config),
+            "render-document",
+            *fixture.session,
+            "--source-uri",
+            uri,
+            "--document-page",
+            "2",
+        ]
+        with (
+            mock.patch.object(
+                tedd_sources, "_office_document_page", side_effect=render_then_rebind
+            ) as render,
+            io.TextIOWrapper(io.BytesIO()) as output,
+            redirect_stdout(output),
+        ):
+            self.assertEqual(tedd_sources.main(args), 1)
+            render.assert_called_once()
+            output.seek(0)
+            self.assertEqual(json.load(output), {"status": "scope_denied"})
 
     def test_render_document_withholds_cancelled_out_of_scope_and_damaged_pages(self) -> None:
         from tedd_knowledge_graph.source_reader_contracts import ReaderRequest

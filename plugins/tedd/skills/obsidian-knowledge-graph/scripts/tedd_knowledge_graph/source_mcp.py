@@ -537,7 +537,10 @@ _READ_SCHEMAS = {
     ),
     "render_document": _read_schema(
         {
-            "source_uri": _SOURCE_URI,
+            "source_uri": {
+                **_TEXT,
+                "description": "The exact saved Office source URI. Use document_page to select the page.",
+            },
             "document_page": {
                 "type": "integer",
                 "minimum": 1,

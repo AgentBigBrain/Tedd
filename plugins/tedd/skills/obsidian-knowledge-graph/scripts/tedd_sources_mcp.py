@@ -289,10 +289,17 @@ class SourceOperations:
             args.office_work_root = _path_argument(self._office_work_root)
 
     def _require_document_reader(self) -> None:
+        """Raise ``capability_unavailable`` unless the host has a reader or Office converter."""
         if self._reader is None and self._office_converter is None:
             raise SourceArchiveError("capability_unavailable")
 
     def _render_document_request(self, arguments: list[str] | JsonObject) -> RenderDocumentRequest:
+        """Bind a page request to the host's Office helpers.
+
+        Named helper fields raise ``invalid_request``. With argv, caller-supplied
+        helper paths raise ``scope_denied``. If the host lacks a reader or converter,
+        ``capability_unavailable`` takes precedence over renderer or interpreter overrides.
+        """
         request = (
             RenderDocumentRequest.from_named(self._config, arguments)
             if isinstance(arguments, dict)

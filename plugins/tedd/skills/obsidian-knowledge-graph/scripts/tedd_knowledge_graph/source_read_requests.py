@@ -183,6 +183,7 @@ def _request_ref(uri: str) -> SourceRef:
 
 
 def _request_positive(value: object, *, maximum: int) -> int:
+    """Return a caller's integer from 1 through maximum or raise ``invalid_request``."""
     try:
         return positive(value, maximum=maximum)
     except SourceArchiveError as error:
@@ -417,7 +418,7 @@ class RenderImageRequest(ScopedSourceRequest):
 
 @dataclass(frozen=True, kw_only=True)
 class RenderDocumentRequest(ScopedSourceRequest):
-    """Render one numbered page from the saved Office source identified by its URI."""
+    """A request for one numbered page of a saved Office document."""
 
     command: ClassVar[Literal["render-document"]] = "render-document"
     source_ref: SourceRef
@@ -426,7 +427,10 @@ class RenderDocumentRequest(ScopedSourceRequest):
 
     @classmethod
     def from_cli(cls, args: Namespace) -> RenderDocumentRequest:
-        """Read the selected page and conversion settings from parsed CLI arguments."""
+        """Read the page and helper settings from parsed flags.
+
+        A malformed source URI or a page outside 1 to 256 raises ``invalid_request``.
+        """
         return cls(
             **_cli_scope(args),
             source_ref=_request_ref(args.source_uri),
@@ -441,7 +445,11 @@ class RenderDocumentRequest(ScopedSourceRequest):
 
     @classmethod
     def from_named(cls, config: Path, values: JsonObject) -> RenderDocumentRequest:
-        """Require a saved source URI and a one-based page. The host supplies the helpers."""
+        """Read the saved source URI and page number from the caller's named fields.
+
+        A malformed URI or a page other than an integer from 1 to 256 raises
+        ``invalid_request``. The host supplies the conversion helpers.
+        """
         scope = _named_scope(
             config, values, extra_required=("source_uri", "document_page"), optional=()
         )
