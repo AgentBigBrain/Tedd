@@ -31,8 +31,10 @@ from .source_contracts import (
     encode,
     identifier,
 )
+from .source_intake import INTAKE_CHOICES, INTAKE_FLAGS, INTAKE_INTEGERS, INTAKE_REQUIRED
 from .source_macos_host import MacOSWorkerUnavailable
-from .source_read_requests import MAX_TEXT, OPTIONAL_TEXT, REQUIRED_TEXT
+from .source_read_requests import OPTIONAL_TEXT
+from .source_request_fields import MAX_TEXT, REQUIRED_TEXT
 from .source_review import ReviewBook, SourceProgress
 from .v4_application_contracts import JsonObject, JsonValue
 from .v4_mcp_contracts import (
@@ -475,7 +477,7 @@ _ARGV_SCHEMA: JsonObject = {
 _TEXT: JsonObject = {"type": "string", "maxLength": MAX_TEXT}
 
 
-def _read_schema(fields: JsonObject, *, required: tuple[str, ...] = ()) -> JsonObject:
+def _scoped_schema(fields: JsonObject, *, required: tuple[str, ...] = ()) -> JsonObject:
     return {
         "type": "object",
         "additionalProperties": False,
@@ -503,8 +505,46 @@ def _read_schema(fields: JsonObject, *, required: tuple[str, ...] = ()) -> JsonO
 
 
 _SOURCE_URI = {**_TEXT, "description": "The saved source URI with the anchor of the unit to read."}
-_READ_SCHEMAS = {
-    "list_google": _read_schema(
+_IMAGE_FIELDS: JsonObject = {
+    "image_rectangle": {
+        "type": "array",
+        "items": {"type": "integer"},
+        "minItems": 4,
+        "maxItems": 4,
+        "description": "Native detail in oriented image coordinates: left, top, right, bottom. Right and bottom are exclusive.",
+    },
+    "image_view": {
+        "type": "string",
+        "enum": ["presentation", "reconstruction"],
+        "default": "presentation",
+        "description": "Use presentation for the displayed image, or reconstruction for a supported uncropped container view.",
+    },
+}
+_NAMED_SCHEMAS = {
+    "intake_file": _scoped_schema(
+        {
+            "input": {**_TEXT, "description": "Exact local file selected for this turn."},
+            "metadata": {**_TEXT, "description": "Path to the private source metadata descriptor."},
+            "acquired_sha256": {**_TEXT, "description": "SHA-256 of the selected bytes."},
+            "visual_review_sha256": {
+                **_TEXT,
+                "description": "Original file digest after visual review.",
+            },
+            "whole_file_reason": _TEXT,
+            "input_root": _TEXT,
+            **{key: {"type": "boolean", "default": False} for key in INTAKE_FLAGS},
+            **{key: {"type": "integer"} for key in INTAKE_INTEGERS},
+            "workflow_state": {
+                **_TEXT,
+                "enum": list(INTAKE_CHOICES["workflow_state"]),
+                "description": "The host uses its active turn for file intake.",
+            },
+            "purpose": {**_TEXT, "enum": list(INTAKE_CHOICES["purpose"])},
+            **_IMAGE_FIELDS,
+        },
+        required=INTAKE_REQUIRED,
+    ),
+    "list_google": _scoped_schema(
         {
             "folder_id": {
                 "type": "string",
@@ -521,7 +561,7 @@ _READ_SCHEMAS = {
         },
         required=("folder_id",),
     ),
-    "lookup": _read_schema(
+    "lookup": _scoped_schema(
         {
             **{key: _TEXT for key in OPTIONAL_TEXT},
             "offset": {
@@ -535,7 +575,7 @@ _READ_SCHEMAS = {
             },
         }
     ),
-    "render_document": _read_schema(
+    "render_document": _scoped_schema(
         {
             "source_uri": {
                 **_TEXT,
@@ -550,26 +590,14 @@ _READ_SCHEMAS = {
         },
         required=("source_uri", "document_page"),
     ),
-    "render_image": _read_schema(
+    "render_image": _scoped_schema(
         {
             "source_uri": _SOURCE_URI,
-            "image_rectangle": {
-                "type": "array",
-                "items": {"type": "integer"},
-                "minItems": 4,
-                "maxItems": 4,
-                "description": "Native detail in oriented image coordinates: left, top, right, bottom. Right and bottom are exclusive.",
-            },
-            "image_view": {
-                "type": "string",
-                "enum": ["presentation", "reconstruction"],
-                "default": "presentation",
-                "description": "Use presentation for the displayed image, or reconstruction for a supported uncropped container view.",
-            },
+            **_IMAGE_FIELDS,
         },
         required=("source_uri",),
     ),
-    "inspect": _read_schema(
+    "inspect": _scoped_schema(
         {
             "source_uri": _SOURCE_URI,
             "max_chars": {
@@ -582,7 +610,7 @@ _READ_SCHEMAS = {
         },
         required=("source_uri",),
     ),
-    "check_memory": _read_schema(
+    "check_memory": _scoped_schema(
         {
             "id": {
                 **_TEXT,
@@ -627,7 +655,7 @@ def command_arguments(name: str, arguments: JsonObject) -> list[str] | JsonObjec
             arguments hold any other key, or ``argv`` is not a list of at most 64
             strings of at most ``MAX_TEXT`` characters each.
     """
-    if name in _READ_SCHEMAS and "argv" not in arguments:
+    if name in _NAMED_SCHEMAS and "argv" not in arguments:
         return arguments
     argv = arguments.get("argv")
     if (
@@ -657,6 +685,8 @@ _IMAGE_SELECTOR_DESCRIPTION = (
     "at most 2048 pixels. An overview does not establish readable inspection of small text."
 )
 _COMMAND_DESCRIPTIONS = {
+    "intake_file": "Review or preserve a local file selected for this turn. Use named inputs "
+    "or the older argv array alone. For named image detail, pass image_rectangle as four integers.",
     "render_document": "Render one page of a saved Office document. Pass its source URI, "
     "page number and task scope as named inputs, or use the older argv array alone.",
     "render_image": "Render the saved standalone or embedded image at the exact unit anchor. "
@@ -722,7 +752,7 @@ TOOLS: tuple[JsonObject, ...] = tuple(
         if name == "link_sources"
         else _HOOK_SCHEMA
         if name in _HOOKS
-        else _READ_SCHEMAS.get(name, _ARGV_SCHEMA),
+        else _NAMED_SCHEMAS.get(name, _ARGV_SCHEMA),
     }
     for name in ("begin_turn", "end_turn", "link_sources", *_COMMANDS)
 )

@@ -127,7 +127,7 @@ sends it alone. In either form the host supplies the active turn through call me
 
 | Source MCP tool | Existing command flags to supply |
 | --- | --- |
-| `intake_file`<!-- mcp:source --> | `intake-file`: exact host-selected `--input`, private `--metadata`, acquired digest, purpose/selection and existing session/scope flags. No model-selected reader executable. |
+| `intake_file`<!-- mcp:source --> | Pass the six scope fields, selected `input`<!-- mcp:source.intake_file --> path, `metadata`<!-- mcp:source.intake_file --> path, `acquired_sha256`<!-- mcp:source.intake_file --> and `workflow_state`<!-- mcp:source.intake_file -->. Use JSON booleans for review or use-once options. The host supplies reader helpers and enforces its own turn and retention policy. The flag array also works. |
 | `import_exports`<!-- mcp:source --> | `import-exports`: private batch `--input` and session/scope flags. Requires the host-pinned root, reader and real owner confirmation described below. |
 | `list_google`<!-- mcp:source --> | Pass the task and scope fields and the `folder_id`<!-- mcp:source.list_google --> of a user-linked Google Drive folder or its descendant. Omit `page_token`<!-- mcp:source.list_google --> for the first page, then use the returned `next_page` when nonempty. The existing `list-google` flags also work. A host-configured reusable Google connection is required. One page contains metadata for up to 100 entries. |
 | `capture_google`<!-- mcp:source --> | `capture-google`: `--metadata <private metadata> --workflow-state active` and capture session/scope flags. No `--input`; the adapter binds the acquired hash itself. |

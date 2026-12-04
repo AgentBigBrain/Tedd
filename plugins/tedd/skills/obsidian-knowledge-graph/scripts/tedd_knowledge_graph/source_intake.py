@@ -28,9 +28,10 @@ from .source_contracts import (
     text,
 )
 from .source_documents import DocumentReading, read_document
+from .source_request_fields import checked_rectangle, named_scope, request_text
 
 if TYPE_CHECKING:
-    from .v4_application_contracts import GraphReadSession
+    from .v4_application_contracts import GraphReadSession, JsonObject
 
 _EXCLUDED = frozenset(
     {".git", ".codex", ".obsidian", "credentials.json", "auth.json", ".npmrc", ".pypirc"}
@@ -72,12 +73,22 @@ class IntakeHelpers:
     av1_validator: str | None = None
 
 
+INTAKE_REQUIRED = ("input", "metadata", "acquired_sha256", "workflow_state")
+INTAKE_FLAGS = ("review_only", "owner_review", "use_once", "relevant_generated")
+INTAKE_INTEGERS = ("image_unit", "document_page", "byte_start", "byte_end", "visual_pages")
+INTAKE_CHOICES = {
+    "workflow_state": ("active", "waiting", "paused", "closed", "excluded"),
+    "purpose": ("fact", "context", "keep"),
+    "image_view": ("presentation", "reconstruction"),
+}
+
+
 @dataclass(frozen=True, kw_only=True, repr=False)
 class IntakeFileRequest:
     """Every input of one ``intake-file`` command, gathered before any of them is acted on.
 
-    ``selection`` is the only behavior; the other fields are carried to the command. The
-    class has no generated ``repr``, so the values do not appear when an instance is
+    The CLI and named MCP requests share this type and the same selection policy.
+    The class has no generated ``repr``, so the values do not appear when an instance is
     printed.
     """
 
@@ -106,6 +117,78 @@ class IntakeFileRequest:
     visual_review_sha256: str | None
     visual_pages: int | None
     helpers: IntakeHelpers
+
+    @classmethod
+    def from_named(
+        cls, config: Path, values: JsonObject, *, host_helpers: IntakeHelpers
+    ) -> IntakeFileRequest:
+        """Decode named intake inputs. The host owns the active workflow and helper paths.
+
+        Unknown or missing fields, invalid choices and malformed JSON values raise
+        ``invalid_request``. Selecting a path here grants no authority to read or retain it.
+        """
+        scope = named_scope(
+            config,
+            values,
+            extra_required=INTAKE_REQUIRED,
+            optional=(
+                *INTAKE_FLAGS,
+                *INTAKE_INTEGERS,
+                "purpose",
+                "image_view",
+                "image_rectangle",
+                "whole_file_reason",
+                "input_root",
+                "visual_review_sha256",
+            ),
+        )
+        flags = {}
+        for key in INTAKE_FLAGS:
+            flag = values.get(key, False)
+            if not isinstance(flag, bool):
+                raise SourceArchiveError("invalid_request")
+            flags[key] = flag
+        integers = {}
+        for key in INTAKE_INTEGERS:
+            if key in values:
+                number = values[key]
+                if type(number) is not int:
+                    raise SourceArchiveError("invalid_request")
+                integers[key] = number
+        if "image_unit" in integers and "document_page" in integers:
+            raise SourceArchiveError("invalid_request")
+        choices = {key: request_text(values[key]) for key in INTAKE_CHOICES if key in values}
+        if any(value not in INTAKE_CHOICES[key] for key, value in choices.items()):
+            raise SourceArchiveError("invalid_request")
+        return cls(
+            **scope,
+            input=Path(request_text(values["input"])),
+            metadata=Path(request_text(values["metadata"])),
+            acquired_sha256=request_text(values["acquired_sha256"]),
+            workflow_state="active",
+            purpose=choices.get("purpose"),
+            use_once=flags["use_once"],
+            whole_file_reason=request_text(values["whole_file_reason"])
+            if "whole_file_reason" in values
+            else None,
+            byte_start=integers.get("byte_start"),
+            byte_end=integers.get("byte_end"),
+            relevant_generated=flags["relevant_generated"],
+            input_root=Path(request_text(values["input_root"])) if "input_root" in values else None,
+            review_only=flags["review_only"],
+            owner_review=flags["owner_review"],
+            image_unit=integers.get("image_unit"),
+            document_page=integers.get("document_page"),
+            image_rectangle=checked_rectangle(values["image_rectangle"])
+            if "image_rectangle" in values
+            else None,
+            image_view=choices.get("image_view", "presentation"),
+            visual_review_sha256=request_text(values["visual_review_sha256"])
+            if "visual_review_sha256" in values
+            else None,
+            visual_pages=integers.get("visual_pages"),
+            helpers=host_helpers,
+        )
 
     def selection(self) -> IntakeSelection:
         """Build the retention selection for this request, refusing contradictory inputs first.

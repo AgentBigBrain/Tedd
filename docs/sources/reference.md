@@ -175,6 +175,20 @@ send the returned page offset as `offset`<!-- mcp:source.lookup --> and its snap
 `snapshot_sha256`<!-- mcp:source.lookup -->. Older endpoints accept the flag array.
 Send one input form per call.
 
+For a local file selected in the current Codex turn, call `intake_file`<!-- mcp:source -->
+with the six scope fields above, the selected file path in `input`<!-- mcp:source.intake_file -->,
+the private descriptor path in `metadata`<!-- mcp:source.intake_file -->,
+the digest of the selected bytes in `acquired_sha256`<!-- mcp:source.intake_file -->,
+and `workflow_state`<!-- mcp:source.intake_file -->. The endpoint checks the
+host's active turn, file selection and retention permissions.
+
+To review an image, set `review_only`<!-- mcp:source.intake_file --> to true and
+pass its one-based `image_unit`<!-- mcp:source.intake_file -->. Use
+`image_rectangle`<!-- mcp:source.intake_file --> for a crop in full-resolution
+coordinates. Negative origins, empty or reversed rectangles, and crops extending
+outside the oriented image return `invalid_request`. Review and acknowledgment
+are separate from permission to preserve the file. The older flag array also works.
+
 To read an excerpt, call `inspect`<!-- mcp:source --> on an endpoint that offers it.
 Use the same six task and scope fields and pass the exact saved
 `source_uri`<!-- mcp:source.inspect --> from a lookup result. You can set

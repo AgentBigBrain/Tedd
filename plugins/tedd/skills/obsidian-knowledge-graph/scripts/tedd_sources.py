@@ -80,6 +80,7 @@ from tedd_knowledge_graph.source_read_requests import (
     SourceReadRequest,
 )
 from tedd_knowledge_graph.source_reader_contracts import ReaderRequest
+from tedd_knowledge_graph.source_request_fields import checked_rectangle
 from tedd_knowledge_graph.source_review import ReviewRendering, SourceProgress
 from tedd_knowledge_graph.source_svg_host import SvgRenderer
 from tedd_knowledge_graph.v4_application_contracts import (
@@ -349,7 +350,9 @@ def intake_file_request(
         owner_review=args.owner_review,
         image_unit=args.image_unit,
         document_page=args.document_page,
-        image_rectangle=tuple(args.image_rectangle) if args.image_rectangle is not None else None,
+        image_rectangle=checked_rectangle(args.image_rectangle)
+        if args.image_rectangle is not None
+        else None,
         image_view=args.image_view,
         visual_review_sha256=args.visual_review_sha256,
         visual_pages=args.visual_pages,
@@ -463,7 +466,7 @@ def check_capture_origin(path: Path, archive: Archive, config: Mapping[str, obje
 class _InvalidImageCrop(SourceArchiveError):
     """Carry a rejected worker crop separately from damage to the saved source.
 
-    Older intake and owner-view calls retain their existing source_corrupt reply.
+    Owner-view calls retain their existing source_corrupt reply.
     """
 
 
@@ -1535,10 +1538,12 @@ def execute(
         return list_google_command(args, host)
     if isinstance(args, SourceReadRequest):
         return _read_source(args, host)
-    if isinstance(args, IntakeFileRequest):
-        return _execute(args, host=host)
-    if args.command == "intake-file":
-        return _execute(intake_file_request(args), host=host)
+    if isinstance(args, IntakeFileRequest) or args.command == "intake-file":
+        request = args if isinstance(args, IntakeFileRequest) else intake_file_request(args)
+        try:
+            return _execute(request, host=host)
+        except _InvalidImageCrop as error:
+            raise SourceArchiveError("invalid_request") from error
     if args.command == "owner-view":
         return owner_view_command(args, host)
     if args.command == "capture-google":

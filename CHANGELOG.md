@@ -9,6 +9,10 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Pass named inputs to the source MCP `intake_file` tool to review or preserve a
+  selected file. The older `argv` form uses the same host selection and review
+  permissions. Invalid image crops now return `invalid_request` for file intake.
+
 - Render a numbered page of a saved Office document with named inputs in the source
   MCP `render_document` tool. The existing `argv` form still works. A malformed
   source URI or a page outside 1 to 256 now returns `invalid_request` in both
