@@ -12,6 +12,8 @@ in the maintainers' private archive and are kept as historical references.
 - Pass named inputs to the source MCP `intake_file` tool to review or preserve a
   selected file. The older `argv` form uses the same host selection and review
   permissions. Invalid image crops now return `invalid_request` for file intake.
+  A missing intake metadata file now returns `source_unavailable` in both MCP
+  forms, matching the CLI.
 
 - Render a numbered page of a saved Office document with named inputs in the source
   MCP `render_document` tool. The existing `argv` form still works. A malformed

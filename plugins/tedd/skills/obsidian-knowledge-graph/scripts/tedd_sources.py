@@ -768,6 +768,15 @@ def _capture_reservation(
                     raise SourceArchiveError("scope_denied")
 
 
+def _read_local_capture_metadata(path: Path, maximum: int) -> SourceMetadata:
+    """Read a private descriptor, reporting a missing file as source_unavailable."""
+    try:
+        payload = source_files.read_bytes(path, maximum)
+    except FileNotFoundError as error:
+        raise SourceArchiveError("source_unavailable") from error
+    return decode_metadata(parse_json(payload))
+
+
 def capture(
     archive: Archive,
     args: argparse.Namespace | IntakeFileRequest,
@@ -814,9 +823,7 @@ def capture(
         helpers = args
         selection = None
         review_only = owner_review = False
-    metadata: SourceMetadata = decode_metadata(
-        parse_json(source_files.read_bytes(Path(args.metadata), archive.limits.manifest_bytes))
-    )
+    metadata = _read_local_capture_metadata(Path(args.metadata), archive.limits.manifest_bytes)
     if (
         metadata.scope.key != scope.key
         or metadata.task_id != session.task_id

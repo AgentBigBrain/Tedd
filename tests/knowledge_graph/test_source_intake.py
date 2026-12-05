@@ -4041,6 +4041,31 @@ class SourceIntakeCommandTests(unittest.TestCase):
 
         self.assertEqual((self.archive_bytes(), self.fixture.store.read_bytes()), before)
 
+    def test_intake_distinguishes_missing_and_malformed_metadata_without_saving(self) -> None:
+        args = self.arguments()
+        descriptor = self.fixture.root / "intake-metadata.json"
+        args[args.index("--metadata") + 1] = str(descriptor)
+        flags = [*args[1:], "--purpose", "keep", "--whole-file-reason", "Keep the entire note"]
+        named: JsonObject = {
+            **self._named_intake_inputs(args),
+            "purpose": "keep",
+            "whole_file_reason": "Keep the entire note",
+        }
+        self._start_source_endpoint()
+        before = self.archive_bytes(), self.fixture.store.read_bytes()
+        forms: tuple[JsonObject, ...] = (named, {"argv": [*flags]})
+        for payload, status in ((None, "source_unavailable"), (b"{", "source_corrupt")):
+            if payload is not None:
+                source_files.write_bytes(descriptor, payload)
+            expected = {"status": status}
+            self.assertEqual(self.fixture.invoke("intake-file", *flags, success=False), expected)
+            for form in forms:
+                with self.subTest(status=status, form="argv" if "argv" in form else "named"):
+                    self.assertEqual(
+                        self._source_call("intake_file", form)["structuredContent"], expected
+                    )
+        self.assertEqual((self.archive_bytes(), self.fixture.store.read_bytes()), before)
+
     def test_named_intake_and_flags_share_selection_refusals_and_preservation(self) -> None:
         args = self.arguments()
         named: JsonObject = {
