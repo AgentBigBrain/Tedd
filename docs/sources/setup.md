@@ -189,7 +189,6 @@ uppercase placeholders with the acquired digest and your current task and scope 
   "input": "/absolute/selected/support-note.txt",
   "metadata": "/absolute/private/capture-metadata.json",
   "acquired_sha256": "ACQUIRED_SHA256",
-  "workflow_state": "active",
   "purpose": "keep",
   "whole_file_reason": "Keep the complete short exchange and its stopping condition",
   "consumer_id": "REGISTERED_CONSUMER_ID",
@@ -201,8 +200,10 @@ uppercase placeholders with the acquired digest and your current task and scope 
 }
 ```
 
+Codex gets the workflow state from the active turn. Omit it from named calls.
 Older callers can send the intake flags together in `argv`<!-- mcp:source.intake_file -->
-as the only field. The host supplies the configuration and helper programs.
+as the only field, including the required `--workflow-state` flag. The host
+supplies the configuration and helper programs.
 If intake returns `source_unavailable`, check that the selected file and
 private metadata file still exist at the supplied paths.
 

@@ -31,7 +31,6 @@ from tedd_knowledge_graph.source_authority import (
 )
 from tedd_knowledge_graph.source_av1_host import Av1Validator
 from tedd_knowledge_graph.source_capture import (
-    MAX_PDF_PAGES,
     OFFICE_KINDS,
     PdfReading,
     bind_document_reading,
@@ -44,6 +43,7 @@ from tedd_knowledge_graph.source_capture import (
 from tedd_knowledge_graph.source_contracts import (
     DEFAULT_INSPECT_CHARS,
     MANIFEST_BYTES,
+    MAX_PDF_PAGES,
     OFFICE_IMAGE_READERS,
     READING_BYTES,
     ArchiveLimits,
@@ -68,7 +68,7 @@ from tedd_knowledge_graph.source_contracts import (
 from tedd_knowledge_graph.source_documents import DocumentReading, read_document
 from tedd_knowledge_graph.source_host import SourceHost
 from tedd_knowledge_graph.source_images import ImageReading
-from tedd_knowledge_graph.source_intake import IntakeFileRequest, IntakeHelpers
+from tedd_knowledge_graph.source_intake import IntakeFileRequest, IntakeHelpers, intake_path
 from tedd_knowledge_graph.source_macos_host import MacOSWorkerUnavailable, require_worker_boundary
 from tedd_knowledge_graph.source_preview_recovery import IS_LINUX, PreviewRecovery, recovery_report
 from tedd_knowledge_graph.source_read_requests import (
@@ -251,7 +251,7 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--byte-start", type=int)
             command.add_argument("--byte-end", type=int)
             command.add_argument("--relevant-generated", action="store_true")
-            command.add_argument("--input-root", type=Path)
+            command.add_argument("--input-root")
             command.add_argument("--visual-pages", type=int)
         if name == "lookup":
             command.add_argument("--source-id")
@@ -336,8 +336,8 @@ def intake_file_request(
         ),
         subscription_id=args.subscription_id,
         subject_ids=tuple(args.subject_id),
-        input=Path(args.input),
-        metadata=Path(args.metadata),
+        input=intake_path(args.input),
+        metadata=intake_path(args.metadata),
         acquired_sha256=args.acquired_sha256,
         workflow_state="active" if host_helpers is not None else args.workflow_state,
         purpose=args.purpose,
@@ -346,7 +346,7 @@ def intake_file_request(
         byte_start=args.byte_start,
         byte_end=args.byte_end,
         relevant_generated=args.relevant_generated,
-        input_root=args.input_root,
+        input_root=intake_path(args.input_root) if args.input_root is not None else None,
         review_only=args.review_only,
         owner_review=args.owner_review,
         image_unit=args.image_unit,

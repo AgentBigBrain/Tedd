@@ -3961,7 +3961,6 @@ class SourceIntakeCommandTests(unittest.TestCase):
             "input": argv[argv.index("--input") + 1],
             "metadata": argv[argv.index("--metadata") + 1],
             "acquired_sha256": argv[argv.index("--acquired-sha256") + 1],
-            "workflow_state": "active",
         }
 
     def test_intake_file_publishes_only_caller_fields_and_rejects_invalid_named_input(self) -> None:
@@ -3986,7 +3985,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
         actions = {
             a.dest: a
             for a in commands.choices["intake-file"]._actions
-            if a.dest not in {"help", *helpers}
+            if a.dest not in {"help", "workflow_state", *helpers}
         }
         self.assertEqual(props.keys(), actions.keys() | {"argv"})
         reason = props["whole_file_reason"]
@@ -4052,7 +4051,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
             ("image_rectangle", [0, 1, 2, 1]),
             ("image_rectangle", "0 0 1 1"),
             ("image_view", "other"),
-            ("workflow_state", "other"),
+            ("workflow_state", "active"),
             ("purpose", "other"),
             ("config", "elsewhere"),
             ("argv", []),
@@ -4067,6 +4066,70 @@ class SourceIntakeCommandTests(unittest.TestCase):
                 self.assertEqual(result["structuredContent"], {"status": "invalid_request"})
 
         self.assertEqual((self.archive_bytes(), self.fixture.store.read_bytes()), before)
+
+    def test_intake_rejects_malformed_paths_and_ranges_in_all_input_forms(self) -> None:
+        from contextlib import redirect_stdout
+
+        import tedd_sources
+
+        args = self.arguments()
+        inputs = self._named_intake_inputs(args)
+        self._start_source_endpoint()
+        before = self.archive_bytes(), self.fixture.store.read_bytes()
+        invalid: list[dict[str, int | str]] = [
+            {"image_unit": 0},
+            {"document_page": 0},
+            {"document_page": 257},
+            {"visual_pages": 0},
+            {"visual_pages": 257},
+            {"byte_start": -1, "byte_end": 1},
+            {"byte_start": 0},
+            {"byte_end": 1},
+            {"byte_start": 0, "byte_end": 0},
+            {"byte_start": 2, "byte_end": 1},
+            {"byte_start": 0, "byte_end": 1 << 63},
+        ]
+        for field in ("input", "metadata", "input_root"):
+            invalid.extend(({field: ""}, {field: str(self.fixture.root / "file") + "\x00"}))
+        for fields in invalid:
+            flags = args[1:]
+            for name, value in fields.items():
+                flag = "--" + name.replace("_", "-")
+                if flag in flags:
+                    flags[flags.index(flag) + 1] = str(value)
+                else:
+                    flags.extend((flag, str(value)))
+            expected = {"status": "invalid_request"}
+            forms: tuple[JsonObject, ...] = ({**inputs, **fields}, {"argv": [*flags]})
+            for form in forms:
+                with self.subTest(fields=fields, form="argv" if "argv" in form else "named"):
+                    self.assertEqual(
+                        self._source_call("intake_file", form)["structuredContent"], expected
+                    )
+            with self.subTest(fields=fields, form="CLI"), io.TextIOWrapper(io.BytesIO()) as output:
+                with redirect_stdout(output):
+                    code = tedd_sources.main(
+                        ["--config", str(self.fixture.config), "intake-file", *flags]
+                    )
+                self.assertEqual(code, 1)
+                output.seek(0)
+                self.assertEqual(parse_json(output.buffer.read()), expected)
+        self.assertEqual((self.archive_bytes(), self.fixture.store.read_bytes()), before)
+
+    def test_intake_page_limits_are_valid_but_require_a_document_reader(self) -> None:
+        args = self.arguments()
+        self._serve(SourceOperations(self.fixture.config))
+        for page in (1, 256):
+            forms: tuple[JsonObject, ...] = (
+                {**self._named_intake_inputs(args), "review_only": True, "document_page": page},
+                {"argv": [*args[1:], "--review-only", "--document-page", str(page)]},
+            )
+            for form in forms:
+                with self.subTest(page=page, form="argv" if "argv" in form else "named"):
+                    self.assertEqual(
+                        self._source_call("intake_file", form)["structuredContent"],
+                        {"status": "capability_unavailable"},
+                    )
 
     def test_intake_distinguishes_missing_and_malformed_metadata_without_saving(self) -> None:
         args = self.arguments()
@@ -4135,7 +4198,12 @@ class SourceIntakeCommandTests(unittest.TestCase):
                     )
         self.assertEqual(self.archive_bytes(), before)
         # MCP owns workflow state. The CLI uses the workflow state in its arguments.
-        saved = content(call("intake_file", {**named, "workflow_state": "paused"}))
+        self.assertEqual(
+            call("intake_file", {**named, "workflow_state": "paused"})["structuredContent"],
+            {"status": "invalid_request"},
+        )
+        self.assertEqual(self.archive_bytes(), before)
+        saved = content(call("intake_file", named))
         self.assertEqual(saved["status"], "preserved")
         after_save = self.archive_bytes()
         replay = self.fixture.invoke("intake-file", *flags)
@@ -4175,11 +4243,11 @@ class SourceIntakeCommandTests(unittest.TestCase):
                 "image_view": "reconstruction",
                 "owner_review": True,
                 "relevant_generated": True,
-                "visual_pages": 3,
+                "visual_pages": 256,
                 "input_root": str(self.fixture.root),
                 "visual_review_sha256": "c" * 64,
-                "byte_start": 5,
-                "byte_end": 18,
+                "byte_start": 0,
+                "byte_end": (1 << 63) - 1,
             },
             turn,
         )
@@ -4200,15 +4268,15 @@ class SourceIntakeCommandTests(unittest.TestCase):
                 "--owner-review",
                 "--relevant-generated",
                 "--visual-pages",
-                "3",
+                "256",
                 "--input-root",
                 str(self.fixture.root),
                 "--visual-review-sha256",
                 "c" * 64,
                 "--byte-start",
-                "5",
+                "0",
                 "--byte-end",
-                "18",
+                str((1 << 63) - 1),
             ],
             turn,
         )

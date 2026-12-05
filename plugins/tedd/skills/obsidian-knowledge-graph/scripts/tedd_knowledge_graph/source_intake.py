@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 
 from . import source_files
 from .source_contracts import (
+    MAX_DOCUMENT_PAGE,
+    MAX_PDF_PAGES,
     SheetExcerpt,
     SourceArchiveError,
     SourceDetails,
@@ -73,15 +75,22 @@ class IntakeHelpers:
     av1_validator: str | None = None
 
 
-INTAKE_REQUIRED = ("input", "metadata", "acquired_sha256", "workflow_state")
+INTAKE_REQUIRED = ("input", "metadata", "acquired_sha256")
+MAX_BYTE_END = (1 << 63) - 1
 MAX_WHOLE_FILE_REASON = 512
 INTAKE_FLAGS = ("review_only", "owner_review", "use_once", "relevant_generated")
 INTAKE_INTEGERS = ("image_unit", "document_page", "byte_start", "byte_end", "visual_pages")
 INTAKE_CHOICES = {
-    "workflow_state": ("active", "waiting", "paused", "closed", "excluded"),
     "purpose": ("fact", "context", "keep"),
     "image_view": ("presentation", "reconstruction"),
 }
+
+
+def intake_path(value: str) -> Path:
+    """Reject empty and NUL-containing caller paths before converting them to Path."""
+    if not value or "\x00" in value:
+        raise SourceArchiveError("invalid_request")
+    return Path(value)
 
 
 @dataclass(frozen=True, kw_only=True, repr=False)
@@ -113,11 +122,25 @@ class IntakeFileRequest:
     owner_review: bool
     image_unit: int | None
     document_page: int | None
-    image_rectangle: tuple[int, ...] | None
+    image_rectangle: tuple[int, int, int, int] | None
     image_view: str
     visual_review_sha256: str | None
     visual_pages: int | None
     helpers: IntakeHelpers
+
+    def __post_init__(self) -> None:
+        """Reject impossible selectors and incomplete or unordered byte ranges before file access."""
+        if self.image_unit is not None and self.image_unit < 1:
+            raise SourceArchiveError("invalid_request")
+        if self.document_page is not None and not 1 <= self.document_page <= MAX_DOCUMENT_PAGE:
+            raise SourceArchiveError("invalid_request")
+        if self.visual_pages is not None and not 1 <= self.visual_pages <= MAX_PDF_PAGES:
+            raise SourceArchiveError("invalid_request")
+        start, end = self.byte_start, self.byte_end
+        if start is None and end is None:
+            return
+        if start is None or end is None or not 0 <= start < end <= MAX_BYTE_END:
+            raise SourceArchiveError("invalid_request")
 
     @classmethod
     def from_named(
@@ -163,8 +186,8 @@ class IntakeFileRequest:
             raise SourceArchiveError("invalid_request")
         return cls(
             **scope,
-            input=Path(request_text(values["input"])),
-            metadata=Path(request_text(values["metadata"])),
+            input=intake_path(request_text(values["input"])),
+            metadata=intake_path(request_text(values["metadata"])),
             acquired_sha256=request_text(values["acquired_sha256"]),
             workflow_state="active",
             purpose=choices.get("purpose"),
@@ -175,7 +198,9 @@ class IntakeFileRequest:
             byte_start=integers.get("byte_start"),
             byte_end=integers.get("byte_end"),
             relevant_generated=flags["relevant_generated"],
-            input_root=Path(request_text(values["input_root"])) if "input_root" in values else None,
+            input_root=intake_path(request_text(values["input_root"]))
+            if "input_root" in values
+            else None,
             review_only=flags["review_only"],
             owner_review=flags["owner_review"],
             image_unit=integers.get("image_unit"),
@@ -197,9 +222,8 @@ class IntakeFileRequest:
         Raises:
             SourceArchiveError: ``source_corrupt`` when an image unit or document page is
                 named without review-only mode; ``scope_denied`` when a renderer, Office
-                converter or Office work folder is supplied without a document page;
-                ``capture_incomplete`` when only one end of the byte range is given; and
-                whatever ``IntakeSelection`` refuses for the remaining values.
+                converter or Office work folder is supplied without a document page.
+                Retention options must also satisfy ``IntakeSelection``.
         """
         # Inactive workflows return before evaluating selection or reading the input.
         if (self.image_unit is not None or self.document_page is not None) and not self.review_only:
@@ -208,8 +232,6 @@ class IntakeFileRequest:
             (self.helpers.renderer, self.helpers.office_converter, self.helpers.office_work_root)
         ):
             raise SourceArchiveError("scope_denied")
-        if (self.byte_start is None) != (self.byte_end is None):
-            raise SourceArchiveError("capture_incomplete")
         return IntakeSelection(
             purpose=self.purpose,
             use_once=self.use_once,
@@ -452,7 +474,7 @@ class IntakeSelection:
                 type(self.byte_range) is not tuple
                 or len(self.byte_range) != 2
                 or any(type(value) is not int for value in self.byte_range)
-                or not 0 <= self.byte_range[0] < self.byte_range[1] <= (1 << 63) - 1
+                or not 0 <= self.byte_range[0] < self.byte_range[1] <= MAX_BYTE_END
                 or self.whole_file_reason is not None
             ):
                 raise SourceArchiveError("limit_exceeded")

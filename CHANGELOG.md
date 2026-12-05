@@ -10,8 +10,11 @@ in the maintainers' private archive and are kept as historical references.
 ## Unreleased
 
 - Pass named inputs to the source MCP `intake_file` tool to review or preserve a
-  selected file. The older `argv` form uses the same host selection and review
-  permissions. Invalid image crops now return `invalid_request` for file intake.
+  selected file. Named calls omit workflow state. The older `argv` form still
+  accepts the required `--workflow-state` flag and uses the host's active turn.
+  Invalid image crops, malformed byte ranges, image units below 1, page numbers
+  or counts outside 1 to 256, and empty or NUL-containing path arguments now
+  return `invalid_request` in both forms and on the CLI.
   A missing intake metadata file now returns `source_unavailable` in both MCP
   forms, matching the CLI.
 

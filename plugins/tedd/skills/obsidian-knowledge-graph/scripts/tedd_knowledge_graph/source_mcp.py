@@ -18,13 +18,13 @@ from typing import cast
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from .source_capture import MAX_PDF_PAGES
 from .source_contracts import (
     DEFAULT_INSPECT_CHARS,
     GOOGLE_RESOURCE_ID,
     MAX_DOCUMENT_PAGE,
     MAX_GOOGLE_ID_CHARS,
     MAX_INSPECT_CHARS,
+    MAX_PDF_PAGES,
     SourceArchiveError,
     SourceMetadata,
     decoded_png,
@@ -32,7 +32,7 @@ from .source_contracts import (
     encode,
     identifier,
 )
-from .source_intake import INTAKE_CHOICES, INTAKE_REQUIRED, MAX_WHOLE_FILE_REASON
+from .source_intake import INTAKE_CHOICES, INTAKE_REQUIRED, MAX_BYTE_END, MAX_WHOLE_FILE_REASON
 from .source_macos_host import MacOSWorkerUnavailable
 from .source_read_requests import OPTIONAL_TEXT
 from .source_request_fields import MAX_TEXT, REQUIRED_TEXT
@@ -476,6 +476,7 @@ _ARGV_SCHEMA: JsonObject = {
     "required": ["argv"],
 }
 _TEXT: JsonObject = {"type": "string", "maxLength": MAX_TEXT}
+_INTAKE_PATH: JsonObject = {**_TEXT, "minLength": 1, "pattern": r"^[^\u0000]+$"}
 
 
 def _scoped_schema(fields: JsonObject, *, required: tuple[str, ...] = ()) -> JsonObject:
@@ -524,8 +525,11 @@ _IMAGE_FIELDS: JsonObject = {
 _NAMED_SCHEMAS = {
     "intake_file": _scoped_schema(
         {
-            "input": {**_TEXT, "description": "Exact local file selected for this turn."},
-            "metadata": {**_TEXT, "description": "Path to the private source metadata descriptor."},
+            "input": {**_INTAKE_PATH, "description": "Exact local file selected for this turn."},
+            "metadata": {
+                **_INTAKE_PATH,
+                "description": "Path to the private source metadata descriptor.",
+            },
             "acquired_sha256": {**_TEXT, "description": "SHA-256 of the selected bytes."},
             "visual_review_sha256": {
                 **_TEXT,
@@ -538,7 +542,7 @@ _NAMED_SCHEMAS = {
                 "description": "Give a nonblank reason for keeping the complete file. Omit when selecting a byte range.",
             },
             "input_root": {
-                **_TEXT,
+                **_INTAKE_PATH,
                 "description": "Optional absolute directory that must contain the selected file.",
             },
             "review_only": {
@@ -564,12 +568,13 @@ _NAMED_SCHEMAS = {
             "byte_start": {
                 "type": "integer",
                 "minimum": 0,
+                "maximum": MAX_BYTE_END - 1,
                 "description": "First byte to keep, counted from zero. Supply byte_end as well.",
             },
             "byte_end": {
                 "type": "integer",
                 "minimum": 1,
-                "maximum": (1 << 63) - 1,
+                "maximum": MAX_BYTE_END,
                 "description": "Exclusive end of the selected range. Must be greater than byte_start.",
             },
             "image_unit": {
@@ -588,11 +593,6 @@ _NAMED_SCHEMAS = {
                 "minimum": 1,
                 "maximum": MAX_PDF_PAGES,
                 "description": "Number of PDF pages visually reviewed. Must match the reader's page count.",
-            },
-            "workflow_state": {
-                **_TEXT,
-                "enum": list(INTAKE_CHOICES["workflow_state"]),
-                "description": "The host uses its active turn for file intake.",
             },
             "purpose": {
                 **_TEXT,

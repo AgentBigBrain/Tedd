@@ -15,6 +15,7 @@ from typing import TypeVar
 from .source_archive import Archive
 from .source_chat import decode_chat
 from .source_contracts import (
+    MAX_PDF_PAGES,
     CaptureReceipt,
     SourceArchiveError,
     SourceMetadata,
@@ -29,7 +30,6 @@ from .source_images import ImageReading
 from .source_review import ReviewBook
 
 Result = TypeVar("Result")
-MAX_PDF_PAGES = 256
 OFFICE_KINDS = frozenset({"docx", "xlsx", "pptx"})
 
 

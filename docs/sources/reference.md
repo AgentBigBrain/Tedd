@@ -178,9 +178,10 @@ Send one input form per call.
 For a local file selected in the current Codex turn, call `intake_file`<!-- mcp:source -->
 with the six scope fields above, the selected file path in `input`<!-- mcp:source.intake_file -->,
 the private descriptor path in `metadata`<!-- mcp:source.intake_file -->,
-the digest of the selected bytes in `acquired_sha256`<!-- mcp:source.intake_file -->,
-and `workflow_state`<!-- mcp:source.intake_file -->. The endpoint checks the
-host's active turn, file selection and retention permissions.
+and the digest of the selected bytes in `acquired_sha256`<!-- mcp:source.intake_file -->.
+Named calls omit workflow state. Codex uses its active turn, selected files and
+retention permissions. The older flag array still requires `--workflow-state`
+for compatibility. The standalone CLI uses that flag to determine whether to collect.
 
 Set `purpose`<!-- mcp:source.intake_file --> to `fact` for supporting evidence,
 `context` for task context, or `keep` when the user asks to keep the file.
@@ -188,6 +189,9 @@ For a whole file, give a nonblank `whole_file_reason`<!-- mcp:source.intake_file
 of up to 512 characters. To select a byte range instead, give both
 `byte_start`<!-- mcp:source.intake_file --> (zero-based, inclusive) and
 `byte_end`<!-- mcp:source.intake_file --> (exclusive and greater than the start).
+The end must fit in a signed 64-bit integer. A missing endpoint, negative start,
+or end outside those bounds returns `invalid_request`. An empty path or one
+containing a NUL character also returns `invalid_request`.
 For a relevant excerpt from generated or dependency files, also set
 `relevant_generated`<!-- mcp:source.intake_file --> to true. An optional
 `input_root`<!-- mcp:source.intake_file --> confines the selection to files
@@ -204,7 +208,9 @@ For private image review by the owner, use `owner_review`<!-- mcp:source.intake_
 with review-only mode on a host with the private viewer. To inspect Office layout,
 set `document_page`<!-- mcp:source.intake_file --> to the one-based page number in
 review-only mode. For PDF intake, `visual_pages`<!-- mcp:source.intake_file --> is
-the number of pages visually reviewed and must match the reader's count.
+the number of pages visually reviewed and must match the reader's count. Both
+page fields accept integers from 1 to 256. An image unit below 1 or a page value
+outside those bounds returns `invalid_request` before Tedd reads the file.
 
 To read an excerpt, call `inspect`<!-- mcp:source --> on an endpoint that offers it.
 Use the same six task and scope fields and pass the exact saved
