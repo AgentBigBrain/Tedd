@@ -74,6 +74,7 @@ class IntakeHelpers:
 
 
 INTAKE_REQUIRED = ("input", "metadata", "acquired_sha256", "workflow_state")
+MAX_WHOLE_FILE_REASON = 512
 INTAKE_FLAGS = ("review_only", "owner_review", "use_once", "relevant_generated")
 INTAKE_INTEGERS = ("image_unit", "document_page", "byte_start", "byte_end", "visual_pages")
 INTAKE_CHOICES = {
@@ -444,7 +445,7 @@ class IntakeSelection:
         if type(self.use_once) is not bool or type(self.relevant_generated) is not bool:
             raise SourceArchiveError()
         if self.whole_file_reason is not None:
-            if not text(self.whole_file_reason, maximum=512).strip():
+            if not text(self.whole_file_reason, maximum=MAX_WHOLE_FILE_REASON).strip():
                 raise SourceArchiveError()
         if self.byte_range is not None:
             if (

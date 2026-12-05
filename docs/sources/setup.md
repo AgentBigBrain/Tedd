@@ -179,33 +179,32 @@ representation and coverage; [the metadata contract](#capture-metadata) explains
 its fields. It hashes the exact bytes selected for acquisition. The digest is not
 a hash of an earlier preparation copy or a model reconstruction.
 
-For Codex, call source MCP `intake_file`<!-- mcp:source --> with operation flags only. This example
-shows the argument shape; replace every uppercase placeholder with verified
-session values, actual private paths and the acquired SHA-256 digest.
+In Codex, call `intake_file`<!-- mcp:source --> with the named fields below.
+Use the paths to your selected file and private metadata file. Replace the
+uppercase placeholders with the acquired digest and your current task and scope IDs.
 
 <!-- mcp:source.intake_file -->
 ```json
 {
-  "argv": [
-    "--input", "/absolute/selected/support-note.txt",
-    "--metadata", "/absolute/private/capture-metadata.json",
-    "--acquired-sha256", "ACQUIRED_SHA256",
-    "--workflow-state", "active",
-    "--purpose", "keep",
-    "--whole-file-reason", "Keep the complete short exchange and its stopping condition",
-    "--consumer-id", "REGISTERED_CONSUMER_ID",
-    "--producer-agent-id", "CONSUMER_OWNER_AGENT_ID",
-    "--task-id", "ACTUAL_TASK_ID",
-    "--producer-run-id", "ACTUAL_RUN_ID",
-    "--subscription-id", "RETURNED_SUBSCRIPTION_ID",
-    "--subject-id", "AUTHORIZED_CANONICAL_SUBJECT_ID"
-  ]
+  "input": "/absolute/selected/support-note.txt",
+  "metadata": "/absolute/private/capture-metadata.json",
+  "acquired_sha256": "ACQUIRED_SHA256",
+  "workflow_state": "active",
+  "purpose": "keep",
+  "whole_file_reason": "Keep the complete short exchange and its stopping condition",
+  "consumer_id": "REGISTERED_CONSUMER_ID",
+  "producer_agent_id": "CONSUMER_OWNER_AGENT_ID",
+  "task_id": "ACTUAL_TASK_ID",
+  "producer_run_id": "ACTUAL_RUN_ID",
+  "subscription_id": "RETURNED_SUBSCRIPTION_ID",
+  "subject_id": ["AUTHORIZED_CANONICAL_SUBJECT_ID"]
 }
 ```
 
-Do not include `intake-file`, `--config` or helper executable flags in MCP `argv`<!-- mcp:source.intake_file -->.
-CLI equivalents use the subcommand and configuration; an operator CLI check is
-not a substitute for the real Codex lifecycle check.
+Older callers can send the intake flags together in `argv`<!-- mcp:source.intake_file -->
+as the only field. The host supplies the configuration and helper programs.
+If intake returns `source_unavailable`, check that the selected file and
+private metadata file still exist at the supplied paths.
 
 Check the receipt's status, coverage and warnings before continuing. Assemble its
 source URI from the returned `ref` identities as shown in the

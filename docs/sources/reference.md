@@ -182,12 +182,29 @@ the digest of the selected bytes in `acquired_sha256`<!-- mcp:source.intake_file
 and `workflow_state`<!-- mcp:source.intake_file -->. The endpoint checks the
 host's active turn, file selection and retention permissions.
 
+Set `purpose`<!-- mcp:source.intake_file --> to `fact` for supporting evidence,
+`context` for task context, or `keep` when the user asks to keep the file.
+For a whole file, give a nonblank `whole_file_reason`<!-- mcp:source.intake_file -->
+of up to 512 characters. To select a byte range instead, give both
+`byte_start`<!-- mcp:source.intake_file --> (zero-based, inclusive) and
+`byte_end`<!-- mcp:source.intake_file --> (exclusive and greater than the start).
+For a relevant excerpt from generated or dependency files, also set
+`relevant_generated`<!-- mcp:source.intake_file --> to true. An optional
+`input_root`<!-- mcp:source.intake_file --> confines the selection to files
+inside that absolute directory. Set `use_once`<!-- mcp:source.intake_file -->
+to true to skip preservation.
+
 To review an image, set `review_only`<!-- mcp:source.intake_file --> to true and
 pass its one-based `image_unit`<!-- mcp:source.intake_file -->. Use
 `image_rectangle`<!-- mcp:source.intake_file --> for a crop in full-resolution
 coordinates. Negative origins, empty or reversed rectangles, and crops extending
 outside the oriented image return `invalid_request`. Review and acknowledgment
 are separate from permission to preserve the file. The older flag array also works.
+For private image review by the owner, use `owner_review`<!-- mcp:source.intake_file -->
+with review-only mode on a host with the private viewer. To inspect Office layout,
+set `document_page`<!-- mcp:source.intake_file --> to the one-based page number in
+review-only mode. For PDF intake, `visual_pages`<!-- mcp:source.intake_file --> is
+the number of pages visually reviewed and must match the reader's count.
 
 To read an excerpt, call `inspect`<!-- mcp:source --> on an endpoint that offers it.
 Use the same six task and scope fields and pass the exact saved

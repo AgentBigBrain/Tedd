@@ -31,6 +31,7 @@ from tedd_knowledge_graph.source_authority import (
 )
 from tedd_knowledge_graph.source_av1_host import Av1Validator
 from tedd_knowledge_graph.source_capture import (
+    MAX_PDF_PAGES,
     OFFICE_KINDS,
     PdfReading,
     bind_document_reading,
@@ -542,7 +543,7 @@ def pdf_reading(
         if host is not None and host.reader is not None
         else host_reading_response(payload, helpers.reader_python, "source_pdf_host.py")
     )
-    count = positive(result.get("page_count"), maximum=256)
+    count = positive(result.get("page_count"), maximum=MAX_PDF_PAGES)
     if count != args.visual_pages or result.get("visual_review_required") is not True:
         raise SourceArchiveError("privacy_rejected")
     return PdfReading(

@@ -14,7 +14,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, replace
 from pathlib import Path
 from unittest import mock
@@ -2211,6 +2211,26 @@ class SourceIntakeCommandTests(unittest.TestCase):
                     self.assertNotIn(b"png_base64", encode(shown))
         self.assertEqual(fixture.store.read_bytes(), original_graph)
 
+    def _assert_mcp_office_page(
+        self, reply: JsonObject, expected: Mapping[str, object], *extra_fields: str
+    ) -> None:
+        page = self._source_content(reply)
+        for field in (
+            "status",
+            "page",
+            "page_count",
+            "original_sha256",
+            "png_sha256",
+            *extra_fields,
+        ):
+            self.assertEqual(page[field], expected[field], field)
+        blocks = reply["content"]
+        assert isinstance(blocks, list)
+        self.assertEqual(
+            [block for block in blocks if isinstance(block, dict) and block.get("type") == "image"],
+            [{"type": "image", "mimeType": "image/png", "data": expected["png_base64"]}],
+        )
+
     @unittest.skipUnless(
         os.environ.get("TEDD_TEST_OFFICE_CONVERTER")
         and os.environ.get("TEDD_TEST_PDF_RENDERER")
@@ -2260,7 +2280,20 @@ class SourceIntakeCommandTests(unittest.TestCase):
         reviewed = operations("intake-file", [*argv, "--review-only", "--document-page", "2"], turn)
         self.assertEqual(reviewed["status"], "source_review")
         self.assertEqual(reviewed["original_sha256"], digest(raw))
+        self.assertEqual(reviewed["page"], 2)
         self.assertEqual(reviewed["page_count"], 2)
+        reply = self._source_call(
+            "intake_file",
+            {
+                **self._named_intake_inputs(capture),
+                "purpose": "context",
+                "whole_file_reason": "Both pages qualify the condition",
+                "review_only": True,
+                "document_page": 2,
+            },
+            timeout=DOCUMENT_WALL_SECONDS + 10,
+        )
+        self._assert_mcp_office_page(reply, reviewed)
         self.assertEqual((self.archive_bytes(), fixture.store.read_bytes()), before)
         with self.assertRaisesRegex(SourceArchiveError, "privacy_rejected"):
             operations("intake-file", argv, turn)  # Rendering alone is not visual approval.
@@ -2286,22 +2319,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
             {**self._source_read_inputs(ref.as_uri()), "document_page": 2},
             timeout=DOCUMENT_WALL_SECONDS + 10,
         )
-        named = self._source_content(reply)
-        for field in (
-            "status",
-            "source_uri",
-            "page",
-            "page_count",
-            "original_sha256",
-            "png_sha256",
-        ):
-            self.assertEqual(named[field], rendered[field], field)
-        blocks = reply["content"]
-        assert isinstance(blocks, list)
-        self.assertEqual(
-            [block for block in blocks if isinstance(block, dict) and block.get("type") == "image"],
-            [{"type": "image", "mimeType": "image/png", "data": rendered["png_base64"]}],
-        )
+        self._assert_mcp_office_page(reply, rendered, "source_uri")
         self.assertEqual(self.archive_bytes(), archived)
         self.assertEqual(fixture.store.read_bytes(), before[1])
         self.assertEqual(list(root.iterdir()), [])
@@ -3971,6 +3989,13 @@ class SourceIntakeCommandTests(unittest.TestCase):
             if a.dest not in {"help", *helpers}
         }
         self.assertEqual(props.keys(), actions.keys() | {"argv"})
+        reason = props["whole_file_reason"]
+        assert isinstance(reason, dict)
+        self.assertEqual((reason["minLength"], reason["maxLength"]), (1, 512))
+        for name in ("byte_start", "byte_end", "image_unit", "document_page", "visual_pages"):
+            field = props[name]
+            assert isinstance(field, dict)
+            self.assertEqual(field["minimum"], 0 if name == "byte_start" else 1, name)
         self.assertIs(schema["additionalProperties"], False)
         assert isinstance(props["argv"], dict)
         self.assertIs(props["argv"]["deprecated"], True)
@@ -4020,6 +4045,8 @@ class SourceIntakeCommandTests(unittest.TestCase):
             ("subject_id", ["x"] * 65),
             ("review_only", "true"),
             ("byte_start", True),
+            ("byte_start", 5.0),
+            ("acquired_sha256", 42),
             ("image_rectangle", [0, 1, 2]),
             ("image_rectangle", [0, 0, True, 1]),
             ("image_rectangle", [0, 1, 2, 1]),

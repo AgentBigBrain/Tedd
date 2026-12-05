@@ -18,6 +18,7 @@ from typing import cast
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
+from .source_capture import MAX_PDF_PAGES
 from .source_contracts import (
     DEFAULT_INSPECT_CHARS,
     GOOGLE_RESOURCE_ID,
@@ -31,7 +32,7 @@ from .source_contracts import (
     encode,
     identifier,
 )
-from .source_intake import INTAKE_CHOICES, INTAKE_FLAGS, INTAKE_INTEGERS, INTAKE_REQUIRED
+from .source_intake import INTAKE_CHOICES, INTAKE_REQUIRED, MAX_WHOLE_FILE_REASON
 from .source_macos_host import MacOSWorkerUnavailable
 from .source_read_requests import OPTIONAL_TEXT
 from .source_request_fields import MAX_TEXT, REQUIRED_TEXT
@@ -530,16 +531,74 @@ _NAMED_SCHEMAS = {
                 **_TEXT,
                 "description": "Original file digest after visual review.",
             },
-            "whole_file_reason": _TEXT,
-            "input_root": _TEXT,
-            **{key: {"type": "boolean", "default": False} for key in INTAKE_FLAGS},
-            **{key: {"type": "integer"} for key in INTAKE_INTEGERS},
+            "whole_file_reason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": MAX_WHOLE_FILE_REASON,
+                "description": "Give a nonblank reason for keeping the complete file. Omit when selecting a byte range.",
+            },
+            "input_root": {
+                **_TEXT,
+                "description": "Optional absolute directory that must contain the selected file.",
+            },
+            "review_only": {
+                "type": "boolean",
+                "default": False,
+                "description": "Return a review of the selected image or Office file without saving it.",
+            },
+            "owner_review": {
+                "type": "boolean",
+                "default": False,
+                "description": "Request image review in the private viewer for the owner.",
+            },
+            "use_once": {
+                "type": "boolean",
+                "default": False,
+                "description": "Treat this file as temporary and skip preservation.",
+            },
+            "relevant_generated": {
+                "type": "boolean",
+                "default": False,
+                "description": "Allow a relevant byte range from generated or dependency files.",
+            },
+            "byte_start": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "First byte to keep, counted from zero. Supply byte_end as well.",
+            },
+            "byte_end": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": (1 << 63) - 1,
+                "description": "Exclusive end of the selected range. Must be greater than byte_start.",
+            },
+            "image_unit": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "One-based unit from the review inventory. Use with review_only.",
+            },
+            "document_page": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_DOCUMENT_PAGE,
+                "description": "One-based Office layout page to render with review_only.",
+            },
+            "visual_pages": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_PDF_PAGES,
+                "description": "Number of PDF pages visually reviewed. Must match the reader's page count.",
+            },
             "workflow_state": {
                 **_TEXT,
                 "enum": list(INTAKE_CHOICES["workflow_state"]),
                 "description": "The host uses its active turn for file intake.",
             },
-            "purpose": {**_TEXT, "enum": list(INTAKE_CHOICES["purpose"])},
+            "purpose": {
+                **_TEXT,
+                "enum": list(INTAKE_CHOICES["purpose"]),
+                "description": "Why the file is needed: evidence for a fact, task context, or an explicit request to keep it.",
+            },
             **_IMAGE_FIELDS,
         },
         required=INTAKE_REQUIRED,
@@ -739,11 +798,11 @@ TOOLS: tuple[JsonObject, ...] = tuple(
             else ""
         )
         + (
-            " For standalone images, first use --review-only --image-unit N (1-based), inspect "
-            "the returned image, then acknowledge_review with its exact review_id. Review each "
+            " For standalone images, set review_only to true and image_unit to the unit's one-based "
+            "position. Inspect the returned image, then call acknowledge_review with its exact review_id. Review each "
             "unit's full presentation and each available reconstruction before preservation. "
             "Request and acknowledge detail before relying on small wording. Saving the original "
-            "requires a separately authorized intake without --review-only. --owner-review uses "
+            "requires a separately authorized intake with review_only omitted. owner_review uses "
             "the private human viewer; model acknowledgment cannot confirm owner-only review."
             if name == "intake_file"
             else ""
