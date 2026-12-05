@@ -21,6 +21,17 @@ from .source_office_metadata import inspect_icc
 
 
 def metadata_text(raw: bytes, *, encoding: str = "utf-8") -> None:
+    """Check one image metadata text value for size, encoding and unwanted content.
+
+    Nothing is returned and the value is not kept.
+
+    Raises:
+        SourceArchiveError: ``limit_exceeded`` when ``raw`` is not 1 to 8192 bytes;
+            ``source_corrupt`` when it does not decode strictly as ``encoding``;
+            ``privacy_rejected`` when the decoded text holds secret material, the
+            DEL character or a control character other than tab, line feed and
+            carriage return.
+    """
     if not 1 <= len(raw) <= 8192:
         raise SourceArchiveError("limit_exceeded")
     try:
@@ -106,6 +117,35 @@ def inspect_png_metadata(tag: bytes, value: bytes) -> frozenset[str]:
 def inspect_exif_field(
     group: str, tag: int, kind: int, count: int, raw: bytes, order: str
 ) -> set[str]:
+    """Validate one EXIF field against the closed allowlist and return its categories.
+
+    Args:
+        group: Directory the field came from: ``main``, ``exif`` or ``gps``.
+        kind: TIFF field type code.
+        count: Number of values the field declares.
+        raw: The field's value bytes.
+        order: ``struct`` byte-order prefix, ``<`` or ``>``.
+
+    Returns:
+        The metadata categories that the field's presence implies: ``location`` for
+        every admitted GPS field; ``description`` for the tags in the
+        ``descriptive`` and ``dates`` sets and for tag ``0x9286``; ``identifying``
+        for the tags in the ``identifying`` set; an empty set for every other
+        admitted tag.
+
+    Raises:
+        SourceArchiveError: ``privacy_rejected`` when the field is not admitted (an
+            unknown group or tag, a tag in the wrong directory, a GPS field that
+            matches none of the admitted shapes, or tag ``0x9286`` that is not
+            undefined data with the ASCII prefix) or its text holds secret material
+            or a refused control character; ``source_corrupt`` when an admitted
+            field has a wrong type, count or terminator, or a value outside its
+            allowed set or range; ``limit_exceeded`` when a text value is empty or
+            longer than 8192 bytes.
+        ValueError: When an ASCII date value does not decode or parse.
+        struct.error: When value bytes do not match the size of their type.
+            ``inspect_exif`` converts both to ``source_corrupt``.
+    """
     if group == "gps":
         if tag == 0 and kind == 1 and count == 4 and raw in (b"\2\2\0\0", b"\2\3\0\0"):
             return {"location"}
@@ -326,6 +366,12 @@ def _rationals(raw: bytes, order: str, *, signed: bool) -> tuple[float, ...]:
 
 @dataclass(frozen=True, repr=False)
 class TiffField:
+    """One TIFF directory entry returned by ``read_tiff_directory``.
+
+    ``kind`` is the TIFF type code, ``count`` the number of values and ``value`` the
+    entry's value bytes, whether they were stored inline or at an offset.
+    """
+
     tag: int
     kind: int
     count: int

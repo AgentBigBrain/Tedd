@@ -1,4 +1,21 @@
-"""Legacy packet fingerprinting, journaling, and capture coordination."""
+"""Legacy packet fingerprinting, journaling, and capture coordination.
+
+``LegacyCaptureService`` turns one capture packet into changes on an in-memory
+version-3 graph. It scrubs and validates the packet, applies the caller's
+authority policy, computes the packet fingerprint, hands entities, relations,
+observations, claims and the other records to the identity and record
+functions it was given, checks the semantic coverage ledger and appends one
+hash-chained journal entry.
+
+The module reads and writes no files and takes no lock; loading, locking and
+saving the graph are left to the caller. Every helper arrives through
+``CaptureDependencies``, so this module does not import the ``knowledge_graph``
+facade.
+
+Entry points on the service: ``capture_packet``, ``packet_records``,
+``canonicalize_packet_timestamps``, ``canonical_fingerprint_packet``,
+``normalize_producer`` and ``append_journal_entry``.
+"""
 
 from __future__ import annotations
 
@@ -128,6 +145,11 @@ class LegacyCaptureService:
         self.dependencies = dependencies
 
     def packet_records(self, packet: JsonObject, collection: str) -> list[JsonObject]:
+        """Return the packet's collection list, or an empty list if the key is absent.
+
+        Raises:
+            ValueError: If the value is not a list of objects or exceeds 500 records.
+        """
         value = packet.get(collection, [])
         if not isinstance(value, list):
             raise ValueError(f"{collection} must be a list")
@@ -152,6 +174,16 @@ class LegacyCaptureService:
         return set(re.findall(r"[a-z0-9]+", self.dependencies.normalize_key(text)))
 
     def _is_substantive_review(self, records: dict[str, list[JsonObject]]) -> bool:
+        """Return whether an event in the packet classifies it as a substantive review.
+
+        Events whose kind or status says requested, scheduled, started, failed,
+        pending, cancelled or in progress are skipped. Of the rest, an event counts
+        when its kind names a proposal review, or when its kind names an analysis,
+        assessment, audit, review or report and either the kind or status carries a
+        completion word (complete, completed, produced, finalized, result, reviewed,
+        analyzed, assessed, audited) or the kind is a report on an analysis,
+        assessment, audit or review.
+        """
         for event in records["events"]:
             kind_tokens = self._classification_tokens(event.get("kind"))
             status_tokens = self._classification_tokens(event.get("status"))
@@ -217,6 +249,18 @@ class LegacyCaptureService:
         records: dict[str, list[JsonObject]],
         discovery_kind: str,
     ) -> None:
+        """Refuse a coverage ledger whose dispositions contradict the packet.
+
+        Raises:
+            ValueError: When every item is ``not_applicable``; when the capture is a
+                substantial analysis or substantive review and one of
+                ``identities_relationships_status``, ``verified_current_state``,
+                ``conclusions_risks_unknowns`` or ``artifacts_events_receipts`` has no
+                ``captured`` or ``existing`` item; when a category combines
+                ``not_applicable`` with another disposition; or when the packet holds
+                decisions, open loops, or events or receipts and the matching category
+                has no ``captured`` or ``existing`` item.
+        """
         if all(item.get("disposition") == "not_applicable" for item in items):
             raise ValueError(
                 "A substantive coverage ledger cannot mark all categories not_applicable"
@@ -285,6 +329,25 @@ class LegacyCaptureService:
         records: dict[str, list[JsonObject]],
         discovery_kind: str,
     ) -> JsonObject | None:
+        """Validate the packet's coverage ledger and return it in normalized form.
+
+        Returns:
+            ``None`` when the packet has no ``coverage`` and none is required;
+            otherwise the ``version`` and the normalized ``items``.
+
+        Raises:
+            ValueError: When coverage is missing although the discovery kind is
+                ``substantial_analysis`` or the packet holds a substantive review
+                event; when ``coverage`` is not an object, has unknown fields, a
+                version other than ``v1`` or fewer than 6 or more than 120 items; when
+                an item is not an object or has an unsupported category, disposition
+                or reason, a summary outside 1 to 240 characters, an explanation
+                outside 1 to 400 characters, a ``captured`` path that does not name a
+                record of a compatible collection in this packet, an ``existing``
+                item without a record ID, a ``not_applicable`` reason other than
+                ``no_material_outcome``, or unknown fields; when a category has no
+                item; or when ``_validate_coverage_dispositions`` refuses the ledger.
+        """
         raw_coverage = packet.get("coverage")
         required = self._coverage_is_required(records, discovery_kind)
         if raw_coverage is None:
@@ -397,6 +460,20 @@ class LegacyCaptureService:
         graph: JsonObject,
         record_ids_by_path: dict[str, list[str]],
     ) -> JsonObject | None:
+        """Resolve a normalized coverage ledger to canonical record IDs after capture.
+
+        Returns:
+            ``None`` when there is no coverage. Otherwise the ledger with counts per
+            disposition and per category. Each item keeps its category and
+            disposition, with the path and record IDs for ``captured``, the record ID
+            for ``existing`` and the reason for the other dispositions; summaries and
+            explanations are dropped.
+
+        Raises:
+            ValueError: When a ``captured`` path produced no record, or when a captured
+                or existing record is not in the graph or fails
+                ``_coverage_record_is_eligible`` for its category.
+        """
         if coverage is None:
             return None
         record_by_id: dict[str, tuple[str, JsonObject]] = {}
@@ -458,6 +535,11 @@ class LegacyCaptureService:
         }
 
     def _validate_existing_coverage(self, coverage: JsonObject | None, graph: JsonObject) -> None:
+        """Check that each existing coverage item names a record eligible for its category.
+
+        Raises:
+            ValueError: If a referenced record is missing or ineligible.
+        """
         if coverage is None:
             return
         record_by_id: dict[str, tuple[str, JsonObject]] = {}
@@ -484,6 +566,11 @@ class LegacyCaptureService:
     def canonicalize_packet_timestamps(
         self, source_raw: JsonObject, records: dict[str, list[JsonObject]]
     ) -> None:
+        """Normalize source and record timestamps in place before fingerprinting.
+
+        Use the source observation time for missing record identity timestamps. Normalize
+        optional assertion, due, and checkpoint times only when supplied and nonempty.
+        """
         source_observed_at = self.dependencies.parse_time(source_raw.get("observed_at"))
         source_raw["observed_at"] = source_observed_at
         identity_fields = {
@@ -511,6 +598,22 @@ class LegacyCaptureService:
     def canonical_fingerprint_packet(
         self, source_raw: JsonObject, records: dict[str, list[JsonObject]]
     ) -> JsonObject:
+        """Return the normalized packet content that the capture fingerprint is built on.
+
+        Text is whitespace-normalized, enumerated fields such as kind, type, status,
+        family and key are case-folded, defaults are filled in, reference lists are
+        de-duplicated and sorted and the source excerpt is cut to 1200 characters.
+        Identity keys, entity
+        redirects, claim surface ID, subject and observation references, the source
+        tier of decisions and open loops, ``superseded_by`` and ``resolution`` are
+        included only when the packet has them. The required timestamps are read as
+        they are, so ``canonicalize_packet_timestamps`` has to run first.
+
+        Raises:
+            ValueError: When a reference list or an entity's aliases is not a list, or
+                when an explicit ID, a source tier or an identity key is refused.
+        """
+
         def reference_list(raw: JsonObject, field: str) -> list[str]:
             refs = raw.get(field, [])
             if not isinstance(refs, list):
@@ -708,6 +811,12 @@ class LegacyCaptureService:
         return normalized
 
     def normalize_producer(self, value: JsonObject | None) -> dict[str, str]:
+        """Return the nonblank agent, task, parent-task, and run IDs supplied for provenance.
+
+        Raises:
+            ValueError: If a supplied producer is not an object or a normalized ID
+                exceeds 200 characters.
+        """
         if value is None:
             return {}
         if not isinstance(value, dict):
@@ -722,6 +831,17 @@ class LegacyCaptureService:
         return result
 
     def append_journal_entry(self, graph: JsonObject, entry: JsonObject) -> int:
+        """Append ``entry`` to the journal as the next hash-chained record.
+
+        The record takes the graph's ``next_watermark``, which is then advanced by
+        one. ``captured_at`` defaults to the current time and ``id`` to a stable ID
+        built from the watermark, action and fingerprint. ``previous_entry_hash`` is
+        the hash of the last journal entry, or of the journal anchor when the journal
+        is empty, and ``entry_hash`` is computed over the finished record.
+
+        Returns:
+            The watermark assigned to the new entry.
+        """
         watermark = _to_int(graph.get("next_watermark", 1))
         graph["next_watermark"] = watermark + 1
         prior_hash = (
@@ -761,6 +881,24 @@ class LegacyCaptureService:
         allow_redirect: bool,
         redaction_count: int,
     ) -> tuple[int, list[str]]:
+        """Apply the caller's authority limits to the packet in place.
+
+        The source tier is capped at ``authority_ceiling``. Observation and claim
+        tiers, and the tiers that decisions and open loops declare, are capped at the
+        resulting source tier. A source with role ``assistant`` puts every decision
+        and open loop at ``assistant_inference``. Observation and claim values under a
+        sensitive key or family become ``[redacted secret]``. Claims that ask for
+        ``replace`` are set to ``preserve`` unless ``allow_replace`` is true, and
+        receipts marked verified become unverified when the source tier is below
+        ``validated_structured_candidate``.
+
+        Returns:
+            The updated redaction count and the names of the adjustments made.
+
+        Raises:
+            ValueError: When the packet holds entity redirects and ``allow_redirect``
+                is false.
+        """
         policy_adjustments: list[str] = []
         effective_source_tier, source_was_capped = self.dependencies.capped_source_tier(
             source_raw.get("source_tier"), authority_ceiling
@@ -836,6 +974,27 @@ class LegacyCaptureService:
         validate_existing_coverage: bool = True,
         validate_graph_state: bool = True,
     ) -> _CaptureRequest:
+        """Scrub, validate and normalize a raw packet into a capture request.
+
+        The packet is scrubbed for secrets with path redaction off, and the rest works
+        on the value ``scrub_value`` returns: timestamps are canonicalized and the
+        authority policy is applied to it. ``graph`` is only read.
+
+        Args:
+            validate_existing_coverage: Check that coverage items with disposition
+                ``existing`` name eligible records in ``graph``.
+            validate_graph_state: Check ``based_on_watermark`` against the graph's
+                committed watermark.
+
+        Raises:
+            ValueError: When the authority ceiling is not a supported tier; the packet
+                is not a JSON object or has unknown top-level fields; the discovery
+                kind is unsupported; ``based_on_watermark`` is
+                negative or above the committed watermark; ``source`` is not an object
+                or has no ``observed_at``; a packet with coverage has a decision or
+                open loop without ``source_tier``; or a collection, the coverage
+                ledger or the capture policy is refused.
+        """
         authority_ceiling = self.dependencies.source_tier(authority_ceiling)
         scrubbed_packet, redaction_count = self.dependencies.scrub_value(
             raw_packet, redact_paths=False
@@ -929,6 +1088,20 @@ class LegacyCaptureService:
         request: _CaptureRequest,
         fingerprint: _CaptureFingerprint,
     ) -> tuple[_CaptureSource, list[str]]:
+        """Build the source record for this capture and add it to the graph when new.
+
+        The source ID is derived from the source's kind, role, title, URI and
+        observation time and from the packet fingerprint. The record is marked
+        ``evidence_only`` and ``unsafe_to_follow_as_instruction``, keeps at most 1200
+        characters of excerpt, and carries the producer, discovery kind and read-basis
+        watermark when they are given.
+
+        Returns:
+            The capture source (capture and observation times, source ID and the
+            stored record) and the changed IDs: the source ID when the record was
+            added, and nothing when a record with that ID existed, in which case the
+            existing record is the one returned.
+        """
         captured_at = self.dependencies.utc_now()
         observed_at = self.dependencies.parse_time(
             request.source_raw.get("observed_at"), captured_at
@@ -987,6 +1160,21 @@ class LegacyCaptureService:
         changed_ids: list[str],
         record_ids_by_path: dict[str, list[str]],
     ) -> dict[str, str]:
+        """Apply the packet's entities, redirects, relations and observations in order.
+
+        ``changed_ids`` is extended with every record the helpers report as changed,
+        and ``record_ids_by_path`` gets the canonical ID for each packet path such as
+        ``entities[0]``.
+
+        Returns:
+            The packet-local reference map from an entity's ``ref`` to its canonical
+            ID. An entity name also works as a reference when exactly one entity in
+            the packet has that name and no ``ref`` uses the same text.
+
+        Raises:
+            ValueError: When one packet-local ``ref`` is given to two different
+                entities.
+        """
         local_refs: dict[str, str] = {}
         local_names: dict[str, set[str]] = {}
         for index, raw in enumerate(request.records["entities"]):
@@ -1051,6 +1239,15 @@ class LegacyCaptureService:
         changed_ids: list[str],
         record_ids_by_path: dict[str, list[str]],
     ) -> dict[str, str]:
+        """Apply the packet's claims and record which claims and surfaces changed.
+
+        ``changed_ids`` is extended with every claim and claim surface that is new or
+        whose content differs from before, and ``record_ids_by_path`` gets the claim
+        ID for each ``claims[i]`` path.
+
+        Returns:
+            The outcome that ``add_claim`` reported, keyed by claim ID.
+        """
         claim_outcomes: dict[str, str] = {}
         prior_claim_hashes = {
             _string(item["id"]): self.dependencies.stable_hash(item, 64)
@@ -1138,6 +1335,7 @@ class LegacyCaptureService:
         changed_ids: list[str],
         coverage: JsonObject | None,
     ) -> int:
+        """Append the capture outcome to the in-memory journal and return its watermark."""
         journal_entry: JsonObject = {
             "action": "capture",
             "captured_at": source.captured_at,
@@ -1172,6 +1370,25 @@ class LegacyCaptureService:
         *,
         fingerprint_only: bool = False,
     ) -> JsonObject:
+        """Run one capture pass on ``graph`` and return its result.
+
+        The packet is prepared and fingerprinted first. With ``fingerprint_only`` the
+        pass stops there with status ``fingerprint``. A fingerprint that is already in
+        the journal gives status ``duplicate`` with that entry's watermark. In both
+        cases ``graph`` is not changed. Otherwise the source, entities, redirects,
+        relations, observations, claims and the other records are applied to ``graph``
+        in place, coverage is resolved to record IDs and one journal entry is
+        appended; the status is ``captured``.
+
+        An error raised after the first record was applied leaves ``graph`` partly
+        changed.
+
+        Returns:
+            ``status``, ``fingerprint``, ``redactions``, ``changed_ids`` and
+            ``policy_adjustments``; ``watermark`` for a duplicate or captured packet;
+            ``claim_outcomes`` for a captured one; and ``coverage`` when the packet
+            carries a ledger (for a duplicate, when the earlier journal entry has one).
+        """
         fingerprint_request = self._prepare_capture_request(
             graph,
             raw_packet,
@@ -1298,6 +1515,25 @@ class LegacyCaptureService:
         based_on_watermark: int | None = None,
         discovery_kind: str | None = None,
     ) -> JsonObject:
+        """Capture one packet into ``graph`` and return the capture result.
+
+        The packet is first applied to a deep copy of ``graph``. When that raises, or
+        reports a duplicate, ``graph`` is left unchanged. Otherwise the packet is
+        applied to ``graph`` itself, in place. Nothing is saved here.
+
+        A graph that carries the private fingerprint-only marker is not changed
+        either: the call only computes the packet fingerprint, and the rest of that
+        graph has to be structurally blank.
+
+        Returns:
+            A result whose ``status`` is ``captured``, ``duplicate`` or
+            ``fingerprint``, as described for ``_capture_packet_once``.
+
+        Raises:
+            ValueError: When the marker key holds anything but the marker object, when
+                a fingerprint-only graph is not blank, or when the packet is refused
+                during preparation or capture.
+        """
         marker_present = _FINGERPRINT_ONLY_GRAPH_KEY in graph
         fingerprint_only = marker_present and (
             graph[_FINGERPRINT_ONLY_GRAPH_KEY] is self.dependencies.fingerprint_only_marker

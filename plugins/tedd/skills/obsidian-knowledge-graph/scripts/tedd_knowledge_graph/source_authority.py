@@ -66,6 +66,11 @@ class AccessDecision:
     status: str
 
     def __post_init__(self) -> None:
+        """Check the binding digest and the operation, audience and outcome of the decision.
+
+        Raise SourceArchiveError with ``scope_denied`` for an unknown operation, audience or
+        outcome.
+        """
         sha256(self.binding)
         if self.operation not in _OPERATIONS or self.audience not in ("model", "owner"):
             raise SourceArchiveError("scope_denied")
@@ -93,6 +98,11 @@ class SourceAccess:
     provider_check: ProviderCheck | None = None
 
     def __post_init__(self) -> None:
+        """Check access scope, audience, retention settings and retained bindings.
+
+        Raise SourceArchiveError with ``scope_denied`` for an invalid scope or audience, or
+        ``limit_exceeded`` if retained bindings are not a tuple of at most 128 entries.
+        """
         if not isinstance(self.scope, SourceScope) or self.audience not in ("model", "owner"):
             raise SourceArchiveError("scope_denied")
         if type(self.local_retention) is not bool or type(self.sensitivities) is not tuple:
@@ -118,6 +128,32 @@ class SourceAccess:
             raise SourceArchiveError("scope_denied")
 
     def authorize(self, metadata: SourceMetadata, payload_sha256: str, operation: str) -> None:
+        """Allow one operation on one exact artifact or raise ``SourceArchiveError``.
+
+        ``validate_metadata`` runs first. The call then returns without asking the
+        provider when the source is a retained copy and one of these holds:
+
+        - its provider is ``local`` and ``local_retention`` is set;
+        - the operation is not ``capture`` and the artifact's access binding is listed
+          in ``retained_bindings``;
+        - the operation is not ``capture``, ``local_retention`` is set and the metadata
+          marks an owner-confirmed Google export: capture method
+          ``owner_confirmed_export``, provider ``google``, representation
+          ``provider_export``, sensitivity ``ordinary`` and no provider revision.
+
+        For any remaining operation, a provider check is required. Owner previews
+        cannot make that check. Other operations require an available callback to
+        return an allowed decision for this exact binding, operation and audience.
+
+        Raises:
+            SourceArchiveError: ``scope_denied`` when ``validate_metadata`` refuses, when
+                the provider's answer is not an ``AccessDecision`` for this binding,
+                operation and audience, or when its status is ``denied``;
+                ``capability_unavailable`` when a provider check is needed but the
+                operation is ``owner_preview`` or no ``provider_check`` is set;
+                ``source_unavailable`` when the status is ``unknown``; ``source_corrupt``
+                when ``payload_sha256`` is not 64 lowercase hexadecimal characters.
+        """
         self.validate_metadata(metadata, operation)
         details = metadata.details
         binding = access_binding(metadata, payload_sha256)
@@ -200,15 +236,35 @@ def decode_access_policy(
 
 
 class AuthorityStore(Protocol):
+    """Read-only graph store methods that ``authorized_scope`` calls.
+
+    ``readonly`` must be true for the scope check to pass. The methods read the
+    store's state, one subscription's identity and selector, and one record.
+    """
+
     readonly: bool
 
-    def read_snapshot(self) -> AbstractContextManager[None]: ...
-    def state(self) -> Mapping[str, object]: ...
-    def subscription_identity(self, subscription_id: str) -> Mapping[str, object] | None: ...
+    def read_snapshot(self) -> AbstractContextManager[None]:
+        """Hold a consistent read view for related scope and record checks."""
+        ...
+
+    def state(self) -> Mapping[str, object]:
+        """Return the graph identity, generation and journal state used to bind source reads."""
+        ...
+
+    def subscription_identity(self, subscription_id: str) -> Mapping[str, object] | None:
+        """Return the subscription's identity and activity, or None when it is absent."""
+        ...
+
     def context_pack(
         self, subscription_id: str, *, max_items: int = 100, max_chars: int = 50_000
-    ) -> Mapping[str, object]: ...
-    def get_record(self, record_id: str, revision: int | None = None) -> Mapping[str, object]: ...
+    ) -> Mapping[str, object]:
+        """Return the bounded subscription context including the selector used to check scope."""
+        ...
+
+    def get_record(self, record_id: str, revision: int | None = None) -> Mapping[str, object]:
+        """Return a record at its current revision, or at the exact revision supplied."""
+        ...
 
 
 def authorized_scope(
@@ -217,6 +273,31 @@ def authorized_scope(
     scope: GraphReadScope,
     subjects: tuple[str, ...],
 ) -> SourceScope:
+    """Return the source scope for subjects that one active subscription selects exactly.
+
+    The store must be read-only and ``scope`` must be a subscription scope. The
+    store is read inside ``store.read_snapshot()``. Every check below must pass:
+
+    - the subscription is active and its subscription, consumer, agent and task
+      IDs equal those of ``scope`` and ``session``;
+    - its selector has ``all`` false, no collections and no discovery kinds, its
+      entity IDs are exactly ``subjects`` and its record IDs are among them;
+    - each subject's record is in ``entities`` with its payload available, lifecycle
+      ``active``, status ``current`` and ``sensitive`` false;
+    - all subjects share one namespace.
+
+    Returns:
+        A ``SourceScope`` holding the store ID, the store generation as text, the
+        sorted subjects and their common namespace.
+
+    Raises:
+        SourceArchiveError: ``scope_denied`` when the store is not read-only, the
+            scope is not a subscription, ``subjects`` is empty, has duplicates or
+            has more than 128 entries, or a check above fails; ``source_corrupt``
+            when an ID or the namespace is malformed or the store generation is not
+            an integer of at least 1; ``privacy_rejected`` when an ID or the
+            namespace matches a secret pattern.
+    """
     if not store.readonly or scope.kind is not ReadScopeKind.SUBSCRIPTION:
         raise SourceArchiveError("scope_denied")
     subscription = identifier(scope.subscription_id)

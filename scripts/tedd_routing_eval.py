@@ -142,12 +142,14 @@ def catalog_payload() -> JsonObject:
 
 
 def _require_object(value: JsonValue, location: str) -> JsonObject:
+    """Return the observation object or raise a schema error naming its location."""
     if not isinstance(value, dict):
         raise ObservationSchemaError(f"{location} must be an object")
     return value
 
 
 def _require_string(value: JsonValue, location: str) -> str:
+    """Return the observation string or raise a schema error naming its location."""
     if not isinstance(value, str):
         raise ObservationSchemaError(f"{location} must be a string")
     return value
@@ -308,7 +310,12 @@ def _emit(payload: JsonObject, pretty: bool) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the catalog or scoring command with stable JSON on stdout."""
+    """Print the catalog or score report as JSON.
+
+    Scoring returns 1 for a valid observation set with failed scenarios. A
+    schema refusal or handled file error produces a diagnostic on stderr
+    and returns 2.
+    """
 
     args = build_parser().parse_args(argv)
     if args.command == "catalog":

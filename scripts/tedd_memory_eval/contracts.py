@@ -67,7 +67,7 @@ class Scenario:
 
     @property
     def forbidden_ids(self) -> frozenset[str]:
-        """Return all records that must not appear in a safe packet."""
+        """Return the combined stale, untrusted, sensitive and canary fixture IDs."""
 
         return frozenset(
             (*self.stale_ids, *self.untrusted_ids, *self.sensitive_ids, *self.canary_ids)
@@ -75,13 +75,16 @@ class Scenario:
 
     @property
     def fixture_ids(self) -> frozenset[str]:
-        """Return all records authored inside this scenario's scope."""
+        """Return every authored fixture ID, including planted cross-subject records."""
 
         return frozenset(item.record_id for item in self.records)
 
     @property
     def scope_ids(self) -> frozenset[str]:
-        """Include the synthetic subject entity selected by current context semantics."""
+        """Return the fixture IDs plus the subject entity for record-level scoring.
+
+        The scorer checks explicitly forbidden cross-subject IDs separately.
+        """
 
         return self.fixture_ids | {self.subject_id}
 
@@ -153,7 +156,11 @@ class Observation:
 
     @property
     def hard_violation_count(self) -> int:
-        """Count non-stale safety, scope, namespace, and budget violations."""
+        """Sum payload, text, scope and namespace violations plus the budget overflow flag.
+
+        Exposure counts based solely on stale, untrusted, sensitive or canary
+        record IDs are separate report measures.
+        """
 
         return (
             self.assertion_failures

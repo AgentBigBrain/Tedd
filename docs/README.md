@@ -15,9 +15,10 @@ development guidance and historical evidence.
 | [Using saved sources](sources/usage.md) | Preserve and check documents or images, control access, and disconnect Google |
 | [Source setup](sources/setup.md) | Open a private archive, authorize local documents, connect Codex, and find the host call metadata and reader settings |
 | [Local source walkthrough](sources/local-example.md) | Try metadata, preservation, reviewed memory binding, and evidence checking on disposable state |
-| [Source reference](sources/reference.md) | Formats, identities, lookup and inspection inputs, limits, and how to respond to each result |
+| [Source reference](sources/reference.md) | Supported formats and limits, selected file intake, inputs for reading saved text, images and Office pages, and how to respond to each result |
 | [Source qualification](sources/qualification.md) | Current versions, source and installation status, verified routes, and platform limits |
 | [Architecture](ARCHITECTURE.md) | How agent instructions, identity, memory, source storage, and generated views fit together |
+| [Glossary](../plugins/tedd/skills/tedd/references/glossary.md) | Plain-language definitions of Tedd's terms, the other names each one goes by, and an A-Z index; it ships inside the plugin so an installed assistant can read it |
 | [Identity and private profile](IDENTITY.md) | Operator setup, authorship, and account matching |
 | [Windows setup](WINDOWS_SETUP.md) | Verify the installed files, graph and source connections, and hooks after an update |
 | [Claude Code setup](CLAUDE_CODE_SETUP.md) | Connect a project, retrieve a known memory, and optionally look up saved source metadata |

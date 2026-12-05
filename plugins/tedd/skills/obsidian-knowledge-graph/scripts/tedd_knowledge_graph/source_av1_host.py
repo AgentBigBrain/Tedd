@@ -32,6 +32,22 @@ class Av1Validator:
     deadline: float | None = None
 
     def inspect(self, payload: bytes) -> BmffInventory:
+        """Return the container inventory of an AVIF payload after native AV1 validation.
+
+        Every ``av01`` item and every track sample is sent to the pinned validator
+        executable in one child process (``run_native_helper``). The inventory is
+        returned only when the child exits with status 0, writes nothing to standard
+        error and reports the expected number of coded units and total coded pixels.
+
+        Raises:
+            SourceArchiveError: ``capability_unavailable`` when the payload is not AVIF,
+                the platform has no pinned validator digest (only Windows and Linux
+                have one), an ``hvc1`` item is present, or running the helper fails
+                with ``OSError`` or times out; ``capture_incomplete`` when there is
+                neither an ``av01`` item nor a track; ``source_corrupt`` when the
+                helper's exit status or output differs from the expected one. Refusals
+                from ``inspect_bmff`` and ``run_native_helper`` pass through unchanged.
+        """
         inventory = inspect_bmff(payload)
         if inventory.format != "avif" or not _VALIDATOR_SHA256:
             raise SourceArchiveError("capability_unavailable")

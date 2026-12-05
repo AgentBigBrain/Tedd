@@ -22,6 +22,8 @@ from tedd_knowledge_graph.v4_cli_contracts import InitializeRequest
 
 
 class ProducerArguments(TypedDict):
+    """Producer identity and base watermark handed to ``apply_changes`` for a mutation."""
+
     producer_agent_id: str
     task_id: str
     parent_task_id: str | None
@@ -36,6 +38,11 @@ class PriorRecord(TypedDict):
 
 
 class LifecycleStore(Protocol):
+    """The part of an open v4 store that initialization and lifecycle mutations use.
+
+    The store is a context manager. ``watermark`` is its committed watermark.
+    """
+
     connection: sqlite3.Connection
     readonly: bool
 
@@ -83,10 +90,17 @@ class LifecycleStore(Protocol):
 
 
 class StoreLock(Protocol):
+    """Call shape of the lock factory: a context manager that holds one path's lock.
+
+    ``timeout_seconds`` is how long to wait for the lock.
+    """
+
     def __call__(self, path: Path, timeout_seconds: float) -> AbstractContextManager[None]: ...
 
 
 class OpenStore(Protocol):
+    """Call shape of the function that opens the existing store at ``path``."""
+
     def __call__(
         self,
         path: str | Path,
@@ -97,12 +111,16 @@ class OpenStore(Protocol):
 
 
 class CreateStore(Protocol):
+    """Call shape of the function that creates a new store at ``path`` and opens it."""
+
     def __call__(
         self, path: str | Path, *, plan_hmac_key: bytes | str | None = None
     ) -> LifecycleStore: ...
 
 
 class RecordChangeFactory(Protocol):
+    """Call shape of the constructor for one record change given to ``apply_changes``."""
+
     def __call__(
         self,
         record_id: str,
@@ -118,6 +136,8 @@ class RecordChangeFactory(Protocol):
 
 @dataclass(frozen=True)
 class InitializeDependencies:
+    """Configuration, locking and storage callbacks that ``initialize_v4`` needs."""
+
     config_schema_version: str
     store_lock: StoreLock
     load_config: Callable[[Path], object]
@@ -132,6 +152,11 @@ class InitializeDependencies:
 
 @dataclass(frozen=True)
 class MutationDependencies:
+    """Legacy and storage callbacks that the lifecycle mutations need.
+
+    Used by ``producer_arguments``, ``resolve_loop_v4`` and ``redact_v4``.
+    """
+
     collections: tuple[str, ...]
     producer_from_args: Callable[[argparse.Namespace], object]
     normalize_space: Callable[[object], str]
@@ -317,6 +342,16 @@ def producer_arguments(
     *,
     dependencies: MutationDependencies,
 ) -> ProducerArguments:
+    """Return the producer identity and base watermark for a maintenance mutation.
+
+    The identity comes from the ``producer_from_args`` callback and the watermark
+    from ``args.based_on_watermark``.
+
+    Raises:
+        ValueError: When the producer agent, task or run ID is empty; when the
+            based-on watermark is missing or not numeric; or when it lies outside
+            the range 0 to the store's watermark.
+    """
     producer = _object_dict(dependencies.producer_from_args(args), label="Mutation producer")
     agent_id = dependencies.normalize_space(producer.get("agent_id"))
     task_id = dependencies.normalize_space(producer.get("task_id"))
@@ -345,6 +380,29 @@ def resolve_loop_v4(
     *,
     dependencies: MutationDependencies,
 ) -> dict[str, object]:
+    """Resolve one open loop and record the change as one journal mutation.
+
+    Opens the store for writing and hands the loop's current payload, inside an
+    otherwise blank legacy graph, to the ``resolve_loop`` callback. When the
+    callback reports a change, the payload is written back with change kind
+    ``resolve_loop`` against the revision that was read.
+
+    Args:
+        args: Supplies ``id``, ``resolution``, the producer fields,
+            ``based_on_watermark`` and an optional ``discovery_kind`` (default
+            ``loop_resolution``).
+
+    Returns:
+        The callback's ``result`` and the store watermark. When the callback
+        reports no change, ``status`` is ``unchanged``. Otherwise ``apply_changes``
+        supplies the status (``applied`` or ``duplicate``) and mutation details.
+
+    Raises:
+        KeyError: When the store has no record with the requested loop ID.
+        ValueError: When ``producer_arguments`` refuses the producer or watermark,
+            when the loop ID or the resolution is empty, or when the record is not
+            in ``open_loops``.
+    """
     with dependencies.open_store(store_path, readonly=False) as store:
         producer = producer_arguments(args, store, dependencies=dependencies)
         record_id = dependencies.normalize_space(getattr(args, "id", None))
@@ -413,6 +471,35 @@ def redact_v4(
     *,
     dependencies: MutationDependencies,
 ) -> dict[str, object]:
+    """Redact one record and its dependents and record it as one journal mutation.
+
+    Opens the store for writing. The selection is the record, up to 2,000 records
+    whose current revision references it, and everything those reference in
+    turn. It is converted to a legacy graph and handed to the ``redact_record``
+    callback. Each record whose payload the callback changed is then written with
+    change kind ``redact`` against the revision that was read beforehand.
+
+    An archived source record (URI starting with ``tedd-source:``) other than the
+    target is not redacted: its prior payload is put back, it is removed from the
+    result's ``cascaded_ids``, and the result gains a ``source_retention`` entry.
+    Erasing a whole archived source is a separate, explicit operation.
+
+    Args:
+        args: Supplies ``id``, the producer fields, ``based_on_watermark`` and an
+            optional ``discovery_kind`` (default ``redaction``).
+
+    Returns:
+        The callback's ``result`` and the store watermark. When the callback
+        reports no change, ``status`` is ``unchanged``. Otherwise ``apply_changes``
+        supplies the status (``applied`` or ``duplicate``) and mutation details.
+
+    Raises:
+        KeyError: When the store has no record with the requested ID.
+        ValueError: When ``producer_arguments`` refuses the producer or watermark,
+            when the record ID is empty, when the selection holds more than 2,000
+            records, or when the selection cannot be converted to a valid legacy
+            graph.
+    """
     with dependencies.open_store(store_path, readonly=False) as store:
         producer = producer_arguments(args, store, dependencies=dependencies)
         record_id = dependencies.normalize_space(getattr(args, "id", None))

@@ -33,6 +33,24 @@ RECIPE_BYTES = 4 * ((CHAT_BYTES + 2) // 3) + 80 * (MAX_UNITS + 1) + 128
 def decode_chat(
     payload: bytes, metadata: SourceMetadata, *, maximum_bytes: int = CHAT_BYTES
 ) -> tuple[SourceUnit, ...]:
+    """Parse a chat export payload into one unit per message, checked against metadata.
+
+    The payload is a JSON object with exactly ``format`` (1), ``source_id``,
+    ``source_version``, ``coverage``, ``gaps``, ``delivery`` and ``messages``; each
+    message has exactly ``id``, ``speaker``, ``text``, ``time``, ``reply_to`` and
+    ``links``. Units are numbered in message order, with anchors ``u1``, ``u2`` and
+    so on and the same number as position.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` when the shape is wrong or the source
+            ID or version differs from ``metadata``; ``capture_incomplete`` when
+            coverage or gaps differ from ``metadata``, ``delivery`` is not ``sent``
+            or two messages share a non-null ``id``; ``limit_exceeded`` when the
+            payload is larger than ``maximum_bytes``, nested deeper than 20 levels
+            or holds a message count outside 1 to ``MAX_UNITS``;
+            ``privacy_rejected`` when ``secret_hits`` reports secret material in
+            a text field.
+    """
     obj = object_fields(
         parse_json(payload, maximum_bytes=maximum_bytes),
         {"format", "source_id", "source_version", "coverage", "gaps", "delivery", "messages"},
@@ -126,10 +144,26 @@ def _message_spans(payload: bytes) -> tuple[tuple[int, int], ...]:
 
 @dataclass(frozen=True, repr=False)
 class ChatRecipe:
+    """Instructions for rebuilding a chat payload from separately stored message bytes.
+
+    ``messages`` holds the SHA-256 of each message object's exact bytes, in order.
+    ``gaps`` holds the bytes around them: one before each message and one after the
+    last. ``original`` joins them again and raises ``SourceArchiveError`` with code
+    ``source_corrupt`` when a message does not match its hash or the total is not
+    ``expected_bytes``. ``encoded`` refuses a recipe larger than ``RECIPE_BYTES`` with
+    ``limit_exceeded``. Only ``decode`` checks the shape: format 1, 1 to ``MAX_UNITS``
+    messages, one more gap than messages and at most ``CHAT_BYTES`` of gap bytes.
+    """
+
     gaps: tuple[bytes, ...]
     messages: tuple[str, ...]
 
     def encoded(self) -> bytes:
+        """Encode ordered message hashes and base64 gap bytes for archive storage.
+
+        Raises:
+            SourceArchiveError: ``limit_exceeded`` if the encoded recipe exceeds RECIPE_BYTES.
+        """
         payload = encode(
             {
                 "format": 1,
@@ -142,6 +176,11 @@ class ChatRecipe:
         return payload
 
     def original(self, read_message: Callable[[str], bytes], expected_bytes: int) -> bytes:
+        """Rebuild exact chat bytes by fetching each message by digest and interleaving gaps.
+
+        Raises:
+            SourceArchiveError: ``source_corrupt`` for a message digest or total-length mismatch.
+        """
         fragments: list[bytes] = []
         used = sum(map(len, self.gaps))
         if used > expected_bytes:
@@ -159,6 +198,11 @@ class ChatRecipe:
 
     @classmethod
     def decode(cls, payload: bytes) -> ChatRecipe:
+        """Decode a version-one recipe and validate message hashes and surrounding gaps.
+
+        Raise SourceArchiveError with ``source_corrupt`` for a malformed recipe or
+        ``limit_exceeded`` if the decoded gaps exceed CHAT_BYTES.
+        """
         obj = object_fields(
             parse_json(payload, maximum_bytes=RECIPE_BYTES), {"format", "gaps", "messages"}
         )
@@ -188,6 +232,18 @@ class ChatRecipe:
 def message_recipe(
     payload: bytes, metadata: SourceMetadata, units: tuple[SourceUnit, ...]
 ) -> tuple[bytes, dict[str, bytes]] | None:
+    """Split a chat payload into per-message blobs and a recipe that rebuilds it.
+
+    Returns:
+        The encoded ``ChatRecipe`` and a mapping from each message's SHA-256 to its
+        exact bytes in ``payload``, or ``None`` when any unit has no ``source_id``.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` when ``decode_chat`` on the payload
+            does not give exactly ``units`` or the message count differs;
+            ``limit_exceeded`` when the recipe is larger than ``RECIPE_BYTES``;
+            other codes as raised by ``decode_chat``.
+    """
     if decode_chat(payload, metadata) != units:
         raise SourceArchiveError()
     if any(unit.source_id is None for unit in units):

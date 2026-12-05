@@ -79,6 +79,19 @@ def _recall(
     max_page_size: int,
     max_context_chars: int,
 ) -> object:
+    """Run the ``recall`` command through the graph read service and return its payload.
+
+    The request uses the global CLI scope and a session without an identity. The
+    query is trimmed and limited to ``max_query_chars`` characters, the result limit
+    to ``max_page_size`` and the character budget to ``max_context_chars``.
+
+    Raises:
+        V4CLIError: When a change-feed option (``since_watermark``,
+            ``change_cursor``, ``through_watermark``) or ``consumer_id`` is given,
+            when a value is out of bounds, when the service returns no payload
+            object, or when the service raises ``GraphReadError``. A stale-state
+            error is reported as a hint to use ``history`` for prior revisions.
+    """
     if argument(args, "since_watermark") is not None:
         raise V4CLIError("use the v4 changes command for mutation-feed catch-up")
     if argument(args, "change_cursor") or argument(args, "through_watermark") is not None:

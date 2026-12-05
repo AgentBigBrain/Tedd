@@ -999,6 +999,29 @@ class SourceLifecycleTests(unittest.TestCase):
             self.assertFalse(turn.local_files)
             self.assertFalse(turn.local_folders)
 
+    def test_direct_retention_request_honors_both_apostrophe_spellings(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            selected = Path(temporary) / "brief.txt"
+            for verb, retainable in (
+                ("Save", True),
+                ("Don't save", False),
+                ("Don\u2019t save", False),
+            ):
+                with self.subTest(verb=verb):
+                    lifecycle = CodexSourceLifecycle()
+                    self.addCleanup(lifecycle.close)
+                    lifecycle.link_sources(
+                        {
+                            "session_id": "thread",
+                            "turn_id": "turn",
+                            "prompt": f"{verb} `{selected}`.",
+                        },
+                        self.hook,
+                    )
+                    self.assertIs(
+                        lifecycle.acquire(self.call).authorize_local(selected), retainable
+                    )
+
     def test_negative_followup_cannot_leave_an_earlier_file_retainable(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             first, second = (Path(temporary) / name for name in ("first.txt", "second.txt"))

@@ -166,6 +166,7 @@ authorized private suite.
 
 ## References
 
+- [Glossary](../tedd/references/glossary.md): what a term, tool name or result code means, in plain words first.
 - [Capture schema](references/capture-schema.md): constructing or reviewing packets.
 - [Architecture adaptations](references/agentbigbrain-adaptations.md): changing architecture, authority or projection boundaries.
 - [Graph Steward](references/graph-steward.md): trigger evaluation and semantic hygiene review.

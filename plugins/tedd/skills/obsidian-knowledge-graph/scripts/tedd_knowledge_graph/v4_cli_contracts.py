@@ -1,4 +1,9 @@
-"""Typed contracts shared by the v4 CLI command-family adapters."""
+"""Request types and callable interfaces shared by the v4 CLI commands.
+
+``CaptureRequest`` carries the input snapshot and review constraints to the
+capture handler. ``CommandServices`` groups the validation, storage and file
+operations that the CLI supplies when it dispatches a command.
+"""
 
 from __future__ import annotations
 
@@ -33,6 +38,11 @@ class V4CLIError(ValueError):
 
 @dataclass(frozen=True)
 class ProducerEnvelope:
+    """Who makes a change: producer agent, task and run, with its discovery kind.
+
+    ``based_on_watermark`` is the graph watermark the producer worked from.
+    """
+
     producer_agent_id: str
     task_id: str
     parent_task_id: str | None
@@ -86,6 +96,12 @@ class CaptureRequest:
 
 @dataclass(frozen=True)
 class CaptureInputSnapshot:
+    """A capture or plan input named on the command line, with its bytes if read.
+
+    ``content`` holds the bytes read from the file at ``path``. It is ``None``
+    when the input is not read at the command boundary, as for standard input.
+    """
+
     path: str
     content: bytes | None
 
@@ -117,14 +133,20 @@ class InitializeRequest:
 
 
 class CaptureHandler(Protocol):
+    """Call shape of the callback that runs one capture against an open store."""
+
     def __call__(self, store: object, request: CaptureRequest) -> Mapping[str, object]: ...
 
 
 class UpgradeHandler(Protocol):
+    """Call shape of the callback that plans or applies a v3-to-v4 upgrade."""
+
     def __call__(self, request: UpgradeRequest) -> Mapping[str, object]: ...
 
 
 class InitializeHandler(Protocol):
+    """Call shape of the callback that initializes one empty v4 store."""
+
     def __call__(self, request: InitializeRequest) -> Mapping[str, object]: ...
 
 
@@ -137,9 +159,13 @@ class ReviewSanitizer(Protocol):
 class StorageModule(Protocol):
     """The lazy-loaded portion of ``knowledge_graph_v4`` used by the CLI."""
 
-    def inspect_store_path(self, path: Path) -> object: ...
+    def inspect_store_path(self, path: Path) -> object:
+        """Assess whether the path is suitable for a local SQLite WAL store."""
+        ...
 
-    def detect_store(self, path: Path) -> str: ...
+    def detect_store(self, path: Path) -> str:
+        """Identify the on-disk store format without opening a writable database."""
+        ...
 
     def open_store(
         self,
@@ -147,7 +173,9 @@ class StorageModule(Protocol):
         *,
         readonly: bool,
         plan_hmac_key: bytes | str | None,
-    ) -> AbstractContextManager[object]: ...
+    ) -> AbstractContextManager[object]:
+        """Open an existing store in the requested access mode for the context's lifetime."""
+        ...
 
 
 class BackendInvoker(Protocol):
@@ -232,19 +260,33 @@ class ReindexStore(Protocol):
 class GraphReadOperations(Protocol):
     """The application-service operations used by the CLI read transports."""
 
-    def brain_status(self, request: BrainStatusRequest) -> GraphReadResult: ...
+    def brain_status(self, request: BrainStatusRequest) -> GraphReadResult:
+        """Report global CLI store health and state, including the requested consumer if supplied."""
+        ...
 
-    def recall_context(self, request: RecallContextRequest) -> GraphReadResult: ...
+    def recall_context(self, request: RecallContextRequest) -> GraphReadResult:
+        """Read bounded subscription context or search the graph in global CLI scope."""
+        ...
 
-    def loops_review(self, request: LoopsReviewRequest) -> GraphReadResult: ...
+    def loops_review(self, request: LoopsReviewRequest) -> GraphReadResult:
+        """Read loops from the caller's subscription using the requested age and overdue thresholds."""
+        ...
 
-    def review_queue(self, request: ReviewQueueRequest) -> GraphReadResult: ...
+    def review_queue(self, request: ReviewQueueRequest) -> GraphReadResult:
+        """List records in the caller's subscription that await a human decision."""
+        ...
 
-    def review_answers(self, request: ReviewAnswersRequest) -> GraphReadResult: ...
+    def review_answers(self, request: ReviewAnswersRequest) -> GraphReadResult:
+        """Build a capture packet from reviewed answers in scope and return it for later capture."""
+        ...
 
-    def fold_candidates(self, request: FoldCandidatesRequest) -> GraphReadResult: ...
+    def fold_candidates(self, request: FoldCandidatesRequest) -> GraphReadResult:
+        """List unfolded notes and candidate claim slots within the caller's subscription."""
+        ...
 
-    def pull_changes(self, request: PullChangesRequest) -> GraphReadResult: ...
+    def pull_changes(self, request: PullChangesRequest) -> GraphReadResult:
+        """Read a page of global or subscription changes without acknowledging delivery."""
+        ...
 
 
 @dataclass(frozen=True)

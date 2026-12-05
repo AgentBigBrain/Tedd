@@ -133,10 +133,18 @@ CurrentRevisions: TypeAlias = dict[str, CurrentRevision | None]
 
 
 class ChangeCoercer(Protocol):
+    """Call shape of the facade function that turns one raw change into a record change."""
+
     def __call__(self, raw: object) -> RecordChangeLike: ...
 
 
 class CurrentRevisionsLoader(Protocol):
+    """Call shape that maps record IDs to their current collection and revision.
+
+    A record that does not exist maps to ``None``. The kernel calls it with at most
+    ``MAX_CURRENT_REVISION_QUERY_IDS`` IDs at a time.
+    """
+
     def __call__(self, record_ids: Iterable[str]) -> CurrentRevisions: ...
 
 
@@ -154,6 +162,11 @@ class CurrentPayloadLoader(Protocol):
 
 
 class ReferenceExtractor(Protocol):
+    """Call shape of the facade function that derives reference rows from a payload.
+
+    Each returned row holds ``target_id``, ``kind`` and ``ordinal``.
+    """
+
     def __call__(
         self,
         payload: Mapping[str, object],
@@ -468,6 +481,19 @@ def _normalize_request(
     redaction_count: int,
     dependencies: TransactionDependencies,
 ) -> MutationRequest:
+    """Validate and normalize the arguments of one mutation into a ``MutationRequest``.
+
+    Every change goes through the injected ``coerce_change``. A blank ``action``
+    becomes ``capture``, a blank ``discovery_kind`` becomes ``durable_discovery``
+    and a blank ``idempotency_key`` becomes the action and the fingerprint joined
+    by a colon. The keys of ``expected_revisions`` are validated as record IDs.
+    The database is not read.
+
+    Raises:
+        ValueError: When there is no change, when there are more than 10,000
+            changes, when one record ID appears twice, or when the fingerprint is
+            blank or longer than 256 characters.
+    """
     normalized = [dependencies.coerce_change(item) for item in changes]
     if not normalized:
         raise ValueError("At least one changed record is required")
@@ -516,6 +542,11 @@ def _duplicate_result(
     fingerprint: str,
     dependencies: TransactionDependencies,
 ) -> DuplicateMutationResult | None:
+    """Read the prior outcome for an idempotency key, or return None for a new key.
+
+    A different fingerprint raises the configured concurrency conflict. A matching
+    key returns its watermark, any surviving mutation ID, and an empty change list.
+    """
     duplicate = connection.execute(
         "SELECT fingerprint,watermark FROM idempotency_keys WHERE idempotency_key=?",
         (idempotency_key,),
@@ -561,6 +592,30 @@ def _prepare_mutation(
     plan: CapturePlan | None,
     dependencies: TransactionDependencies,
 ) -> PreparedMutation:
+    """Check every change against current state and derive what the mutation writes.
+
+    Nothing is written here. For each change this fixes the new revision (1 for a
+    new record, the current revision plus one otherwise), copies the payload and
+    sets its ``id``, and derives the canonical JSON hash, the search text (at most
+    32,000 characters) and the reference rows; an entity also gets a ``self``
+    reference. When an existing entity changes its name, the old name is added to
+    the payload's ``aliases``. The mutation's watermark is the state watermark
+    plus one.
+
+    The expected revision of a record comes from ``request.expectations`` when it
+    is listed there, else from the change itself.
+
+    Raises:
+        ValueError: When the collection is unknown, the payload is not a mapping,
+            an entity rename must preserve its old name but ``aliases`` is not a list,
+            or the payload exceeds 2 MiB as canonical JSON.
+        dependencies.concurrency_conflict_type: When a record is absent but a
+            revision was expected; when an existing record has no expectation and
+            is not in the plan's read set; or when the expectation differs from
+            the current revision.
+        dependencies.identity_conflict_type: When the record already exists in
+            another collection, or the payload ``id`` disagrees with the change.
+    """
     current = _current_revisions(request.changes, dependencies=dependencies)
     plan_ids = {item["record_id"] for item in plan["read_set"]} if plan else set()
     payloads: dict[str, CanonicalJsonObject] = {}
@@ -649,6 +704,13 @@ def _insert_new_record_identities(
     prepared: PreparedMutation,
     dependencies: TransactionDependencies,
 ) -> None:
+    """Insert the ``records`` row of every changed record that does not exist yet.
+
+    Records that already exist are skipped; ``_write_record_revisions`` updates
+    their rows. Each new row takes this mutation's watermark as both its first and
+    its last watermark. The statements run on the caller's open transaction and
+    are not committed here.
+    """
     for change in request.changes:
         record_id = change.record_id
         payload = prepared.payloads[record_id]
@@ -683,6 +745,12 @@ def _release_current_claim_slots(
     connection: sqlite3.Connection,
     changes: Sequence[RecordChangeLike],
 ) -> None:
+    """Delete the current-claim registry row of every claim among ``changes``.
+
+    A changed claim holds no slot after this until ``_reconcile_current_claims``
+    registers it again, which it does only for a claim that is active and
+    current. Nothing is committed here.
+    """
     for change in changes:
         if change.collection == "claims":
             connection.execute(
@@ -698,6 +766,26 @@ def _write_record_revisions(
     prepared: PreparedMutation,
     dependencies: TransactionDependencies,
 ) -> list[JournalChange]:
+    """Write the new revision of every changed record and return the journal changes.
+
+    For each change this inserts the revision header, the payload and the
+    reference rows, updates the ``records`` row of a record that already existed,
+    passes the record to the entity, surface and semantic registries that apply to
+    it, and replaces its ``records_fts`` row. A blank change kind is stored as
+    ``upsert``.
+
+    A change of kind ``redact`` whose payload lifecycle is ``redacted`` also
+    deletes the stored payloads of all earlier revisions of that record.
+
+    Nothing is committed here.
+
+    Returns:
+        One entry per change, in request order, with its position as ``ordinal``.
+
+    Raises:
+        RuntimeError: When a changed record has no ``records`` row, which
+            ``_insert_new_record_identities`` should have created.
+    """
     changed: list[JournalChange] = []
     for ordinal, change in enumerate(request.changes):
         record_id = change.record_id
@@ -822,6 +910,17 @@ def _reconcile_current_claims(
     prepared: PreparedMutation,
     dependencies: TransactionDependencies,
 ) -> None:
+    """Register every changed claim that is active and current on its surface.
+
+    Changes in other collections, and claims that are not both active and of
+    lifecycle ``current``, are skipped. The registry row of the surface is inserted
+    or updated with this mutation's watermark. Nothing is committed here.
+
+    Raises:
+        dependencies.identity_conflict_type: When the claim's surface has no
+            constraint row, or when another claim is registered as the current
+            claim of that surface.
+    """
     for change in changes:
         if change.collection != "claims":
             continue
@@ -866,6 +965,14 @@ def _publish_mutation_journal(
     state: TransactionGraphState,
     dependencies: TransactionDependencies,
 ) -> tuple[str, str]:
+    """Append the mutation to the journal and return its mutation ID and entry hash.
+
+    The entry hash covers the previous journal head hash and the entry, including
+    the list of changes. This inserts the ``mutations`` row, one
+    ``mutation_changes`` row per change and the idempotency key, and sets the
+    committed watermark and journal head in ``graph_state``. Nothing is committed
+    here.
+    """
     entry_material = {
         "watermark": prepared.watermark,
         "action": request.action,

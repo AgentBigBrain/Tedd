@@ -43,6 +43,18 @@ def redact_text(
     redact_paths: bool = True,
     max_length: int = 4000,
 ) -> tuple[str, int]:
+    """Return ``value`` with secrets and local paths replaced, plus a redaction count.
+
+    Each match of a secret pattern becomes ``[redacted secret]``. When
+    ``redact_paths`` is true, local filesystem paths are replaced through
+    ``review_paths.redact_local_paths``. The whole text is then passed to
+    ``dependencies.redact_uri``; a change there counts as one redaction. Text that
+    is still longer than ``max_length`` is shortened and ends with a truncation
+    marker, which is not counted.
+
+    Returns:
+        The redacted text and the number of redactions made.
+    """
     text = value
     redactions = 0
     for pattern in dependencies.secret_patterns:
@@ -67,6 +79,22 @@ def scrub_value(
     redact_paths: bool = True,
     depth: int = 0,
 ) -> tuple[object, int]:
+    """Return a redacted copy of a JSON value and the number of redactions made.
+
+    Strings go through ``redact_text``, or through
+    ``dependencies.redact_text_override`` when one is set. Lists and objects are
+    rebuilt recursively; any other value is returned as it is. In an object, each
+    key is redacted as text with a 100-character limit. A value under a sensitive
+    field name becomes ``[redacted secret]``, and with ``redact_paths`` a value
+    under a known path field becomes the local-path marker; a value that is
+    ``None``, empty or already the marker is scrubbed as an ordinary value
+    instead. Path redaction is switched off for the value of a route field when
+    ``review_paths.route_field_value`` accepts it.
+
+    Raises:
+        ValueError: When nesting is deeper than 20 levels, a list has more than 500
+            items or an object has more than 300 fields.
+    """
     if depth > 20:
         raise ValueError("JSON nesting exceeds the 20-level safety limit")
     if isinstance(value, str):

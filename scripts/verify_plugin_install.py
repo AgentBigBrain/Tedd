@@ -69,7 +69,12 @@ def _manifest_digest(manifest: dict[str, str]) -> str:
 
 
 def compare_installation(source: Path, installed: Path) -> dict[str, object]:
-    """Report all byte differences; require independent, non-overlapping roots."""
+    """List missing, unexpected and changed files by relative path and SHA-256.
+
+    The source and installation must be separate, non-overlapping directories.
+    The comparison covers regular-file contents. Empty directories and file
+    permissions do not contribute to the manifest digest.
+    """
 
     source = _plain_root(source)
     installed = _plain_root(installed)

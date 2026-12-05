@@ -26,6 +26,12 @@ from tedd_knowledge_graph.v4_queries import JsonValue
 
 
 class MutationFeedLoader(Protocol):
+    """Call shape of the storage facade's mutation feed, as inbox delivery uses it.
+
+    ``since_watermark`` is the last acknowledged watermark of the subscription and
+    ``selector`` is its stored selector.
+    """
+
     def __call__(
         self,
         since_watermark: int,

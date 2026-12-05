@@ -18,6 +18,19 @@ Finding = tuple[str, str, int]
 
 
 def read_baseline(path: Path) -> Baseline:
+    """Read the reviewed function limits and return them by function key and rule.
+
+    The file must hold a JSON object. Each key has the form
+    ``relative/path.py::Qualified.name`` with a normalized relative POSIX path.
+    Each entry carries the nonempty text fields ``owner``, ``reason`` and
+    ``review_when`` and at least one of the rule codes in ``THRESHOLDS`` with an
+    integer limit above that rule's threshold.
+
+    Raises:
+        ValueError: When the file is not such an object, a key is malformed, an
+            entry has an unexpected field or lacks a review field, a limit is not
+            an integer above the threshold, or an entry measures no rule.
+    """
     data: object = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError("Expected an object of reviewed function limits")
@@ -99,6 +112,23 @@ def discovery_options(root: Path) -> list[str]:
 
 
 def ruff_findings(root: Path) -> list[Finding]:
+    """Run Ruff for the measured rules and return each function above a threshold.
+
+    Ruff is started as ``python -m ruff check .`` in ``root`` with ``--isolated``,
+    ``--no-fix`` and ``--ignore-noqa``, the repository's file selection from
+    ``pyproject.toml`` and the limits in ``THRESHOLDS``, so the run ignores ``noqa``
+    comments and the repository's other lint settings.
+
+    Returns:
+        One ``(key, rule code, measured count)`` tuple per diagnostic, where the key
+        is ``relative/path.py::Qualified.name``.
+
+    Raises:
+        ValueError: When Ruff is not installed or exits with a code other than 0
+            or 1, when its output does not match its exit code, or when a
+            diagnostic has another rule, message form or threshold or does not
+            point at a function definition.
+    """
     if find_spec("ruff") is None:
         raise ValueError(
             "Ruff is required. Install the development tools with python -m pip install --group dev"

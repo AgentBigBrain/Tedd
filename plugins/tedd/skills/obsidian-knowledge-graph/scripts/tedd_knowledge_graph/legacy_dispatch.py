@@ -23,7 +23,7 @@ from .legacy_dispatch_contracts import (
     LegacyDispatchDependencies,
     V4Bindings,
 )
-from .legacy_store import MissingGraphStore
+from .legacy_store import MissingGraphConfig, MissingGraphStore
 
 _capture_response = _mutation_commands.capture_response
 _mutation_response = _mutation_commands.mutation_response
@@ -50,6 +50,11 @@ def _missing_store_guidance(config_path: Path, store_path: Path) -> str:
 
 
 def _render(response: CommandResponse) -> None:
+    """Write the response as JSON followed by a newline on standard output.
+
+    Use compact UTF-8 for source evidence when the output exposes a binary stream.
+    Other commands use indented JSON and the response's ASCII-escaping policy.
+    """
     if isinstance(response.payload, dict) and response.payload.get("command") == "source-evidence":
         # This new bounded packet has a UTF-8 wire contract. Preserve historical
         # formatting/encoding of every existing command for read parity.
@@ -77,6 +82,18 @@ def _v4_response(
     detected_store: str,
     bindings: V4Bindings,
 ) -> CommandResponse | None:
+    """Handle a command that belongs to the v4 command set, or return ``None``.
+
+    ``init-v4`` is accepted only when the store is missing or is already a v4 SQLite
+    store. Any other command is offered to ``bindings.should_handle``; when that
+    declines, ``None`` tells the caller to continue with the remaining handlers. An
+    accepted command needs a store detected as ``sqlite_v4``. For ``validate`` the
+    exit code is 1 unless the result reports ``valid``.
+
+    Raises:
+        ValueError: When ``init-v4`` meets existing state that is not a v4 store, or
+            when an accepted command runs against a store that is not ``sqlite_v4``.
+    """
     if args.command == "init-v4":
         if detected_store not in {"missing", "sqlite_v4"}:
             if detected_store == "json_v3":
@@ -153,11 +170,31 @@ def _dispatch(
     parser: argparse.ArgumentParser,
     dependencies: LegacyDispatchDependencies,
     config_path: Path,
+    *,
+    require_config: bool,
 ) -> CommandResponse:
+    """Route one parsed command to its handler and return the handler's response.
+
+    ``configure`` is handled before any configuration is loaded. For every other
+    command the configuration and store path are resolved, then the checks run in
+    this order: refuse graph state inside the Obsidian vault (``doctor`` reports it
+    instead); stop on a missing store (``doctor`` returns guidance and ``init-v4``
+    continues); ``upgrade-v4``; refuse ``migrate`` on a v4 store; the v4 command
+    set; refuse a projection from a store other than the configured one; v4
+    ``project``, ``redact`` and ``resolve-loop``; and last the legacy handlers.
+
+    Raises:
+        MissingGraphStore: When no store exists and the command is neither ``doctor``
+            nor ``init-v4``.
+        ValueError: For the refusals above; when ``upgrade-v4`` meets a store that is
+            neither a v3 JSON graph nor a v4 store; and when ``upgrade-v4`` on a v4
+            store lacks ``--apply``, has ``--dry-run``, has no configured migration
+            manifest, or lacks the reviewed source digest or plan fingerprint.
+    """
     if args.command == "configure":
         return _configured_response(args, config_path, dependencies)
 
-    config = dependencies.load_config(config_path)
+    config = dependencies.load_config(config_path, require_config)
     store_path = dependencies.resolve_store(args, config)
     privacy_warnings = dependencies.state_privacy_warnings(
         config_path,
@@ -306,13 +343,31 @@ def run_cli(
 
     argument_error = dependencies.argument_error
     try:
-        args = parser.parse_args()
+        # Preserve whether --config was supplied, including the default path itself.
+        args = parser.parse_args(namespace=argparse.Namespace(config=None))
+        require_config = args.config is not None
+        if not require_config:
+            args.config = parser.get_default("config")
         if args.lock_timeout < 0 or args.lock_timeout > 300:
             raise ValueError("--lock-timeout must be between 0 and 300 seconds")
         config_path = dependencies.secure_state_path(args.config, "Configuration")
-        response = _dispatch(args, parser, dependencies, config_path)
+        response = _dispatch(args, parser, dependencies, config_path, require_config=require_config)
         _render(response)
         return int(response.exit_code)
+    except MissingGraphConfig as error:
+        print(
+            json.dumps(
+                {
+                    "status": "error",
+                    "error_code": "config_missing",
+                    "config_path": str(config_path),
+                    "error": str(error),
+                },
+                indent=2,
+            ),
+            file=sys.stderr,
+        )
+        return 1
     except MissingGraphStore as missing:
         print(
             json.dumps(

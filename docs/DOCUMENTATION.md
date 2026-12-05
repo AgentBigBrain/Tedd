@@ -63,15 +63,17 @@ Lead with the task or behavior. Define a necessary term when it first appears,
 then use it consistently. Prefer short paragraphs, concrete verbs and examples
 that show what the reader can do.
 
-For source memory, use these terms consistently:
+The [glossary](../plugins/tedd/skills/tedd/references/glossary.md) is the only list
+of Tedd's terms. It ships inside the plugin, so an installed assistant can read
+it too. Link to an entry instead of defining the term again in another guide.
+When a change introduces a term, a second name for an existing thing, a result
+code or a tool, add or update the entry and its line in the index in the same
+change. Use one name for one thing; when a second name is unavoidable, list it
+under the entry's "Also called".
 
-- **Graph memory:** a compact claim, decision or other durable record.
-- **Archived source:** preserved bytes and metadata in the private archive.
-- **Reading copy:** text or structure derived from those bytes.
-- **Source reference:** the exact archive version and location a memory cites.
-- **Private viewer:** the separate human display for permitted evidence.
-- **Obsidian projection:** the generated graph view; source previews are a
-  separate, currently unqualified route.
+For source memory, use these terms consistently: graph memory, archived source,
+reading copy, source reference, private viewer and Obsidian projection. The
+glossary defines each one.
 
 Remove repetition, vague assurances and template leftovers. Put permission and
 failure boundaries beside the actions they govern. User documentation should

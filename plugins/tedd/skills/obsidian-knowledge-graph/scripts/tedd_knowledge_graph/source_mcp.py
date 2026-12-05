@@ -20,7 +20,11 @@ from urllib.request import url2pathname
 
 from .source_contracts import (
     DEFAULT_INSPECT_CHARS,
+    GOOGLE_RESOURCE_ID,
+    MAX_DOCUMENT_PAGE,
+    MAX_GOOGLE_ID_CHARS,
     MAX_INSPECT_CHARS,
+    MAX_PDF_PAGES,
     SourceArchiveError,
     SourceMetadata,
     decoded_png,
@@ -28,8 +32,10 @@ from .source_contracts import (
     encode,
     identifier,
 )
+from .source_intake import INTAKE_CHOICES, INTAKE_REQUIRED, MAX_BYTE_END, MAX_WHOLE_FILE_REASON
 from .source_macos_host import MacOSWorkerUnavailable
-from .source_read_requests import MAX_TEXT, OPTIONAL_TEXT, REQUIRED_TEXT
+from .source_read_requests import OPTIONAL_TEXT
+from .source_request_fields import MAX_TEXT, REQUIRED_TEXT
 from .source_review import ReviewBook, SourceProgress
 from .v4_application_contracts import JsonObject, JsonValue
 from .v4_mcp_contracts import (
@@ -44,6 +50,15 @@ from .v4_mcp_stdio import McpLifecycle
 
 @dataclass(repr=False)
 class SourceTurn:
+    """In-memory state of one active source turn.
+
+    It holds the Google IDs and local paths the user linked directly, those of them
+    excluded from retention, the turn's image review book, and a cancellation flag
+    with the lock that serializes publication against it. ``provider_hold`` and
+    ``local_delivery_hold`` are set by the host operation that needs them and are
+    cleared when the next ordinary tool call starts.
+    """
+
     cancelled: threading.Event = field(default_factory=threading.Event)
     publication: threading.RLock = field(default_factory=threading.RLock)
     google_files: frozenset[str] = frozenset()
@@ -60,6 +75,12 @@ class SourceTurn:
     local_delivery_hold: Callable[[], AbstractContextManager[None]] | None = None
 
     def authorize_local(self, path: Path) -> bool:
+        """Return whether a linked local path may be retained in this turn.
+
+        An excluded path or its descendant returns false. A cancelled turn, invalid path
+        or path outside the turn's linked files and folders raises ``SourceArchiveError``
+        with ``scope_denied``.
+        """
         if not path.is_absolute() or ".." in path.parts or self.cancelled.is_set():
             raise SourceArchiveError("scope_denied")
         path = Path(os.path.abspath(path))
@@ -72,6 +93,20 @@ class SourceTurn:
         )
 
     def check_retention(self, metadata: SourceMetadata) -> None:
+        """Refuse to retain a source that this turn's exclusions cover or cannot rule out.
+
+        Returns without error when retention is not excluded. A source without details,
+        or whose provider is neither ``google`` nor ``local``, is checked for
+        cancellation only.
+
+        Raises:
+            SourceArchiveError: ``scope_denied`` when the turn is cancelled; for a Google
+                source, when its ID or its sheet excerpt's source ID is excluded or any
+                Google folder is excluded in this turn; for a local source while local
+                exclusions exist, when its origin is not a ``file`` URI without query
+                or fragment that maps back to the same absolute path, or when that path
+                is an excluded path or lies under one.
+        """
         if self.cancelled.is_set():
             raise SourceArchiveError("scope_denied")
         if metadata.details is not None and metadata.details.provider == "google":
@@ -115,6 +150,7 @@ class SourceTurn:
             yield
 
     def cancel(self) -> None:
+        """Signal cancellation and wait for the publication reservation before retiring reviews."""
         self.cancelled.set()
         # A publication already holding the reservation finishes before this
         # acknowledgement; no later operation may enter it. Network I/O is never
@@ -238,7 +274,7 @@ class CodexSourceLifecycle:
         self._google_denials: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
 
     def link_sources(self, arguments: Mapping[str, object], metadata: Mapping[str, object]) -> None:
-        """Accept direct user links from UserPromptSubmit, never a tool argument."""
+        """Record the prompt hook's linked resources and retention exclusions for this thread."""
         if set(arguments) != {"session_id", "turn_id", "prompt"}:
             raise SourceArchiveError("scope_denied")
         binding = {key: arguments[key] for key in ("session_id", "turn_id")}
@@ -247,7 +283,7 @@ class CodexSourceLifecycle:
         if not isinstance(prompt, str) or len(prompt) > 131072:
             raise SourceArchiveError("limit_exceeded")
         # Do not treat quoted source blocks as user resource selection. Prompts
-        # are reduced to IDs here and are never retained by the endpoint.
+        # are reduced to resource IDs, local paths and exclusions before storage.
         direct = _direct_prompt(prompt)
         local_files, local_folders = _local_paths(prompt)
         # Recognize explicit negative controls, never infer permission from prose.
@@ -256,7 +292,7 @@ class CodexSourceLifecycle:
         # remains the caller's job; a positive purpose cannot clear these denials.
         deny_retention = (
             re.search(
-                r"\b(?:do not|don't|don’t|never)\s+(?:save|retain|remember|archive|store)\b|"
+                r"\b(?:do not|don['\u2019]t|never)\s+(?:save|retain|remember|archive|store)\b|"
                 r"\b(?:use[ -]once|temporary[ -]only)\b|\buse\b[^\n]{0,4096}\bonce\b",
                 _direct_prompt(prompt, keep_inline=True),
                 re.IGNORECASE,
@@ -317,6 +353,11 @@ class CodexSourceLifecycle:
 
     @staticmethod
     def _hook(arguments: Mapping[str, object], metadata: Mapping[str, object]) -> tuple[str, str]:
+        """Validate a lifecycle hook's identity separately from ordinary tool call metadata.
+
+        Raise SourceArchiveError with ``scope_denied`` for an unexpected argument set,
+        call metadata or a thread ID different from the supplied session.
+        """
         if (
             set(arguments) != {"session_id", "turn_id"}
             or "callId" in metadata
@@ -330,6 +371,11 @@ class CodexSourceLifecycle:
         return thread, turn
 
     def begin(self, arguments: Mapping[str, object], metadata: Mapping[str, object]) -> None:
+        """Activate the verified turn and retire other active turns for the same thread.
+
+        Raise SourceArchiveError with ``capability_unavailable`` for a closed lifecycle,
+        a retired turn, 64 active turns or a retired set of 1,024 entries.
+        """
         key = self._hook(arguments, metadata)
         retired: list[SourceTurn] = []
         with self._lock:
@@ -351,6 +397,10 @@ class CodexSourceLifecycle:
             old.cancel()
 
     def end(self, arguments: Mapping[str, object], metadata: Mapping[str, object]) -> None:
+        """Retire the verified turn and cancel any active operation belonging to it.
+
+        Close the lifecycle if the 1,024-entry retired-turn set is already full.
+        """
         key = self._hook(arguments, metadata)
         with self._lock:
             active = self._active.pop(key, None)
@@ -363,6 +413,11 @@ class CodexSourceLifecycle:
             self.close()
 
     def acquire(self, metadata: Mapping[str, object]) -> SourceTurn:
+        """Return the active turn matching the call's session, thread and turn metadata.
+
+        Raise SourceArchiveError with ``capability_unavailable`` for a missing metadata
+        object or call ID, or ``scope_denied`` for mismatched IDs or an inactive turn.
+        """
         context = metadata.get("x-codex-turn-metadata")
         if not isinstance(context, dict) or not isinstance(metadata.get("callId"), str):
             raise SourceArchiveError("capability_unavailable")
@@ -377,6 +432,7 @@ class CodexSourceLifecycle:
             return active
 
     def close(self) -> None:
+        """Discard stored links and exclusions, close the lifecycle and cancel all active turns."""
         with self._lock:
             self._closed = True
             active = tuple(self._active.values())
@@ -420,9 +476,10 @@ _ARGV_SCHEMA: JsonObject = {
     "required": ["argv"],
 }
 _TEXT: JsonObject = {"type": "string", "maxLength": MAX_TEXT}
+_INTAKE_PATH: JsonObject = {**_TEXT, "minLength": 1, "pattern": r"^[^\u0000]+$"}
 
 
-def _read_schema(fields: JsonObject, *, required: tuple[str, ...] = ()) -> JsonObject:
+def _scoped_schema(fields: JsonObject, *, required: tuple[str, ...] = ()) -> JsonObject:
     return {
         "type": "object",
         "additionalProperties": False,
@@ -449,8 +506,24 @@ def _read_schema(fields: JsonObject, *, required: tuple[str, ...] = ()) -> JsonO
     }
 
 
-_READ_SCHEMAS = {
-    "owner_view": _read_schema(
+_SOURCE_URI = {**_TEXT, "description": "The saved source URI with the anchor of the unit to read."}
+_IMAGE_FIELDS: JsonObject = {
+    "image_rectangle": {
+        "type": "array",
+        "items": {"type": "integer"},
+        "minItems": 4,
+        "maxItems": 4,
+        "description": "Native detail in oriented image coordinates: left, top, right, bottom. Right and bottom are exclusive.",
+    },
+    "image_view": {
+        "type": "string",
+        "enum": ["presentation", "reconstruction"],
+        "default": "presentation",
+        "description": "Use presentation for the displayed image, or reconstruction for a supported uncropped container view.",
+    },
+}
+_NAMED_SCHEMAS = {
+    "owner_view": _scoped_schema(
         {
             "source_uri": {
                 **_TEXT,
@@ -461,10 +534,23 @@ _READ_SCHEMAS = {
                 "default": False,
                 "description": "Set true to dispatch to the local private viewer.",
             },
-            "max_chars": {"type": "integer", "default": DEFAULT_INSPECT_CHARS},
-            "page": {"type": "integer", "description": "PDF page; choose only one display mode."},
+            "max_chars": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_INSPECT_CHARS,
+                "default": DEFAULT_INSPECT_CHARS,
+                "description": "Character budget for the selected reading.",
+            },
+            "page": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_PDF_PAGES,
+                "description": "PDF page; choose only one display mode.",
+            },
             "document_page": {
                 "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_DOCUMENT_PAGE,
                 "description": "Office page; choose only one display mode.",
             },
             "image": {
@@ -472,22 +558,108 @@ _READ_SCHEMAS = {
                 "default": False,
                 "description": "Display an image in the owner's viewer.",
             },
-            "image_view": {
-                "type": "string",
-                "enum": ["presentation", "reconstruction"],
-                "default": "presentation",
-            },
-            "image_rectangle": {
-                "type": "array",
-                "minItems": 4,
-                "maxItems": 4,
-                "items": {"type": "integer"},
-                "description": "Left, top, right, bottom in full-resolution pixels.",
-            },
+            **_IMAGE_FIELDS,
         },
         required=("source_uri",),
     ),
-    "lookup": _read_schema(
+    "intake_file": _scoped_schema(
+        {
+            "input": {**_INTAKE_PATH, "description": "Exact local file selected for this turn."},
+            "metadata": {
+                **_INTAKE_PATH,
+                "description": "Path to the private source metadata descriptor.",
+            },
+            "acquired_sha256": {**_TEXT, "description": "SHA-256 of the selected bytes."},
+            "visual_review_sha256": {
+                **_TEXT,
+                "description": "Original file digest after visual review.",
+            },
+            "whole_file_reason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": MAX_WHOLE_FILE_REASON,
+                "description": "Give a nonblank reason for keeping the complete file. Omit when selecting a byte range.",
+            },
+            "input_root": {
+                **_INTAKE_PATH,
+                "description": "Optional absolute directory that must contain the selected file.",
+            },
+            "review_only": {
+                "type": "boolean",
+                "default": False,
+                "description": "Return a review of the selected image or Office file without saving it.",
+            },
+            "owner_review": {
+                "type": "boolean",
+                "default": False,
+                "description": "Request image review in the private viewer for the owner.",
+            },
+            "use_once": {
+                "type": "boolean",
+                "default": False,
+                "description": "Treat this file as temporary and skip preservation.",
+            },
+            "relevant_generated": {
+                "type": "boolean",
+                "default": False,
+                "description": "Allow a relevant byte range from generated or dependency files.",
+            },
+            "byte_start": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": MAX_BYTE_END - 1,
+                "description": "First byte to keep, counted from zero. Supply byte_end as well.",
+            },
+            "byte_end": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_BYTE_END,
+                "description": "Exclusive end of the selected range. Must be greater than byte_start.",
+            },
+            "image_unit": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "One-based unit from the review inventory. Use with review_only.",
+            },
+            "document_page": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_DOCUMENT_PAGE,
+                "description": "One-based Office layout page to render with review_only.",
+            },
+            "visual_pages": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_PDF_PAGES,
+                "description": "Number of PDF pages visually reviewed. Must match the reader's page count.",
+            },
+            "purpose": {
+                **_TEXT,
+                "enum": list(INTAKE_CHOICES["purpose"]),
+                "description": "Why the file is needed: evidence for a fact, task context, or an explicit request to keep it.",
+            },
+            **_IMAGE_FIELDS,
+        },
+        required=INTAKE_REQUIRED,
+    ),
+    "list_google": _scoped_schema(
+        {
+            "folder_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": MAX_GOOGLE_ID_CHARS,
+                "pattern": f"^{GOOGLE_RESOURCE_ID.pattern}$",
+                "description": "The ID from the linked Google Drive folder URL, or an in-scope descendant folder ID.",
+            },
+            "page_token": {
+                **_TEXT,
+                "default": "",
+                "description": "Omit for the first page. For the next page, use the previous reply's next_page.",
+            },
+        },
+        required=("folder_id",),
+    ),
+    "lookup": _scoped_schema(
         {
             **{key: _TEXT for key in OPTIONAL_TEXT},
             "offset": {
@@ -501,12 +673,31 @@ _READ_SCHEMAS = {
             },
         }
     ),
-    "inspect": _read_schema(
+    "render_document": _scoped_schema(
         {
             "source_uri": {
                 **_TEXT,
-                "description": "The exact saved source URI returned by lookup.",
+                "description": "The exact saved Office source URI. Use document_page to select the page.",
             },
+            "document_page": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_DOCUMENT_PAGE,
+                "description": "One-based page number in the rendered Office document.",
+            },
+        },
+        required=("source_uri", "document_page"),
+    ),
+    "render_image": _scoped_schema(
+        {
+            "source_uri": _SOURCE_URI,
+            **_IMAGE_FIELDS,
+        },
+        required=("source_uri",),
+    ),
+    "inspect": _scoped_schema(
+        {
+            "source_uri": _SOURCE_URI,
             "max_chars": {
                 "type": "integer",
                 "default": DEFAULT_INSPECT_CHARS,
@@ -517,11 +708,52 @@ _READ_SCHEMAS = {
         },
         required=("source_uri",),
     ),
+    "check_memory": _scoped_schema(
+        {
+            "id": {
+                **_TEXT,
+                "maxLength": 128,
+                "description": "The saved memory record ID to check.",
+            },
+            "revision": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": (1 << 63) - 1,
+                "description": "A specific revision of the memory. Defaults to its current revision.",
+            },
+            "max_chars": {
+                "type": "integer",
+                "minimum": 201,
+                "maximum": 48_000,
+                "default": 12_000,
+                "description": "Total character budget for the reply.",
+            },
+            "max_versions": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 5,
+                "default": 5,
+                "description": "Maximum number of source versions to examine.",
+            },
+        },
+        required=("id",),
+    ),
 }
 
 
 def command_arguments(name: str, arguments: JsonObject) -> list[str] | JsonObject:
-    if name in _READ_SCHEMAS and "argv" not in arguments:
+    """Return a source tool's arguments as named inputs or as an ``argv`` list.
+
+    A tool that has a named-input schema and is called without ``argv`` gets its
+    arguments back unchanged; they are not validated here. Every other call must
+    consist of ``argv`` alone.
+
+    Raises:
+        SourceArchiveError: ``invalid_request`` when ``argv`` is required and the
+            arguments hold any other key, or ``argv`` is not a list of at most 64
+            strings of at most ``MAX_TEXT`` characters each.
+    """
+    if name in _NAMED_SCHEMAS and "argv" not in arguments:
         return arguments
     argv = arguments.get("argv")
     if (
@@ -550,27 +782,55 @@ _IMAGE_SELECTOR_DESCRIPTION = (
     "coordinates or x/y/width/height; right and bottom are exclusive. Each crop side must be "
     "at most 2048 pixels. An overview does not establish readable inspection of small text."
 )
+_COMMAND_DESCRIPTIONS = {
+    "owner_view": "Display an exact saved source in the owner's private viewer. Use named fields "
+    "or argv alone. The reply contains a dispatch receipt; content goes to the viewer.",
+    "intake_file": "Review or preserve a local file selected for this turn. Use named inputs "
+    "or the older argv array alone. For named image detail, pass image_rectangle as four integers.",
+    "render_document": "Render one page of a saved Office document. Pass its source URI, "
+    "page number and task scope as named inputs, or use the older argv array alone.",
+    "render_image": "Render the saved standalone or embedded image at the exact unit anchor. "
+    "For detail on a supported standalone image, pass [left, top, right, bottom] as four integers "
+    "in image_rectangle. Omit it for an overview. The older argv form is also supported.",
+    "list_google": "List one page of metadata from a linked Google Drive folder or its descendant. "
+    "Folder listing requires a reusable drive.readonly connection and may open browser consent. "
+    "Selected-file drive.file access covers individual files only. Use named inputs or argv alone.",
+    "lookup": "Search saved source metadata in the authorized scope. Use the named inputs. "
+    "Older callers may send the CLI flags in argv alone. Claude Code checks local permissions. "
+    "In Codex, checking a linked Google resource can require consent for a reusable connection.",
+    "inspect": "Read the exact saved source in the authorized scope. Use named inputs or the older argv array.",
+    "check_memory": "Check a saved memory against its cited source evidence. Use named inputs or "
+    "pass the graph source-evidence flags in argv alone.",
+    "bind_memory": "Bind a saved source to graph memory using the graph capture command in "
+    "review_safe mode. Pass only its subcommand flags in argv. The host supplies the configuration.",
+    "import_exports": "Import copies from the configured export folder after private owner "
+    "confirmation. Cleanup attempts to remove each verified copy even if a later import fails. "
+    "Pass the import-exports subcommand flags in argv alone.",
+}
 TOOLS: tuple[JsonObject, ...] = tuple(
     {
         "name": name,
         "description": (
             "Codex lifecycle hook only; model calls cannot grant or revoke authority."
             if name in _HOOKS
-            else "Search saved source metadata in the authorized scope. Use the named inputs. "
-            "Older callers may still send the CLI flags in argv."
-            if name == "lookup"
-            else "Read the exact saved source in the authorized scope. Use named inputs or the older argv array."
-            if name == "inspect"
-            else "Display a saved source to its owner in the private viewer. Use named fields or argv. Returns only a dispatch receipt."
-            if name == "owner_view"
-            else "Explicit scoped source operation. argv contains this tedd_sources subcommand's "
-            "flags, never --config or a command name."
+            else _COMMAND_DESCRIPTIONS.get(
+                name,
+                "Explicit scoped source operation. argv contains this tedd_sources subcommand's "
+                "flags, never --config or a command name.",
+            )
         )
         + (
             " Google access may open browser consent: the host discloses either selected-file "
             "drive.file access or an explicitly configured reusable drive.readonly connection. "
             "Folder access requires a direct user link."
-            if name in _COMMANDS and name != "lookup"
+            if name in _COMMANDS
+            and name
+            not in {
+                "lookup",
+                "list_google",
+                "intake_file",
+                "import_exports",
+            }
             else ""
         )
         + (
@@ -579,10 +839,11 @@ TOOLS: tuple[JsonObject, ...] = tuple(
             else ""
         )
         + (
-            " For standalone images, first use --review-only --image-unit N (1-based), inspect "
-            "the returned image, then acknowledge_review with its exact review_id. Request and "
-            "acknowledge detail before relying on small wording. Only then may a separately "
-            "authorized intake without review-only preserve the original. --owner-review uses "
+            " For standalone images, set review_only to true and image_unit to the unit's one-based "
+            "position. Inspect the returned image, then call acknowledge_review with its exact review_id. Review each "
+            "unit's full presentation and each available reconstruction before preservation. "
+            "Request and acknowledge detail before relying on small wording. Saving the original "
+            "requires a separately authorized intake with review_only omitted. owner_review uses "
             "the private human viewer; model acknowledgment cannot confirm owner-only review."
             if name == "intake_file"
             else ""
@@ -591,7 +852,7 @@ TOOLS: tuple[JsonObject, ...] = tuple(
         if name == "link_sources"
         else _HOOK_SCHEMA
         if name in _HOOKS
-        else _READ_SCHEMAS.get(name, _ARGV_SCHEMA),
+        else _NAMED_SCHEMAS.get(name, _ARGV_SCHEMA),
     }
     for name in ("begin_turn", "end_turn", "link_sources", *_COMMANDS)
 )
@@ -623,7 +884,10 @@ TOOLS += tuple(
 
 
 class SourceMcpServer(McpLifecycle):
-    """One bounded operation at a time; lifecycle hooks remain responsive."""
+    """Source MCP endpoint with separate worker slots for source calls and Google controls.
+
+    Lifecycle hooks run inline even while both slots are occupied.
+    """
 
     def __init__(
         self,
@@ -644,9 +908,17 @@ class SourceMcpServer(McpLifecycle):
         self._control_busy = threading.Lock()
 
     def close(self) -> None:
+        """Close the source lifecycle and cancel its active turns."""
         self.lifecycle.close()
 
     def receive_line(self, line: bytes, reply: Callable[[JsonObject], None]) -> None:
+        """Handle lifecycle hooks inline and run ordinary and Google control calls on workers.
+
+        Requests other than identified tool calls with object parameters go to the base
+        handler. The two Google control tools share one worker slot. Other non-hook tools
+        share a second slot. A call whose slot is busy returns ``capability_unavailable``
+        immediately. A worker releases its slot after its reply.
+        """
         try:
             request = decode_request_line(line)
         except McpProtocolError:
@@ -674,6 +946,16 @@ class SourceMcpServer(McpLifecycle):
             return
 
         def guarded_reply(response: JsonObject) -> None:
+            """Send a successful result only while the calling turn can still receive it.
+
+            A response that is not a successful result is sent unchanged. A successful one
+            is sent inside the turn's reservation: ``hold`` for a control tool, otherwise
+            ``delivery`` within the turn's local delivery hold when one is set. A string
+            ``review_id`` in the structured content is then marked as delivered in the
+            turn's review book. When the request metadata is missing, the turn is no longer
+            active or a hold refuses, an error result carrying that ``SourceArchiveError``
+            code is sent instead.
+            """
             result = response.get("result")
             if isinstance(result, dict) and not result.get("isError"):
                 try:
@@ -717,6 +999,34 @@ class SourceMcpServer(McpLifecycle):
         threading.Thread(target=run, name="tedd-source-operation", daemon=True).start()
 
     def _call_tool(self, request_id: str | int | None, params: JsonValue | None) -> JsonObject:
+        """Run one tool call and return its result message.
+
+        Lifecycle hooks go to the turn lifecycle. The two Google control tools need
+        empty arguments, a configured control callback and an active turn, and receive
+        an operation ID derived from the tool name and the transport's thread and call
+        IDs. Every other tool needs an active turn and first clears that turn's provider
+        and local delivery holds; ``acknowledge_review`` records the model's
+        acknowledgment of a delivered rendering, and the remaining tools call the
+        operation callback with their command name and ``command_arguments``.
+
+        A payload with ``png_base64`` must have status ``source_review`` or ``rendered``
+        and a PNG that matches ``png_sha256``; its ``review_id``, when present, must
+        name a rendering offered to the model with that PNG digest. The image is
+        returned as a separate content item and left out of the structured content.
+
+        Returns:
+            The result message. A ``SourceArchiveError`` raised on the way becomes an
+            error result whose status is the error code, for example ``scope_denied``
+            without an active turn, ``invalid_request`` for a command of an active turn
+            whose arguments are not an object, ``capability_unavailable`` for a control
+            tool that has arguments or no callback, and ``limit_exceeded`` when the
+            response with its image cannot be encoded.
+
+        Raises:
+            McpProtocolError: ``METHOD_NOT_FOUND`` when the tool name is not supported.
+                Protocol errors from the parameter checks and from ``result_message``
+                are raised unchanged.
+        """
         values = self._params(params)
         self._closed_protocol(values, {"name", "arguments"})
         name, arguments, metadata = (values.get(key) for key in ("name", "arguments", "_meta"))

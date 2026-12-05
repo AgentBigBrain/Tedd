@@ -28,6 +28,13 @@ SchemaTriggerDefinitions = tuple[tuple[str, str], ...]
 
 
 class StorePathAssessment(TypedDict):
+    """Result of inspecting whether a path is acceptable for a local v4 store.
+
+    ``safe`` is true only when ``reasons`` is empty. ``filesystem_type`` is
+    ``None`` when the type could not be detected. ``coordination_scope`` is the
+    fixed text ``same-machine-only``.
+    """
+
     path: str
     filesystem_type: str | None
     safe: bool
@@ -36,14 +43,26 @@ class StorePathAssessment(TypedDict):
 
 
 class OwnerCheck(Protocol):
+    """Call shape of a check for whether the current user owns a path or descriptor.
+
+    ``allow_root`` asks the check to accept system owners as well.
+    """
+
     def __call__(self, subject: SecuritySubject, *, allow_root: bool = False) -> bool: ...
 
 
 class ModeCheck(Protocol):
+    """Call shape of a check for whether any mode bit in ``mask`` is set.
+
+    The subject is a path or an open file descriptor.
+    """
+
     def __call__(self, subject: SecuritySubject, mask: int) -> bool: ...
 
 
 class StoreBuilder(Protocol):
+    """Call shape of the factory that wraps an open connection in a store object."""
+
     def __call__(
         self,
         path: Path,
@@ -55,6 +74,8 @@ class StoreBuilder(Protocol):
 
 
 class OpenStore(Protocol):
+    """Call shape of the function that opens the existing store at ``path``."""
+
     def __call__(
         self,
         path: str | Path,
@@ -65,6 +86,12 @@ class OpenStore(Protocol):
 
 
 class Connect(Protocol):
+    """Call shape of the function that opens an SQLite connection.
+
+    It covers the part of ``sqlite3.connect`` this module uses: a database path or
+    URI, a timeout in seconds and the ``uri`` flag.
+    """
+
     def __call__(
         self,
         database: str | Path,
@@ -75,6 +102,11 @@ class Connect(Protocol):
 
 
 class TemporaryFileFactory(Protocol):
+    """Call shape of the function that creates a temporary file, as ``mkstemp`` does.
+
+    It returns an open file descriptor and the path of the new file.
+    """
+
     def __call__(
         self,
         *,
@@ -148,6 +180,8 @@ class ConfigureConnection(Protocol):
 
 @dataclass(frozen=True)
 class MountDependencies:
+    """Callbacks ``mount_type`` uses to resolve a path and detect its filesystem."""
+
     nearest_existing_parent: Callable[[Path], Path]
     sys_platform_is_macos: Callable[[], bool]
     windows_volume_type: Callable[[Path], str | None]
@@ -155,6 +189,8 @@ class MountDependencies:
 
 @dataclass(frozen=True)
 class PathInspectionDependencies:
+    """Filesystem lists, path markers and checks that ``inspect_store_path`` needs."""
+
     network_fs_types: frozenset[str]
     cloud_path_markers: tuple[str, ...]
     is_link_or_reparse_point: Callable[[Path], bool]
@@ -167,6 +203,8 @@ class PathInspectionDependencies:
 
 @dataclass(frozen=True)
 class PrivateDirectoryDependencies:
+    """Checks, mode setter and error type that ``ensure_private_directory`` needs."""
+
     mode_has_any: ModeCheck
     owner_is_current_user: OwnerCheck
     set_private_path_mode: Callable[[Path, int], None]
@@ -175,12 +213,16 @@ class PrivateDirectoryDependencies:
 
 @dataclass(frozen=True)
 class StageDependencies:
+    """Callbacks ``stage_bytes`` uses to prepare the directory and set the file mode."""
+
     ensure_private_directory: Callable[[Path], None]
     set_private_path_mode: Callable[[Path, int], None]
 
 
 @dataclass(frozen=True)
 class AtomicDependencies:
+    """Callbacks ``atomic_bytes`` uses to stage, publish and sync one file."""
+
     stage_bytes: Callable[[Path, bytes, int], Path]
     publish_staged_file: PublishStagedFile
     fsync_parent: Callable[[Path], None]
@@ -188,6 +230,8 @@ class AtomicDependencies:
 
 @dataclass(frozen=True)
 class PublishedFileDependencies:
+    """Checks and error types that ``published_file_descriptor`` needs."""
+
     owner_is_current_user: OwnerCheck
     mode_has_any: ModeCheck
     concurrency_conflict_type: type[Exception]
@@ -196,6 +240,12 @@ class PublishedFileDependencies:
 
 @dataclass(frozen=True)
 class ReadPublishedDependencies:
+    """Descriptor opener and error types for the two verified published-file readers.
+
+    The readers are ``read_verified_published_bytes`` and
+    ``sha256_verified_published_file``.
+    """
+
     published_file_descriptor: Callable[[Path, PublishedIdentity], tuple[int, os.stat_result]]
     concurrency_conflict_type: type[Exception]
     validation_error_type: type[Exception]
@@ -203,6 +253,8 @@ class ReadPublishedDependencies:
 
 @dataclass(frozen=True)
 class DetectStoreDependencies:
+    """Header bytes, schema version and URI builder that ``detect_store`` needs."""
+
     sqlite_header: bytes
     schema_version: str
     sqlite_readonly_uri: Callable[[Path], str]
@@ -210,6 +262,8 @@ class DetectStoreDependencies:
 
 @dataclass(frozen=True)
 class PlanKeyStatDependencies:
+    """Ownership and mode checks, and the error type, for ``validate_plan_key_stat``."""
+
     owner_is_current_user: OwnerCheck
     mode_has_any: ModeCheck
     path_safety_error_type: type[Exception]
@@ -217,6 +271,8 @@ class PlanKeyStatDependencies:
 
 @dataclass(frozen=True)
 class ReadPlanKeyDependencies:
+    """Validation and decoding callbacks that ``read_private_plan_key`` needs."""
+
     validate_plan_key_stat: ValidatePlanKeyStat
     key_bytes: Callable[[bytes | str], bytes]
     path_safety_error_type: type[Exception]
@@ -224,6 +280,8 @@ class ReadPlanKeyDependencies:
 
 @dataclass(frozen=True)
 class PublishedPlanKeyDependencies:
+    """Retry policy and callbacks for ``read_private_plan_key_after_publication``."""
+
     retry_attempts: int
     retry_delay_seconds: float
     sleep: Callable[[float], None]
@@ -234,6 +292,8 @@ class PublishedPlanKeyDependencies:
 
 @dataclass(frozen=True)
 class LoadPlanKeyDependencies:
+    """Callbacks ``load_or_create_plan_key`` uses to read, write and compare keys."""
+
     key_path: Callable[[Path], Path]
     key_bytes: Callable[[bytes | str], bytes]
     b64encode: Callable[[bytes], str]
@@ -246,6 +306,8 @@ class LoadPlanKeyDependencies:
 
 @dataclass(frozen=True)
 class CreateStoreDependencies:
+    """Schema text, version numbers and callbacks that ``create_store`` needs."""
+
     assert_safe_path: Callable[[Path], Path]
     detect_store: Callable[[str | Path], str]
     ensure_private_directory: Callable[[Path], None]
@@ -268,6 +330,16 @@ class CreateStoreDependencies:
 
 @dataclass(frozen=True)
 class OpenStoreDependencies:
+    """Expected schema text, version numbers and callbacks that ``open_store`` needs.
+
+    The three trigger fields hold (name, SQL) pairs. ``legacy_trigger_sql`` and
+    ``record_revision_payloads_table_sql`` describe the exact schema a store at
+    ``previous_schema_user_version`` must have before it is upgraded.
+    ``upgrade_trigger_sql`` holds the triggers that upgrade creates.
+    ``required_trigger_sql`` holds the triggers a store at ``schema_user_version``
+    must have.
+    """
+
     assert_safe_path: Callable[[Path], Path]
     detect_store: Callable[[str | Path], str]
     owner_is_current_user: OwnerCheck
@@ -306,17 +378,20 @@ class StoreSession:
         self.plan_hmac_key = plan_hmac_key
 
     def close(self) -> None:
+        """Close the owned SQLite connection if it is still open."""
         if self._connection is not None:
             self._connection.close()
             self._connection = None
 
     def connection(self, *, closed_error_type: type[Exception]) -> sqlite3.Connection:
+        """Return the live connection or raise the supplied exception type after close."""
         if self._connection is None:
             raise closed_error_type("Store is closed")
         return self._connection
 
 
 def nearest_existing_parent(path: Path) -> Path:
+    """Return ``path`` when it exists, otherwise its closest existing ancestor."""
     candidate = path if path.exists() else path.parent
     while not candidate.exists() and candidate != candidate.parent:
         candidate = candidate.parent
@@ -324,6 +399,7 @@ def nearest_existing_parent(path: Path) -> Path:
 
 
 def sys_platform_is_macos() -> bool:
+    """Return whether the host reports ``Darwin``; false where ``os.uname`` is absent."""
     return os.uname().sysname == "Darwin" if hasattr(os, "uname") else False
 
 
@@ -381,6 +457,27 @@ def inspect_store_path(
     *,
     dependencies: PathInspectionDependencies,
 ) -> StorePathAssessment:
+    """Assess whether ``path`` is an acceptable place for a local v4 store.
+
+    Nothing is created or changed. The path is made absolute without resolving
+    links, and a reason is recorded for each of these findings:
+
+    - the path itself is a link or reparse point;
+    - a parent directory is one, unless on POSIX the link is owned by root and
+      its containing directory is not writable by group or others (only the first
+      such parent is reported);
+    - the path contains one of the cloud-sync folder markers;
+    - the filesystem type is a network type, or a ``fuse.`` type other than
+      ``fuse.apfs``;
+    - the path itself when it exists, otherwise its closest existing ancestor, is
+      not owned by the current user or a system owner;
+    - that same location is writable by group or others, unless on POSIX it is
+      owned by root and has the sticky bit;
+    - that same location cannot be inspected.
+
+    Returns:
+        An assessment whose ``safe`` is true only when no reason was recorded.
+    """
     lexical = Path(os.path.abspath(os.path.expanduser(str(path))))
     reasons: list[str] = []
     if dependencies.is_link_or_reparse_point(lexical):
@@ -441,6 +538,12 @@ def assert_safe_path(
     inspect_path: Callable[[str | Path], StorePathAssessment],
     path_safety_error_type: type[Exception],
 ) -> Path:
+    """Return the absolute form of ``path`` after it passes the path inspection.
+
+    Raises:
+        path_safety_error_type: When the inspection reports the path as unsafe;
+            the message lists its reasons.
+    """
     assessment = inspect_path(path)
     if not assessment["safe"]:
         raise path_safety_error_type("; ".join(assessment["reasons"]))
@@ -452,6 +555,17 @@ def ensure_private_directory(
     *,
     dependencies: PrivateDirectoryDependencies,
 ) -> None:
+    """Create ``path`` as a private directory, or check that an existing one is.
+
+    A missing directory is created, along with any missing parents, and is then
+    made private through the ``set_private_path_mode`` callback. An existing
+    directory is checked and left unchanged.
+
+    Raises:
+        dependencies.path_safety_error_type: When ``path`` exists and is not a
+            directory, is not owned by the current user, or grants any group or
+            other permission.
+    """
     if path.exists():
         if not path.is_dir():
             raise dependencies.path_safety_error_type(f"Expected a directory: {path}")
@@ -473,6 +587,14 @@ def stage_bytes(
     *,
     dependencies: StageDependencies,
 ) -> Path:
+    """Write ``content`` to a new synced temporary file beside ``path`` and return it.
+
+    The parent directory is prepared by the ``ensure_private_directory`` callback.
+    The temporary file's name starts with a dot followed by the name of ``path``.
+    It is given ``mode`` through the ``set_private_path_mode`` callback and synced
+    again. Publishing or deleting the file is left to the caller; it is removed
+    here only when a step fails.
+    """
     dependencies.ensure_private_directory(path.parent)
     descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     temp_path = Path(temporary)
@@ -499,6 +621,16 @@ def atomic_bytes(
     overwrite: bool = True,
     dependencies: AtomicDependencies,
 ) -> None:
+    """Write ``content`` to ``path`` by staging a private file and publishing it.
+
+    The parent directory is synced after publication. The staged file is removed
+    afterwards if it still exists, whether or not publication succeeded.
+
+    Args:
+        mode: Mode given to the staged file.
+        overwrite: Whether an existing ``path`` may be replaced; handed to the
+            publish callback.
+    """
     temp_path = dependencies.stage_bytes(path, content, mode)
     try:
         dependencies.publish_staged_file(temp_path, path, overwrite=overwrite)
@@ -514,6 +646,19 @@ def published_file_descriptor(
     *,
     dependencies: PublishedFileDependencies,
 ) -> tuple[int, os.stat_result]:
+    """Open a published file read-only and return its descriptor and stat result.
+
+    Where the platform has ``O_NOFOLLOW``, a symlink at ``path`` is not followed.
+    The caller must close the returned descriptor; it is closed here when a check
+    fails.
+
+    Raises:
+        dependencies.concurrency_conflict_type: When the path is not a regular
+            file or its device and inode differ from ``expected_identity``.
+        dependencies.path_safety_error_type: When the file is not owned by the
+            current user, grants any group or other permission, or does not have
+            exactly one hard link.
+    """
     flags = (
         os.O_RDONLY
         | getattr(os, "O_BINARY", 0)
@@ -556,6 +701,20 @@ def read_verified_published_bytes(
     maximum_bytes: int,
     dependencies: ReadPublishedDependencies,
 ) -> bytes:
+    """Return the bytes of a published file after checking its identity.
+
+    The file is opened through the ``published_file_descriptor`` callback and must
+    keep the same device, inode, size and modification time while it is read.
+
+    Args:
+        maximum_bytes: Largest file size accepted.
+
+    Raises:
+        dependencies.validation_error_type: When the file is larger than
+            ``maximum_bytes``.
+        dependencies.concurrency_conflict_type: When the file changed while it was
+            being read.
+    """
     descriptor, before = dependencies.published_file_descriptor(path, expected_identity)
     try:
         if before.st_size > maximum_bytes:
@@ -601,6 +760,15 @@ def sha256_verified_published_file(
     *,
     dependencies: ReadPublishedDependencies,
 ) -> tuple[str, int]:
+    """Return the SHA-256 hex digest and the size in bytes of a published file.
+
+    The file is opened through the ``published_file_descriptor`` callback and must
+    keep the same device, inode, size and modification time while it is hashed.
+
+    Raises:
+        dependencies.concurrency_conflict_type: When the file changed while it was
+            being hashed.
+    """
     descriptor, before = dependencies.published_file_descriptor(path, expected_identity)
     digest = hashlib.sha256()
     try:
@@ -634,6 +802,19 @@ def detect_store(
     *,
     dependencies: DetectStoreDependencies,
 ) -> str:
+    """Return which kind of store file is at ``path``.
+
+    The file is only read; an SQLite file is opened through the read-only URI
+    callback.
+
+    Returns:
+        ``missing`` when nothing exists at the path. ``sqlite_v4`` for an SQLite
+        file whose ``graph_state`` row carries the expected schema version.
+        ``sqlite_other`` for any other SQLite file, including one that cannot be
+        queried. ``json_v3`` for a file that contains a ``schema_version`` key
+        with the value ``v3``, and ``json_other`` for one that contains the key
+        with another value. ``unknown`` for anything else, including a directory.
+    """
     candidate = Path(path).expanduser()
     if not candidate.exists():
         return "missing"
@@ -666,6 +847,7 @@ def detect_store(
 
 
 def key_path(store_path: Path) -> Path:
+    """Return the plan key file path for a store: the store name plus ``.plan.key``."""
     return store_path.with_name(f"{store_path.name}.plan.key")
 
 
@@ -677,6 +859,20 @@ def validate_plan_key_stat(
     allow_publication_link: bool = False,
     dependencies: PlanKeyStatDependencies,
 ) -> None:
+    """Refuse a plan key file that is not a small, private regular file.
+
+    Ownership and permissions are checked on ``descriptor`` when one is given and
+    on the path otherwise.
+
+    Args:
+        allow_publication_link: Also accept exactly two hard links.
+
+    Raises:
+        dependencies.path_safety_error_type: When the file is not a regular file,
+            is not owned by the current user, grants any group or other
+            permission, has a hard-link count that is not accepted, or is larger
+            than 4,096 bytes.
+    """
     if not stat.S_ISREG(key_stat.st_mode):
         raise dependencies.path_safety_error_type(
             f"Plan key must be a regular file: {key_path_value}"
@@ -705,6 +901,15 @@ def read_private_plan_key(
     *,
     dependencies: ReadPlanKeyDependencies,
 ) -> bytes:
+    """Read and decode the plan key from its private key file.
+
+    The file is checked with the ``validate_plan_key_stat`` callback before and
+    after it is opened, and both checks must see the same device and inode.
+
+    Raises:
+        dependencies.path_safety_error_type: When the file changed between the
+            two checks, holds more than 4,096 bytes, or is not ASCII.
+    """
     entry_stat = key_path_value.lstat()
     dependencies.validate_plan_key_stat(key_path_value, entry_stat)
     flags = (
@@ -745,6 +950,17 @@ def read_private_plan_key_after_publication(
     *,
     dependencies: PublishedPlanKeyDependencies,
 ) -> bytes:
+    """Read the plan key, retrying while the key file still has a second hard link.
+
+    A refused read is retried, after ``retry_delay_seconds``, only when the key
+    file otherwise passes validation and has exactly two hard links. Any other
+    refusal is raised at once.
+
+    Raises:
+        dependencies.path_safety_error_type: The refusal of the read itself, or a
+            separate error when the file still has two hard links after
+            ``retry_attempts`` reads.
+    """
     last_error: Exception | None = None
     for attempt in range(dependencies.retry_attempts):
         try:
@@ -777,6 +993,18 @@ def connection_pragmas(
     busy_timeout_ms: int,
     store_format_error_type: type[Exception],
 ) -> None:
+    """Apply the store's SQLite settings to a newly opened connection.
+
+    Every connection gets foreign keys on, the busy timeout, in-memory temporary
+    storage and a 64 MiB page cache. A read-only connection is then set to
+    ``query_only`` and nothing else. A writable connection is switched to WAL mode
+    when ``wal`` is true and gets ``synchronous=FULL``, ``secure_delete=ON`` and a
+    64 MiB journal size limit.
+
+    Raises:
+        store_format_error_type: When SQLite does not report WAL mode after the
+            switch.
+    """
     connection.execute("PRAGMA foreign_keys=ON")
     connection.execute(f"PRAGMA busy_timeout={busy_timeout_ms}")
     connection.execute("PRAGMA temp_store=MEMORY")
@@ -800,6 +1028,22 @@ def load_or_create_plan_key(
     create: bool,
     dependencies: LoadPlanKeyDependencies,
 ) -> bytes | None:
+    """Return the store's plan key, reading or creating its private key file.
+
+    With ``supplied``, the decoded key is returned. When ``create`` is true and no
+    key file exists, the key is written without overwriting. A key file that
+    exists at that point must hold the same key.
+
+    Without ``supplied``, an existing key file is read. When there is none, the
+    result is ``None`` if ``create`` is false; otherwise a new 32-byte key is
+    written without overwriting and returned. When another writer creates the
+    file first, the key from that file is returned.
+
+    Raises:
+        dependencies.path_safety_error_type: When the supplied key differs from
+            the key file, or when the file holds a different key right after this
+            call created it.
+    """
     key_path_value = dependencies.key_path(store_path)
     try:
         key_path_value.lstat()
@@ -853,6 +1097,26 @@ def create_store(
     plan_hmac_key: bytes | str | None,
     dependencies: CreateStoreDependencies,
 ) -> object:
+    """Create an empty v4 store at ``path`` and return it opened for writing.
+
+    The path is checked with the ``assert_safe_path`` callback. The database is
+    built in a temporary file in the target directory (the schema, and one
+    ``graph_state`` row with a new store ID, generation 1 and watermark 0),
+    checked with ``quick_check``, made private, synced and published without
+    overwriting. The plan key file is then loaded or created and the store is
+    opened through the ``open_store`` callback. The temporary file is removed when
+    a step fails; a failure after publication leaves the published store file in
+    place.
+
+    Args:
+        plan_hmac_key: Key to keep in the plan key file. With ``None``, an
+            existing key file is used or a new key is generated.
+
+    Raises:
+        FileExistsError: When something already exists at ``path``.
+        dependencies.validation_error_type: When the new database fails
+            ``quick_check``.
+    """
     store_path = dependencies.assert_safe_path(Path(path))
     if dependencies.detect_store(store_path) != "missing":
         raise FileExistsError(store_path)
@@ -933,6 +1197,10 @@ def _validate_append_only_triggers(
     connection: sqlite3.Connection,
     dependencies: OpenStoreDependencies,
 ) -> None:
+    """Check each required trigger against its canonical SQL before accepting the store.
+
+    Raise the configured store-format error for a missing or incompatible trigger.
+    """
     for name, expected_sql in dependencies.required_trigger_sql:
         observed_sql = _schema_object_sql(
             connection,
@@ -977,6 +1245,21 @@ def _upgrade_append_only_schema(
     readonly: bool,
     dependencies: OpenStoreDependencies,
 ) -> None:
+    """Check the append-only triggers, adding them once to a previous-version store.
+
+    A store already at ``schema_user_version`` only has its required triggers
+    compared with the expected SQL. A store at ``previous_schema_user_version`` is
+    upgraded in one immediate transaction. The payload table and legacy triggers
+    must match their canonical SQL, and all upgrade triggers must be absent.
+    The upgrade creates those triggers and advances the user version.
+
+    Raises:
+        dependencies.store_format_error_type: When the user version is neither of
+            the two supported values; when a previous-version store is opened
+            read-only; when the schema is not the exact legacy one; when a
+            required trigger is missing or differs; or when SQLite fails during
+            the upgrade, in which case the transaction is rolled back.
+    """
     user_version = int(connection.execute("PRAGMA user_version").fetchone()[0])
     if user_version == dependencies.schema_user_version:
         _validate_append_only_triggers(connection, dependencies)
@@ -1040,6 +1323,26 @@ def open_store(
     plan_hmac_key: bytes | str | None,
     dependencies: OpenStoreDependencies,
 ) -> object:
+    """Open the existing v4 store at ``path`` and return the built store object.
+
+    The path must pass the ``assert_safe_path`` callback, hold a v4 store, be
+    owned by the current user and grant no group or other permission. A read-only
+    open uses the read-only URI. A writable open requires the file to exist,
+    enables WAL, adds the append-only triggers to a store at the previous schema
+    user version, and creates the plan key file when it is missing. The
+    connection is closed when a step after connecting fails.
+
+    Returns:
+        The object built by ``dependencies.build_store``. Its plan key is ``None``
+        when a read-only open is given no key and the store has no key file.
+
+    Raises:
+        dependencies.store_format_error_type: When the file is not a v4 store,
+            when its ``graph_state`` row is missing or has another schema version,
+            or when its user version or append-only triggers are not acceptable.
+        dependencies.path_safety_error_type: When the store file is not owned by
+            the current user or grants any group or other permission.
+    """
     store_path = dependencies.assert_safe_path(Path(path))
     detected = dependencies.detect_store(store_path)
     if detected != "sqlite_v4":

@@ -21,6 +21,13 @@ JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
 
 
 class GraphState(TypedDict):
+    """The store's singleton state row: identity, watermark and journal hashes.
+
+    ``watermark`` is the committed watermark and ``journal_head_hash`` the entry
+    hash at that watermark. The journal anchor fields give the watermark and entry
+    hash that the first stored mutation must follow.
+    """
+
     schema_version: str
     store_id: str
     generation: int
@@ -33,6 +40,8 @@ class GraphState(TypedDict):
 
 
 class CurrentRevision(TypedDict):
+    """Current revision number, payload hash and last watermark of one record."""
+
     record_id: str
     collection: str
     revision: int
@@ -41,6 +50,14 @@ class CurrentRevision(TypedDict):
 
 
 class RecordSnapshot(TypedDict):
+    """One revision of a record together with its payload, when that is still stored.
+
+    ``payload_available`` is false, and ``payload`` is ``None``, when the revision
+    has no stored payload row. ``watermark`` is the record's last watermark in a
+    snapshot of the current revision and the revision's own watermark in a
+    snapshot of a requested revision.
+    """
+
     record_id: str
     collection: str
     revision: int
@@ -71,6 +88,13 @@ class HistoryEntry(TypedDict):
 
 
 class HistoryResult(TypedDict):
+    """One page of a record's revision history, newest first.
+
+    ``next_before_revision`` is the lowest revision on the page when ``has_more``
+    is true, to be passed as ``before_revision`` for the next page; otherwise it
+    is ``None``.
+    """
+
     record_id: str
     history: list[HistoryEntry]
     has_more: bool
@@ -91,6 +115,14 @@ class ScopedRecordSnapshot(RecordSnapshot, total=False):
 
 
 class ScopedSearchResult(TypedDict):
+    """Result of a search limited to the records one subscription may read.
+
+    ``match_mode`` is ``all_terms`` or ``any_terms`` and names the pass that
+    produced ``results``. ``considered_terms`` lists the query terms that pass
+    used, with a trailing star on prefixes. ``truncated`` is true when more
+    eligible matches exist than the limit allowed.
+    """
+
     subscription_id: str
     query: str
     watermark: int
@@ -149,6 +181,12 @@ def state(
     *,
     dependencies: QueryDependencies,
 ) -> GraphState:
+    """Return the store's singleton graph state.
+
+    Raises:
+        dependencies.store_format_error_type: When the ``graph_state`` row is
+            missing.
+    """
     row = connection.execute("SELECT * FROM graph_state WHERE singleton=1").fetchone()
     if row is None:
         raise dependencies.store_format_error_type("Missing graph_state singleton")
@@ -171,6 +209,13 @@ def current_revisions(
     *,
     dependencies: QueryDependencies,
 ) -> dict[str, CurrentRevision | None]:
+    """Map each record ID to its current revision, or to ``None`` when it is unknown.
+
+    The result has one key per distinct ID, in the order the IDs were first given.
+
+    Raises:
+        ValueError: When more than 2,000 distinct IDs are given.
+    """
     ids = list(dict.fromkeys(dependencies.valid_record_id(item) for item in record_ids))
     if len(ids) > 2_000:
         raise ValueError("current_revisions is bounded to 2,000 record IDs")
@@ -201,6 +246,11 @@ def get_record(
     *,
     dependencies: QueryDependencies,
 ) -> RecordSnapshot:
+    """Return one record at its current revision, or at ``revision`` when given.
+
+    Raises:
+        KeyError: When the record, or the requested revision of it, does not exist.
+    """
     record_id = dependencies.valid_record_id(record_id)
     if revision is None:
         row = connection.execute(
@@ -239,6 +289,14 @@ def get_records(
     *,
     dependencies: QueryDependencies,
 ) -> list[RecordSnapshot]:
+    """Return current snapshots of the given records, skipping IDs that do not exist.
+
+    Duplicate IDs are dropped and the result keeps the order in which the IDs were
+    first given.
+
+    Raises:
+        ValueError: When more than 2,000 distinct IDs are given.
+    """
     ids = list(dict.fromkeys(dependencies.valid_record_id(item) for item in record_ids))
     if len(ids) > 2_000:
         raise ValueError("get_records is bounded to 2,000 record IDs")
@@ -269,6 +327,18 @@ def history(
     before_revision: int | None = None,
     dependencies: QueryDependencies,
 ) -> HistoryResult:
+    """Return one page of a record's revisions, newest first.
+
+    Args:
+        limit: Clamped to the range 1 to ``dependencies.max_history_limit``.
+        before_revision: Return only revisions lower than this one.
+
+    Returns:
+        A page whose ``has_more`` is true when older revisions remain. Each entry's
+        ``producer`` holds only the IDs that were recorded, and its ``payload`` is
+        ``None`` when the payload is no longer stored. An unknown record ID yields
+        an empty ``history`` rather than an error.
+    """
     record_id = dependencies.valid_record_id(record_id)
     limit = max(1, min(int(limit), dependencies.max_history_limit))
     clauses = ["h.record_id=?"]
@@ -339,6 +409,19 @@ def find_entities(
     records_loader: RecordsLoader,
     dependencies: QueryDependencies,
 ) -> list[RecordSnapshot]:
+    """Return the entities found by identity key or by alias name.
+
+    Each identity key (``scheme``, ``value`` and an optional ``namespace``) is
+    looked up exactly. Its namespace falls back to ``namespace`` and then to
+    ``global``, and its value is case-folded when the scheme's normalization is
+    ``casefold``. ``names`` are matched against normalized alias labels, within
+    ``namespace`` when one is given. The IDs from both lookups are merged, sorted
+    and cut to ``limit`` before the records are loaded; ``entity_type`` is applied
+    after that cut.
+
+    Args:
+        limit: Clamped to the range 1 to 500. It also caps the alias lookup.
+    """
     limit = max(1, min(int(limit), 500))
     ids: set[str] = set()
     for item in identity_keys:
@@ -390,6 +473,10 @@ def find_entities(
 
 
 def _reference_targets(target_ids: Iterable[str], dependencies: QueryDependencies) -> list[str]:
+    """Validate and deduplicate target IDs in input order before querying references.
+
+    Raise ValueError if more than 500 distinct target IDs remain.
+    """
     targets = list(dict.fromkeys(dependencies.valid_record_id(item) for item in target_ids))
     if len(targets) > 500:
         raise ValueError("Reference queries are bounded to 500 targets")
@@ -405,6 +492,22 @@ def records_referencing(
     records_loader: RecordsLoader,
     dependencies: QueryDependencies,
 ) -> list[RecordSnapshot]:
+    """Return records whose current revision references any of the target records.
+
+    Results are ordered by last watermark, newest first, then by record ID.
+
+    Args:
+        ref_kinds: When it names at least one kind, only references of those kinds
+            count.
+        limit: Clamped to the range 1 to 2,000. Matches beyond it are left out and
+            the result does not say so.
+
+    Returns:
+        An empty list when no target ID is given.
+
+    Raises:
+        ValueError: When more than 500 distinct target IDs are given.
+    """
     targets = _reference_targets(target_ids, dependencies)
     if not targets:
         return []
@@ -452,6 +555,18 @@ def find_claim_surfaces(
     records_loader: RecordsLoader,
     dependencies: QueryDependencies,
 ) -> list[RecordSnapshot]:
+    """Return claim surfaces that match every given predicate, ordered by surface ID.
+
+    ``family`` and ``key`` are normalized before comparison. When ``subject_ids``
+    is given, the hash of the sorted IDs replaces ``subject_signature``.
+
+    Args:
+        limit: Clamped to the range 1 to 500.
+
+    Raises:
+        ValueError: When none of ``surface_id``, ``family``, ``key``,
+            ``subject_signature`` and ``subject_ids`` is given.
+    """
     clauses: list[str] = []
     parameters: list[object] = []
     if surface_id:
@@ -491,6 +606,21 @@ def current_claims(
     limit: int = 500,
     dependencies: QueryDependencies,
 ) -> list[RecordSnapshot]:
+    """Return the current claims registered for the given claim surfaces.
+
+    Only claims listed in ``claim_current_registry`` whose record lifecycle is
+    ``current`` are returned, ordered by last watermark, newest first, then by
+    record ID.
+
+    Args:
+        limit: Clamped to the range 1 to 2,000.
+
+    Returns:
+        An empty list when no surface ID is given.
+
+    Raises:
+        ValueError: When more than 500 distinct surface IDs are given.
+    """
     surfaces = sorted({dependencies.valid_record_id(item) for item in surface_ids})
     if not surfaces:
         return []
@@ -526,6 +656,14 @@ def semantic_key_owner(
     *,
     dependencies: QueryDependencies,
 ) -> str | None:
+    """Return the ID of the record that owns a semantic key, or ``None`` if unowned.
+
+    The key is looked up by its hash within ``collection`` and the normalized
+    ``key_kind``; a kind that normalizes to nothing is treated as ``semantic``.
+
+    Raises:
+        ValueError: When ``collection`` is not a known collection.
+    """
     if collection not in dependencies.collection_set:
         raise ValueError(f"Unknown collection: {collection}")
     row = connection.execute(
@@ -552,7 +690,7 @@ _PARTIAL_MATCH_STOP_WORDS = frozenset(
 
 
 def _partial_match_terms(terms: Sequence[str]) -> list[str]:
-    """Terms worth ranking on: prefixes, multi-token literals and non-function words."""
+    """Keep explicit prefixes and literals longer than one character outside the stop list."""
 
     kept: list[str] = []
     for term in terms:
@@ -730,6 +868,24 @@ def search(
     watermark_loader: Callable[[], int],
     dependencies: QueryDependencies,
 ) -> SearchResult:
+    """Return current records ranked by full-text relevance to ``query``.
+
+    A record whose ID equals the query comes first. The other results contain at
+    least one of the first 32 query tokens of two or more characters and are
+    ordered by BM25 rank. ``collections`` and ``subject_ids`` restrict both the
+    exact match and the ranked matches; a subject restricts the results to records
+    whose current revision references it. This function applies no sensitivity or
+    lifecycle filter.
+
+    Args:
+        limit: Clamped to the range 1 to 100.
+
+    Raises:
+        ValueError: When the query is empty after normalization, when a collection
+            is unknown, or when more than 500 distinct subject IDs are given.
+        dependencies.validation_error_type: When the full-text query fails with an
+            SQLite operational error.
+    """
     query = dependencies.normalize_space(query)
     if not query:
         raise ValueError("Search query is required")

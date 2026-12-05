@@ -47,6 +47,18 @@ class ReviewRendering:
     view: str = "presentation"
 
     def __post_init__(self) -> None:
+        """Validate the source identifiers, audience and pixel coverage of a review receipt.
+
+        An overview must fit the oriented original and match its rounded aspect ratio.
+        A detail uses zero-based, right- and bottom-exclusive coordinates and must
+        cover exactly one output pixel per original pixel within its rectangle.
+
+        Raises:
+            SourceArchiveError: ``scope_denied`` for an unknown audience, unit ID format
+                or view. An original over 128 million pixels or a mismatch between crop
+                and output dimensions raises ``limit_exceeded``. Malformed hashes,
+                invalid dimensions, orientation, overview or crop bounds raise ``source_corrupt``.
+        """
         for checksum in (self.scope_key, self.source_key, self.original_sha256, self.png_sha256):
             sha256(checksum)
         if (
@@ -88,6 +100,7 @@ class ReviewRendering:
 
     @property
     def oriented_size(self) -> tuple[int, int]:
+        """Return the original pixel dimensions after applying the orientation's axis swap."""
         if self.orientation >= 5:
             return self.original_size[1], self.original_size[0]
         return self.original_size
@@ -127,10 +140,12 @@ class ReviewBook:
         self._lock = threading.RLock()
 
     def _active(self) -> None:
+        """Raise SourceArchiveError with ``scope_denied`` after the turn closes."""
         if self._closed:
             raise SourceArchiveError("scope_denied")
 
     def _entry(self, token: str) -> _ReviewEntry:
+        """Return a live receipt or raise SourceArchiveError with ``scope_denied``."""
         self._active()
         if not isinstance(token, str) or re.fullmatch(r"[a-f0-9]{32}", token) is None:
             raise SourceArchiveError("scope_denied")
@@ -140,6 +155,12 @@ class ReviewBook:
         return entry
 
     def offer(self, rendering: ReviewRendering) -> str:
+        """Register a pending rendering and return its turn-local review token.
+
+        Raises:
+            SourceArchiveError: ``limit_exceeded`` when the book is full, ``scope_denied``
+                when closed, or ``source_unavailable`` on a token collision.
+        """
         with self._lock:
             self._active()
             if not isinstance(rendering, ReviewRendering):
@@ -153,6 +174,7 @@ class ReviewBook:
             return token
 
     def delivered(self, token: str) -> None:
+        """Mark an offered token as delivered after its transport or viewer succeeds."""
         with self._lock:
             self._entry(token).delivered = True
 
@@ -165,6 +187,12 @@ class ReviewBook:
             return rendering
 
     def acknowledge(self, token: str, *, audience: str) -> ReviewRendering:
+        """Record acknowledgment of a delivered rendering and return it.
+
+        Raises:
+            SourceArchiveError: ``scope_denied`` for an unknown or retired token, an
+                undelivered rendering, or an audience different from the one offered.
+        """
         with self._lock:
             entry = self._entry(token)
             if not entry.delivered or entry.rendering.audience != audience:
@@ -173,6 +201,7 @@ class ReviewBook:
             return entry.rendering
 
     def acknowledged(self, rendering: ReviewRendering) -> tuple[ReviewRendering, ...]:
+        """Return distinct acknowledged renderings with the same source and audience binding."""
         with self._lock:
             self._active()
             return tuple(
@@ -184,6 +213,11 @@ class ReviewBook:
             )
 
     def covers(self, rendering: ReviewRendering) -> bool:
+        """Return whether one acknowledged view covers the requested rendering.
+
+        An overview requires an exact match. A detail must fit within one previously
+        acknowledged detail rectangle with the same binding.
+        """
         for reviewed in self.acknowledged(rendering):
             if rendering.rectangle is None:
                 if rendering == reviewed:
@@ -196,6 +230,7 @@ class ReviewBook:
         return False
 
     def close(self) -> None:
+        """Discard all receipts and close the book to further review operations."""
         with self._lock:
             self._closed = True
             self._entries.clear()
@@ -216,6 +251,13 @@ class SourceProgress:
     memory_id: str | None = None
 
     def __post_init__(self) -> None:
+        """Require stage-appropriate references before reporting capture progress.
+
+        Only preserved and bound stages carry a source reference. Only a bound stage
+        carries a memory ID, which must pass identifier validation. An unknown stage,
+        reason or inconsistent field combination raises SourceArchiveError with
+        ``source_corrupt``.
+        """
         if self.stage not in ("acquired", "decoded", "rendered", "reviewed", "preserved", "bound"):
             raise SourceArchiveError()
         if self.reason not in (
@@ -240,4 +282,5 @@ class SourceProgress:
             identifier(self.memory_id)
 
     def as_dict(self) -> dict[str, object]:
+        """Return progress fields for a response, omitting fields whose value is None."""
         return {key: value for key, value in asdict(self).items() if value is not None}

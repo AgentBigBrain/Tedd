@@ -1,4 +1,9 @@
-"""Projection and migration command handlers for legacy and v4 stores."""
+"""Build CLI responses for projection, legacy migration and upgrades to the SQLite store.
+
+The dispatcher chooses the handler and supplies the store, configuration and bindings.
+Use ``project_response`` or ``v4_project_response`` for a vault projection,
+``migrate_response`` for the legacy format and ``v4_upgrade_response`` for an upgrade.
+"""
 
 from __future__ import annotations
 
@@ -33,6 +38,14 @@ def v4_upgrade_response(
     dependencies: LegacyDispatchDependencies,
     recovery_source: Path | None = None,
 ) -> CommandResponse:
+    """Run the ``upgrade-v4`` command through the v4 bindings and wrap its result.
+
+    Without ``recovery_source`` the version-3 JSON graph at ``store_path`` is the
+    source and the target is ``graph.sqlite3`` beside it, passed through
+    ``dependencies.secure_state_path``. With ``recovery_source`` that file is the
+    source and ``store_path`` itself is the target. ``bindings.handle_command`` does
+    the work with ``bindings.upgrade`` as the upgrade handler.
+    """
     source_path = recovery_source or store_path
     target_path = (
         store_path
@@ -65,6 +78,12 @@ def v4_project_response(
     bindings: V4Bindings,
     dependencies: LegacyDispatchDependencies,
 ) -> CommandResponse:
+    """Project a v4 store into the configured Obsidian vault and wrap the result.
+
+    The vault and root name come from ``dependencies.resolve_projection``. The
+    manifest key and root ID come from the configuration; an empty root ID is passed
+    as ``None``. ``bindings.project`` writes the projection.
+    """
     vault, root_name = dependencies.resolve_projection(args, config)
     result = bindings.project(
         store_path,
@@ -85,6 +104,15 @@ def project_response(
     store_path: Path,
     dependencies: LegacyDispatchDependencies,
 ) -> CommandResponse:
+    """Project the legacy JSON store into the configured vault and wrap the result.
+
+    The vault and root name come from ``dependencies.resolve_projection`` and the
+    projection is written by ``dependencies.project_latest_from_store``.
+
+    Raises:
+        ValueError: When ``store_path`` is not an existing file; the message says a
+            projection is not replaced with an empty graph.
+    """
     if not store_path.is_file():
         raise ValueError(
             f"Canonical store does not exist: {store_path}. Refusing to replace a "
@@ -110,6 +138,32 @@ def migrate_response(
     store_path: Path,
     dependencies: LegacyDispatchDependencies,
 ) -> CommandResponse:
+    """Review or apply the schema migration of a legacy JSON store.
+
+    Runs under the store lock. A store already at the current schema version is
+    validated and reported with status ``already_current``. A store at a legacy
+    schema version is migrated in memory and validated. With ``--dry-run`` the plan
+    is reported with status ``would_migrate``. Taking the lock can create its
+    file. The dry run leaves the graph in place and creates no migration backup.
+
+    Without ``--dry-run`` the caller must pass the ``canonical_sha256`` and
+    ``migration_fingerprint`` of a prior dry run as ``--expect-sha256`` and
+    ``--expect-migration-fingerprint``. The original bytes are then written to the
+    path from ``dependencies.migration_backup_path`` (an existing backup with the
+    same bytes is kept), a ``migrate_schema`` journal entry is added, the graph is
+    validated again and saved, and the status is ``migrated``.
+
+    After a committed migration the recall index is refreshed; a failure there is
+    returned as an index result with status ``degraded`` and does not fail the
+    command. Then ``dependencies.maybe_project_latest`` runs the optional projection.
+
+    Raises:
+        ValueError: When the store file is missing or is not a JSON object, the
+            schema version is unsupported, the migrated graph fails validation, an
+            expected value is missing or does not match, a backup with different
+            contents exists, or the projection fails after the migration was
+            committed.
+    """
     if not store_path.is_file():
         raise ValueError(f"Canonical store does not exist: {store_path}")
     with dependencies.store_lock(store_path, args.lock_timeout):

@@ -1,4 +1,21 @@
-"""Desktop PKCE sign-in; optional OS-protected reuse for trusted linked resources."""
+"""Desktop PKCE sign-in; optional OS-protected reuse for trusted linked resources.
+
+``sign_in`` runs Google's OAuth flow for a desktop client and returns a
+``GoogleSourceSession``. It serves a permission review page from a loopback HTTP
+server on 127.0.0.1, opens it in the browser, redirects to Google only after the
+owner continues, waits up to five minutes for one state-bound callback,
+exchanges the code with the PKCE verifier and checks that the signed-in account
+is the requested one.
+
+Without a ``CredentialStore`` it requests ``drive.file`` for one file chosen in
+Google's picker and keeps the bearer in memory. With one it requests
+``drive.readonly`` with offline access for file and folder IDs the caller names,
+hands the refresh token to ``GoogleConnection`` under ``credential_key``, and
+uses a saved token in place of the browser flow.
+
+The module reads no source content and writes nothing to the graph or archive.
+``decode_client`` and ``credential_key`` are its other entry points.
+"""
 
 from __future__ import annotations
 
@@ -51,6 +68,18 @@ class DesktopClient:
 
 
 def decode_client(value: object) -> DesktopClient:
+    """Read a desktop OAuth client from Google's client-secret JSON object.
+
+    The object must hold an ``installed`` section with a ``client_id`` ending in
+    ``.apps.googleusercontent.com``, one of Google's two authorization URLs as
+    ``auth_uri`` and ``https://oauth2.googleapis.com/token`` as ``token_uri``. A
+    missing ``client_secret`` becomes an empty string; one over 4096 characters is
+    refused.
+
+    Raises:
+        SourceArchiveError: ``capability_unavailable`` when the object does not
+            have that form.
+    """
     installed = value.get("installed") if isinstance(value, dict) else None
     if not isinstance(installed, dict):
         raise SourceArchiveError("capability_unavailable")
@@ -80,6 +109,18 @@ def authorization_url(
     *,
     persistent: bool = False,
 ) -> str:
+    """Build the Google consent URL for the loopback PKCE code flow.
+
+    The URL asks for a code, redirected to ``http://127.0.0.1:<port>/oauth/callback``,
+    with the given state, an S256 challenge, a forced consent prompt, ``account`` as
+    login hint and incremental scopes switched off. Nothing is validated or sent.
+
+    Args:
+        persistent: When false, request ``drive.file`` with online access and
+            Google's picker for a single document, spreadsheet or presentation
+            (no folders). When true, request ``drive.readonly`` with offline
+            access and no picker.
+    """
     query = {
         "client_id": client.client_id,
         "redirect_uri": f"http://127.0.0.1:{port}/oauth/callback",
@@ -107,6 +148,16 @@ def authorization_url(
 
 
 def callback_result(target: str, state: str, *, persistent: bool = False) -> tuple[str, str]:
+    """Validate the OAuth callback and return its code and selected file ID.
+
+    Check the callback path, state and granted scope. File selection requires one
+    valid file ID. Persistent access returns an empty ID.
+
+    Raises:
+        SourceArchiveError: ``scope_denied`` for an invalid selection, state or scope,
+            a provider error, or a missing or oversized code.
+        ValueError: If the URL cannot be parsed or the query has more than 12 fields.
+    """
     url = urlsplit(target)
     if len(target) > 16384 or url.path != "/oauth/callback" or url.netloc or url.fragment:
         raise SourceArchiveError("scope_denied")
@@ -132,6 +183,12 @@ def callback_result(target: str, state: str, *, persistent: bool = False) -> tup
 
 
 def verified_identity(value: Mapping[str, object], account: str) -> str:
+    """Return the signed-in Google principal for the configured account.
+
+    Require Drive to mark the user as its own, match the email case-insensitively
+    and supply a valid permission ID. A mismatch raises SourceArchiveError with
+    ``scope_denied``.
+    """
     user = value.get("user")
     if (
         not isinstance(user, dict)
@@ -153,6 +210,7 @@ def _authorization_form(
     """One state/PKCE-bound browser exchange; no tokens or prompt content logged."""
 
     def check_active() -> None:
+        """Refuse a cancelled sign-in with SourceArchiveError ``scope_denied``."""
         if cancelled.is_set():
             raise SourceArchiveError("scope_denied")
 
@@ -178,6 +236,7 @@ def _authorization_form(
             pass
 
         def reply(self, status: int, page: bytes, *, location: str | None = None) -> None:
+            """Send the OAuth browser response and treat a broken connection as a refusal."""
             nonlocal refused
             self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -210,6 +269,16 @@ def _authorization_form(
             return True
 
         def do_POST(self) -> None:
+            """Handle the review form: cancel, or redirect the browser to Google once.
+
+            Only ``/oauth/start`` on the exact loopback host is served. The request is
+            refused with 403 when consent was already started, the sign-in was
+            cancelled, an ``Origin`` header names another origin, or the form is not
+            exactly this attempt's nonce plus a ``continue`` or ``cancel`` decision;
+            and with 400 when the body is not a URL-encoded form of 1 to 1024 bytes.
+            ``cancel`` ends the attempt as refused. ``continue`` marks consent as
+            started and answers 303 with the ``authorization_url`` location.
+            """
             nonlocal refused, consent_started
             if not self.valid_host():
                 return
@@ -275,6 +344,17 @@ def _authorization_form(
             )
 
         def do_GET(self) -> None:
+            """Serve the permission review page, or take Google's callback.
+
+            ``/oauth/review`` returns the page naming the account and the consent
+            description, with a form that posts this attempt's nonce to
+            ``/oauth/start``. A path starting with ``/oauth/callback`` is answered
+            with 403 until consent was started through that form and after a
+            cancellation. Otherwise ``callback_result`` checks it: a valid callback
+            stores the code and picked file ID for the waiting sign-in, and an
+            invalid one ends the attempt as refused with 400. Any other path gets 404,
+            and a request for another host gets 400.
+            """
             nonlocal refused
             if not self.valid_host():
                 return
@@ -336,6 +416,11 @@ def _authorization_form(
 
 
 def credential_key(client: DesktopClient, account: str) -> str:
+    """Return the credential-store key for one desktop client and account.
+
+    The key is the digest of a version tag, the client ID and the case-folded
+    account, so the account's letter case does not change it.
+    """
     return digest(encode(["tedd-google-credential-v1", client.client_id, account.casefold()]))
 
 
@@ -355,6 +440,7 @@ def sign_in(
     snapshot: CredentialSnapshot | None = None
 
     def check_active() -> None:
+        """Reject cancellation and recheck any connection generation held for sign-in."""
         if cancelled.is_set():
             raise SourceArchiveError("scope_denied")
         if connection is not None and snapshot is not None:

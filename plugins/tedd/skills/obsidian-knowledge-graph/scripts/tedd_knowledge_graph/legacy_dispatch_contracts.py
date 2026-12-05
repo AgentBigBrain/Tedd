@@ -164,6 +164,10 @@ class _DispatchCallbackAdapters:
         discovery_kind: str,
         details: JSONMap | None = None,
     ) -> int:
+        """Append a mutation through the legacy callback and return the assigned watermark.
+
+        Pass a mutable copy of the producer fields to the callback.
+        """
         return self._mutation_journal(
             graph,
             action,
@@ -175,6 +179,7 @@ class _DispatchCallbackAdapters:
         )
 
     def producer_from_args(self, args: argparse.Namespace) -> ProducerMap:
+        """Return the legacy producer identity fields for the parsed command."""
         return self._producer_from_args(args)
 
 
@@ -267,7 +272,9 @@ class V4Mutation(Protocol):
 
 
 class V4ReadableStore(Protocol):
-    def validate(self, *, full: bool) -> JSONMap: ...
+    def validate(self, *, full: bool) -> JSONMap:
+        """Inspect store integrity and return the validation result for the CLI response."""
+        ...
 
 
 class V4OpenStore(Protocol):
@@ -347,7 +354,7 @@ class LegacyDispatchDependencies(_DispatchCallbackAdapters):
     index_by_id: Callable[[list[JSONMap]], dict[str, JSONMap]]
     index_status: Callable[[JSONMap, Path, str], JSONMap]
     indexed_recall_candidates: IndexedRecallCandidates
-    load_config: Callable[[Path], JSONMap]
+    load_config: Callable[[Path, bool], JSONMap]
     load_graph_with_digest: Callable[[Path], tuple[JSONMap, str, str]]
     load_v4_bindings: Callable[[], V4Bindings]
     maybe_project_latest: MaybeProjectLatest

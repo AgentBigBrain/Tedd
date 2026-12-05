@@ -25,8 +25,12 @@ PDF_BYTES = 64 * 1024 * 1024
 CHAT_BYTES = 8 * 1024 * 1024
 MAX_UNITS = 4096
 DEFAULT_INSPECT_CHARS = 12_000
+MAX_DOCUMENT_PAGE = 256
+MAX_PDF_PAGES = 256
 MAX_INSPECT_CHARS = 48_000
 SOURCE_TITLE_CHARS = 256
+MAX_GOOGLE_ID_CHARS = 256
+GOOGLE_RESOURCE_ID = re.compile(rf"[A-Za-z0-9_-]{{1,{MAX_GOOGLE_ID_CHARS}}}")
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _HASH = re.compile(r"[a-f0-9]{64}")
 _ANCHOR = re.compile(r"u[1-9][0-9]{0,8}")
@@ -138,6 +142,7 @@ def decoded_png(value: Mapping[str, object]) -> bytes:
 
 
 def digest(payload: bytes) -> str:
+    """Return the SHA-256 of ``payload`` as 64 lowercase hex characters."""
     return hashlib.sha256(payload).hexdigest()
 
 
@@ -147,6 +152,15 @@ def safe_display(value: object) -> object:
 
 
 def encode(value: object) -> bytes:
+    """Serialize ``value`` to canonical JSON as UTF-8 bytes.
+
+    The form is the graph's ``canonical_json``: sorted keys, no extra whitespace and
+    non-ASCII characters kept as they are.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` when the value cannot be serialized,
+            for example a NaN float, an unsupported type or an unpaired surrogate.
+    """
     try:
         return canonical_json(value).encode("utf-8")
     except (ValueError, TypeError, UnicodeError, RecursionError) as error:
@@ -154,6 +168,7 @@ def encode(value: object) -> bytes:
 
 
 def _reject_number(_raw: str) -> NoReturn:
+    """Reject fractions and non-finite JSON numbers with SourceArchiveError ``source_corrupt``."""
     raise SourceArchiveError()
 
 
@@ -164,6 +179,13 @@ def _integer(raw: str) -> int:
 
 
 def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Build a dict from decoded JSON key-value pairs, refusing a repeated key.
+
+    ``parse_json`` passes this to the JSON decoder as its object hook.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` when a key occurs twice.
+    """
     result: dict[str, object] = {}
     for key, value in pairs:
         if key in result:
@@ -217,12 +239,29 @@ def parse_json(payload: bytes, *, maximum_bytes: int = MANIFEST_BYTES) -> object
 
 
 def object_fields(value: object, expected: set[str]) -> dict[str, object]:
+    """Return ``value`` when it is a dict with exactly the ``expected`` keys.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` when it is not a dict or a key is
+            missing or extra.
+    """
     if not isinstance(value, dict) or set(value) != expected:
         raise SourceArchiveError()
     return cast(dict[str, object], value)
 
 
 def text(value: object, *, maximum: int = 4096, empty: bool = False) -> str:
+    """Return ``value`` when it is an acceptable string, else refuse it.
+
+    Args:
+        maximum: Largest allowed length in characters.
+        empty: Whether an empty string is accepted.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` when the value is not a string, is too
+            long, is empty without ``empty`` or cannot be encoded as UTF-8;
+            ``privacy_rejected`` when ``secret_hits`` reports secret material in it.
+    """
     if not isinstance(value, str) or len(value) > maximum or (not empty and not value):
         raise SourceArchiveError()
     try:
@@ -235,6 +274,15 @@ def text(value: object, *, maximum: int = 4096, empty: bool = False) -> str:
 
 
 def identifier(value: object) -> str:
+    """Return ``value`` when it is a well-formed identifier, else refuse it.
+
+    An identifier is 1 to 128 characters from ASCII letters, digits, ``_``, ``.``,
+    ``:`` and ``-``, and is neither ``.`` nor ``..``.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` when the value is malformed, or
+            ``privacy_rejected`` when ``secret_hits`` reports secret material in it.
+    """
     result = text(value, maximum=128)
     if not _ID.fullmatch(result) or result in (".", ".."):
         raise SourceArchiveError()
@@ -242,22 +290,45 @@ def identifier(value: object) -> str:
 
 
 def legacy_source_key(source_id: str) -> str:
+    """Return the history key of a source that is identified by its ID alone.
+
+    This is the key used for metadata without details: the digest of the canonical
+    encoding of the list ``["source", source_id]``.
+
+    Raises:
+        SourceArchiveError: As raised by ``text`` for the source ID.
+    """
     return digest(encode(["source", text(source_id)]))
 
 
 def sha256(value: object) -> str:
+    """Return ``value`` when it is 64 lowercase hex characters, else refuse it.
+
+    This checks the form of an existing hash; it does not compute one.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` when the value is refused.
+    """
     if not isinstance(value, str) or not _HASH.fullmatch(value):
         raise SourceArchiveError()
     return value
 
 
 def positive(value: object, *, maximum: int = (1 << 63) - 1) -> int:
+    """Return ``value`` when it is an int from 1 to ``maximum``, else refuse it.
+
+    A bool is refused. The default maximum is 2**63 - 1.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` when the value is refused.
+    """
     if type(value) is not int or not 1 <= value <= maximum:
         raise SourceArchiveError()
     return value
 
 
 def optional_text(value: object) -> str | None:
+    """Return ``None`` for ``None``, otherwise the value as checked by ``text``."""
     return None if value is None else text(value)
 
 
@@ -271,6 +342,7 @@ class ArchiveLimits:
     reading_bytes: int = READING_BYTES
 
     def __post_init__(self) -> None:
+        """Require positive byte limits within the built-in ceiling for each payload category."""
         positive(self.pdf_bytes, maximum=PDF_BYTES)
         positive(self.chat_bytes, maximum=CHAT_BYTES)
         positive(self.manifest_bytes, maximum=MANIFEST_BYTES)
@@ -286,6 +358,12 @@ class ArchiveLimits:
 
 
 def decode_limits(value: object) -> ArchiveLimits:
+    """Build ``ArchiveLimits`` from an object with exactly the four limit fields.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` when the keys differ, a value is not a
+            positive int or a value exceeds the ceiling ``ArchiveLimits`` allows.
+    """
     obj = object_fields(value, _LIMIT_FIELDS)
     return ArchiveLimits(
         positive(obj["pdf_bytes"]),
@@ -308,12 +386,29 @@ def timestamp(value: object) -> str:
 
 @dataclass(frozen=True, repr=False)
 class SourceScope:
+    """Store, generation, subjects and namespace that bound one archive scope.
+
+    ``store_id``, ``generation`` and every subject must be identifiers, and
+    ``namespace`` non-empty text of at most 128 characters. ``key`` is the digest of
+    these values with the subjects sorted, so subject order does not change it.
+
+    Construction raises ``scope_denied`` for a subject tuple outside the allowed
+    range of 1 to 128 distinct entries or for a non-tuple. Malformed IDs and
+    namespaces raise ``source_corrupt``. Detected secret material raises
+    ``privacy_rejected``.
+    """
+
     store_id: str
     generation: str
     subject_ids: tuple[str, ...]
     namespace: str
 
     def __post_init__(self) -> None:
+        """Validate the store, generation and namespace and require 1 to 128 distinct subjects.
+
+        Raise SourceArchiveError with ``scope_denied`` for a missing, oversized, duplicate
+        or non-tuple subject list.
+        """
         identifier(self.store_id)
         identifier(self.generation)
         text(self.namespace, maximum=128)
@@ -329,6 +424,7 @@ class SourceScope:
 
     @property
     def key(self) -> str:
+        """Return the digest of the store, generation, namespace and sorted subject IDs."""
         return digest(
             encode([self.store_id, self.generation, self.namespace, sorted(self.subject_ids)])
         )
@@ -336,20 +432,38 @@ class SourceScope:
 
 @dataclass(frozen=True)
 class SourceRef:
+    """Reference to one unit of one saved source version, printable as a URI.
+
+    ``as_uri`` writes
+    ``tedd-source://<archive_id>/<scope_id>/<manifest_sha256>#<anchor_id>``.
+    Construction raises ``SourceArchiveError`` with code ``source_corrupt`` unless the
+    archive ID is 32 lowercase hex characters, the scope ID and the manifest hash are
+    64 each, and the anchor is ``u`` followed by a number from 1 to 999999999 without
+    a leading zero.
+    """
+
     archive_id: str
     scope_id: str
     manifest_sha256: str
     anchor_id: str
 
     def __post_init__(self) -> None:
+        """Raise SourceArchiveError with ``source_corrupt`` if the fields form an invalid URI."""
         if not _URI.fullmatch(self.as_uri()):
             raise SourceArchiveError()
 
     def as_uri(self) -> str:
+        """Return the saved-source URI including the archive, scope, manifest and anchor."""
         return f"tedd-source://{self.archive_id}/{self.scope_id}/{self.manifest_sha256}#{self.anchor_id}"
 
 
 def parse_source_uri(value: str) -> SourceRef:
+    """Parse a ``tedd-source://`` URI into a ``SourceRef``.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` when ``value`` is not a string or
+            does not match the whole URI form that ``SourceRef.as_uri`` writes.
+    """
     if not isinstance(value, str):
         raise SourceArchiveError()
     match = _URI.fullmatch(value)
@@ -367,6 +481,7 @@ class SourceLink:
     archived_uri: str | None
 
     def __post_init__(self) -> None:
+        """Validate the link kind, optional source identifiers and any saved-source URI."""
         if self.kind not in ("reply", "quote", "forward", "attachment"):
             raise SourceArchiveError()
         for value in (self.source_id, self.version, self.unit_id):
@@ -376,6 +491,14 @@ class SourceLink:
 
 
 def decode_link(value: object) -> SourceLink:
+    """Build a ``SourceLink`` from an object with exactly its five fields.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` when the keys differ, the kind is not
+            ``reply``, ``quote``, ``forward`` or ``attachment``, another field is
+            neither text nor null, or ``archived_uri`` is not a valid
+            ``tedd-source://`` URI.
+    """
     obj = object_fields(value, {"kind", "source_id", "version", "unit_id", "archived_uri"})
     return SourceLink(
         text(obj["kind"]),
@@ -403,6 +526,11 @@ class SourceLocation:
     column_end: int | None = None
 
     def __post_init__(self) -> None:
+        """Require ordered one-based positions and a sheet and column range for cell locations.
+
+        Only cell locations accept columns. Unknown kinds, reversed ranges or invalid
+        indices raise SourceArchiveError with ``source_corrupt``.
+        """
         if self.kind not in ("line", "paragraph", "utf16", "cell", "slide", "page", "message"):
             raise SourceArchiveError()
         if self.container is not None:
@@ -442,9 +570,10 @@ class SheetExcerpt:
     sheet_id: str
 
     def __post_init__(self) -> None:
+        """Reject invalid Google resource or sheet IDs with SourceArchiveError ``scope_denied``."""
         if (
             not isinstance(self.source_id, str)
-            or re.fullmatch(r"[A-Za-z0-9_-]{1,256}", self.source_id) is None
+            or GOOGLE_RESOURCE_ID.fullmatch(self.source_id) is None
             or not isinstance(self.sheet_id, str)
             or re.fullmatch(r"0|[1-9][0-9]{0,19}", self.sheet_id) is None
         ):
@@ -452,6 +581,12 @@ class SheetExcerpt:
 
 
 def decode_sheet_excerpt(value: object) -> SheetExcerpt:
+    """Build a ``SheetExcerpt`` from an object with exactly ``source_id`` and ``sheet_id``.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` when the keys differ or a value is not
+            text; ``scope_denied`` when ``SheetExcerpt`` refuses either ID.
+    """
     obj = object_fields(value, {"source_id", "sheet_id"})
     return SheetExcerpt(text(obj["source_id"]), text(obj["sheet_id"]))
 
@@ -474,6 +609,23 @@ class SourceDetails:
     sheet_excerpt: SheetExcerpt | None = None
 
     def __post_init__(self) -> None:
+        """Refuse details whose values fall outside the closed vocabularies.
+
+        ``identity_version`` must be 1 or 2, and a ``sheet_excerpt`` is accepted only
+        with version 2. ``provider`` must be an identifier. ``principal``,
+        ``representation_id`` and ``reader_id`` are non-empty text of at most 256
+        characters, as is ``title`` when given. ``representation`` is ``original``,
+        ``provider_export``, ``structured_observation`` or ``derivative``.
+        ``retention`` is ``retained_copy`` or ``access_dependent``. ``sensitivity`` is
+        ``ordinary``, ``confidential``, ``medical``, ``restricted`` or ``unknown``.
+        ``source_time``, when given, must parse with ``datetime.fromisoformat`` (a
+        trailing ``Z`` is allowed) and carry a time zone.
+
+        Raises:
+            SourceArchiveError: ``source_corrupt`` when a rule above is broken, or
+                ``privacy_rejected`` when ``secret_hits`` reports secret material in
+                a text field.
+        """
         if type(self.identity_version) is not int or self.identity_version not in (1, 2):
             raise SourceArchiveError()
         if self.sheet_excerpt is not None and (
@@ -506,6 +658,17 @@ class SourceDetails:
 
 
 def decode_details(value: object) -> SourceDetails:
+    """Build ``SourceDetails`` from a decoded JSON object with a closed field set.
+
+    The ten base fields are required. ``identity_version`` and ``sheet_excerpt`` are
+    the only other keys accepted: a missing ``identity_version`` means 1, and a
+    missing or null ``sheet_excerpt`` means none.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` when ``value`` is not an object with
+            exactly those keys or a field has the wrong type; other codes as raised
+            by ``SourceDetails`` and ``SheetExcerpt`` construction.
+    """
     versioned = isinstance(value, dict) and "identity_version" in value
     excerpt = isinstance(value, dict) and "sheet_excerpt" in value
     obj = object_fields(
@@ -545,6 +708,14 @@ def decode_details(value: object) -> SourceDetails:
 
 @dataclass(frozen=True, repr=False)
 class SourceUnit:
+    """One anchored piece of a saved source's reading, such as a message, page or row.
+
+    ``anchor_id`` is the ``u<number>`` anchor that a ``SourceRef`` cites. ``position``
+    is a positive ordinal: the message number in a chat, and the page number that
+    ``Archive.pdf_page`` selects in a PDF. ``location``, when present, gives the
+    unit's native range. ``__post_init__`` lists the rules checked on construction.
+    """
+
     anchor_id: str
     text: str
     position: int
@@ -557,6 +728,22 @@ class SourceUnit:
     location: SourceLocation | None = None
 
     def __post_init__(self) -> None:
+        """Refuse a unit whose anchor, kind, location or links are malformed.
+
+        The anchor is ``u`` followed by a number from 1 to 999999999. ``text`` may be
+        empty and holds at most 131072 characters. ``kind`` is ``message``, ``page``,
+        ``ocr_page``, ``image_page``, ``line``, ``section``, ``row``, ``slide`` or
+        ``receipt``. The last five need a ``location``, and the kind of a location
+        must fit the unit: ``message`` for a message, ``page`` for the three page
+        kinds, ``line`` for a line or receipt, ``paragraph`` or ``utf16`` for a
+        section, ``cell`` for a row and ``slide`` for a slide. ``links`` is a tuple of
+        at most 32 ``SourceLink`` values.
+
+        Raises:
+            SourceArchiveError: ``source_corrupt`` when a rule above is broken, or
+                ``privacy_rejected`` when ``secret_hits`` reports secret material in
+                a text field.
+        """
         if not isinstance(self.anchor_id, str) or not _ANCHOR.fullmatch(self.anchor_id):
             raise SourceArchiveError()
         text(self.text, maximum=128 * 1024, empty=True)
@@ -604,6 +791,18 @@ class SourceUnit:
 
 @dataclass(frozen=True, repr=False)
 class SourceMetadata:
+    """Capture facts for one saved source version: scope, identity, task and coverage.
+
+    Metadata without ``details`` is accepted only for the kinds ``chat`` and ``pdf``;
+    with ``SourceDetails`` any kind that ``ArchiveLimits.for_kind`` knows is
+    accepted. ``logical_key`` names the version history and retention group a capture
+    belongs to; for a sheet excerpt it is computed from the original's source ID, not
+    the copy's. ``retention_keys`` lists every key under which the source can be
+    excluded. ``artifact_key`` identifies the captured version and representation, and
+    ``encounter_key`` adds the task, run, interaction and reader that captured it.
+    ``__post_init__`` lists the rules checked on construction.
+    """
+
     scope: SourceScope
     source_id: str
     source_version: str
@@ -624,6 +823,32 @@ class SourceMetadata:
     details: SourceDetails | None = None
 
     def __post_init__(self) -> None:
+        """Refuse metadata whose fields are malformed or contradict each other.
+
+        Without ``details`` the kind is ``chat`` or ``pdf``: ``pdf`` pairs with the
+        method ``pdf_original`` and ``chat`` with ``structured_export`` or
+        ``observed_dom_snapshot``. With ``details`` the kind must be one that
+        ``ArchiveLimits.for_kind`` knows and the method ``local_file``,
+        ``provider_export``, ``owner_confirmed_export``, ``structured_observation`` or
+        ``delivered_output``. ``captured_at`` and, when given, ``observed_at`` must be
+        timestamps with a time zone. ``coverage`` is ``complete`` or ``partial``,
+        ``privacy`` is ``original`` or ``redacted``, ``authorship`` is ``unknown``,
+        ``external``, ``operator`` or ``assistant``, and ``gaps`` is a tuple of at
+        most 128 texts.
+
+        Raises:
+            SourceArchiveError: ``scope_denied`` when ``scope`` is not a
+                ``SourceScope``; when ``owner_confirmed_export`` is claimed for
+                anything but a retained, ordinary-sensitivity Google provider export
+                of kind ``docx``, ``xlsx`` or ``pptx`` with identity version 2 and no
+                provider revision; or when a sheet excerpt is not a partial,
+                identity-known ``xlsx`` ``owner_confirmed_export`` whose source ID
+                differs from its original's. ``capability_unavailable`` for an
+                unknown kind with details. ``capture_incomplete`` when coverage is
+                ``complete`` but gaps are listed. ``privacy_rejected`` when
+                ``secret_hits`` reports secret material in a text field.
+                ``source_corrupt`` for any other broken rule.
+        """
         if not isinstance(self.scope, SourceScope):
             raise SourceArchiveError("scope_denied")
         for value in (self.source_id, self.source_version, self.tool_id):
@@ -701,6 +926,7 @@ class SourceMetadata:
 
     @property
     def logical_key(self) -> str:
+        """Return the history key, grouping sheet excerpts under the original sheet source."""
         # Excerpts remain distinct copied resources, but share the original's
         # history/retention group. Restricting or forgetting either covers both.
         source_id = (
@@ -767,6 +993,7 @@ class SourceMetadata:
 
     @property
     def artifact_key(self) -> tuple[str, ...]:
+        """Identify a version and representation, including copy and sheet IDs for an excerpt."""
         key = (
             (self.source_version,)
             if self.details is None
@@ -778,6 +1005,7 @@ class SourceMetadata:
 
     @property
     def encounter_key(self) -> tuple[str, ...]:
+        """Identify an observation by task, run, interaction, artifact and available reader ID."""
         return (
             self.task_id,
             self.run_id,
@@ -789,6 +1017,17 @@ class SourceMetadata:
 
 @dataclass(frozen=True, repr=False)
 class SourceManifest:
+    """Record binding one saved version's metadata to its payload and reading hashes.
+
+    ``sequence`` and ``predecessor`` place the version in its source's history: the
+    first version has sequence 1 and no predecessor, and a later one carries the hash
+    of the manifest before it. ``anchor_ids`` lists the reading's unit anchors in
+    order. ``chat_recipe_sha256`` is set only when a chat payload is stored as a
+    message recipe. ``format_version`` is ``None`` for metadata without details
+    (stored formats 1 and 2) and 3, 4 or 5 for metadata with details.
+    ``__post_init__`` lists the rules checked on construction.
+    """
+
     metadata: SourceMetadata
     payload_sha256: str
     payload_bytes: int
@@ -800,6 +1039,20 @@ class SourceManifest:
     format_version: int | None = None
 
     def __post_init__(self) -> None:
+        """Refuse a manifest whose format, hashes, sizes or anchors are inconsistent.
+
+        ``format_version`` is ``None``, 3, 4 or 5 and is set exactly when the metadata
+        has details. With details, the format is 4 or 5 exactly when the identity
+        version is 2, and 5 exactly when there is a sheet excerpt. An ``image`` source
+        needs format 4. A chat recipe hash is allowed only without a format version,
+        only for kind ``chat`` and only for a payload within ``CHAT_BYTES``. Every
+        hash is 64 lowercase hex characters, ``payload_bytes`` is 1 to 64 MiB, and
+        ``predecessor`` is ``None`` exactly when ``sequence`` is 1. ``anchor_ids`` is a
+        tuple of 1 to ``MAX_UNITS`` distinct anchors.
+
+        Raises:
+            SourceArchiveError: ``source_corrupt`` when any rule is broken.
+        """
         if self.metadata.kind == "image" and self.format_version != 4:
             raise SourceArchiveError()
         if self.format_version is not None and (
@@ -841,6 +1094,14 @@ class SourceManifest:
 
 
 def encode_manifest(manifest: SourceManifest) -> bytes:
+    """Serialize a manifest to canonical JSON in the stored format its fields imply.
+
+    A manifest with ``format_version`` 3, 4 or 5 is written with that format number;
+    ``sheet_excerpt`` is written only in format 5 and ``identity_version`` only in
+    formats 4 and 5. Without a format version the metadata is written without a
+    ``details`` key: as format 2 when there is a chat recipe hash, and as format 1,
+    which omits that hash, when there is none.
+    """
     value = asdict(manifest)
     value.pop("format_version")
     if manifest.format_version in (3, 4, 5):
@@ -856,6 +1117,13 @@ def encode_manifest(manifest: SourceManifest) -> bytes:
 
 
 def decode_scope(value: object) -> SourceScope:
+    """Build a ``SourceScope`` from an object with exactly its four fields.
+
+    Raises:
+        SourceArchiveError: ``scope_denied`` when ``subject_ids`` is not a list or
+            breaks the ``SourceScope`` rule; ``source_corrupt`` when the keys differ
+            or an identifier or the namespace is malformed.
+    """
     obj = object_fields(value, {"store_id", "generation", "subject_ids", "namespace"})
     subjects = obj["subject_ids"]
     if not isinstance(subjects, list):
@@ -869,6 +1137,17 @@ def decode_scope(value: object) -> SourceScope:
 
 
 def decode_metadata(value: object, *, legacy: bool = False) -> SourceMetadata:
+    """Build ``SourceMetadata`` from a decoded JSON object with a closed field set.
+
+    Args:
+        legacy: When true, a ``details`` key is refused, as in manifest formats 1 and
+            2. When false, ``details`` is optional and null means no details.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` when the keys differ or a field has
+            the wrong type; other codes as raised by ``SourceScope``,
+            ``SourceDetails`` and ``SourceMetadata`` construction.
+    """
     extended = not legacy and isinstance(value, dict) and "details" in value
     obj = object_fields(value, _METADATA_FIELDS | ({"details"} if extended else set()))
     gaps, known = obj["gaps"], obj["identity_known"]
@@ -897,6 +1176,20 @@ def decode_metadata(value: object, *, legacy: bool = False) -> SourceMetadata:
 
 
 def decode_manifest(payload: bytes) -> SourceManifest:
+    """Decode a stored manifest in format 1 to 5 and validate it.
+
+    Formats 1 and 2 carry metadata without details, and only format 2 has a chat
+    recipe hash. Formats 3 to 5 carry details, and only format 5 has a
+    ``sheet_excerpt`` key. The returned manifest has ``format_version`` ``None`` for
+    formats 1 and 2.
+
+    Raises:
+        SourceArchiveError: ``limit_exceeded`` when the payload is larger than
+            ``MANIFEST_BYTES`` or nested deeper than 20 levels; ``source_corrupt``
+            for invalid JSON, an unknown format or a field set that does not match
+            the format; other codes as raised by ``SourceMetadata`` and
+            ``SourceManifest`` construction.
+    """
     value = parse_json(payload)
     if (
         not isinstance(value, dict)
@@ -932,6 +1225,16 @@ def decode_manifest(payload: bytes) -> SourceManifest:
 
 
 def encode_units(units: tuple[SourceUnit, ...]) -> bytes:
+    """Serialize 1 to ``MAX_UNITS`` units to canonical JSON for storage as a reading.
+
+    When any unit has a location the result is an object with ``format`` 2 and a
+    ``units`` list; otherwise it is a bare list whose units have no ``location`` key.
+
+    Raises:
+        SourceArchiveError: ``limit_exceeded`` when ``units`` is not a tuple, its
+            length is outside 1 to ``MAX_UNITS`` or the result is larger than
+            ``READING_BYTES``; ``source_corrupt`` when two units share an anchor.
+    """
     if type(units) is not tuple or not 1 <= len(units) <= MAX_UNITS:
         raise SourceArchiveError("limit_exceeded")
     if len({unit.anchor_id for unit in units}) != len(units):
@@ -948,6 +1251,18 @@ def encode_units(units: tuple[SourceUnit, ...]) -> bytes:
 
 
 def decode_units(payload: bytes) -> tuple[SourceUnit, ...]:
+    """Decode a stored reading into units and check that it can be encoded again.
+
+    Two shapes are accepted: a bare list of units without locations, and an object
+    with ``format`` 2 and a ``units`` list whose units each carry a ``location`` key.
+    The result is passed through ``encode_units``, which refuses repeated anchors.
+
+    Raises:
+        SourceArchiveError: ``limit_exceeded`` when the payload is larger than
+            ``READING_BYTES`` or nested deeper than 20 levels; ``source_corrupt`` for
+            invalid JSON, a unit count outside 1 to ``MAX_UNITS``, a wrong field set
+            or repeated anchors; other codes as raised by ``SourceUnit`` construction.
+    """
     value = parse_json(payload, maximum_bytes=READING_BYTES)
     extended = isinstance(value, dict)
     if extended:
@@ -986,6 +1301,15 @@ def decode_units(payload: bytes) -> tuple[SourceUnit, ...]:
 
 @dataclass(frozen=True)
 class CaptureReceipt:
+    """Result of one ``Archive.publish`` call: what was saved and how to cite it.
+
+    ``status`` is ``preserved`` for a newly stored version and ``duplicate`` when an
+    existing version was matched. ``ref`` cites that version at the first unit.
+    ``original_bytes`` is the payload length, and ``new_bytes`` the size of the blob,
+    reading and manifest files this call newly wrote, which is zero for a duplicate.
+    The class validates nothing.
+    """
+
     status: str
     ref: SourceRef
     original_bytes: int
@@ -996,12 +1320,32 @@ class CaptureReceipt:
 
 @dataclass(frozen=True, repr=False)
 class SourceObservation:
+    """A later saved version of the same source and how it relates to the one read.
+
+    ``Archive.read`` sets ``relationship`` to ``later_capture``,
+    ``provider_revision_changed``, ``new_representation``,
+    ``different_observed_bytes``, ``new_reading`` or ``observed_again``. The class
+    validates nothing.
+    """
+
     ref: SourceRef
     relationship: str
 
 
 @dataclass(frozen=True, repr=False)
 class SourceExcerpt:
+    """Units read from one saved version, with its capture facts and later history.
+
+    ``Archive.read`` builds it. ``units`` are adjacent whole units in captured order;
+    ``previous_units`` and ``remaining_units`` count the units before and after them,
+    and ``next_anchor`` is the anchor that follows, or ``None`` at the end.
+    ``later_versions`` cites later versions of the same source that passed the same
+    authorization, ``remaining_versions`` counts the later versions not cited, and
+    ``later_observations`` pairs each cited one with its relationship to this version
+    (empty for a source saved without details). ``history_head`` is the manifest hash
+    of the newest version when the excerpt was read. The class validates nothing.
+    """
+
     ref: SourceRef
     units: tuple[SourceUnit, ...]
     remaining_units: int
@@ -1030,6 +1374,14 @@ class SourceExcerpt:
 
 @dataclass(frozen=True)
 class ForgetReceipt:
+    """Result of erasing one source's retention group from the live archive.
+
+    ``shared_content_retained`` is true if a surviving version shares a target blob
+    and false if the archive establishes that none does. It is ``None`` when a
+    target manifest is missing or a chat recipe is missing or damaged and surviving
+    blobs make sharing uncertain. Backup copies may still contain the erased content.
+    """
+
     # None means target sharing cannot be established from damaged/erased
     # recipes while validated survivor bodies remain; not an erasure assurance.
     shared_content_retained: bool | None
@@ -1038,6 +1390,13 @@ class ForgetReceipt:
 
 @dataclass(frozen=True, repr=False)
 class SourceMatch:
+    """Display summary of one saved version returned by ``Archive.discover``.
+
+    ``source_uri`` is the ``tedd-source://`` URI of the version's first anchor.
+    ``Archive.discover`` passes ``source_version`` and ``title`` through
+    ``safe_display`` before storing them here. The class validates nothing.
+    """
+
     source_uri: str
     source_version: str
     captured_at: str
@@ -1052,6 +1411,16 @@ class SourceMatch:
 
 @dataclass(frozen=True)
 class SourceDiscovery:
+    """One page of ``Archive.discover`` results with what a continuation needs.
+
+    ``more_metadata`` is true when manifests after this page were not examined, so a
+    missing match is then not evidence of absence. ``next_offset`` and
+    ``snapshot_sha256`` are the values to pass for the next page; the hash binds the
+    listing of versions and denials the page was read from. ``access_incomplete`` is
+    true when a candidate was left out because its authorization was refused or
+    unavailable.
+    """
+
     sources: tuple[SourceMatch, ...]
     more_metadata: bool
     next_offset: int

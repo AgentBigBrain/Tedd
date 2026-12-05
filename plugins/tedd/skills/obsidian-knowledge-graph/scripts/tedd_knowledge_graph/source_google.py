@@ -18,7 +18,13 @@ from urllib.parse import urlencode, urlsplit
 
 from .legacy_values import utc_now
 from .source_authority import AccessDecision, access_binding
-from .source_contracts import SourceArchiveError, SourceMetadata, SourceScope, parse_json
+from .source_contracts import (
+    GOOGLE_RESOURCE_ID,
+    SourceArchiveError,
+    SourceMetadata,
+    SourceScope,
+    parse_json,
+)
 from .source_google_connection import ConnectionStamp, GoogleConnection
 
 DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
@@ -111,6 +117,14 @@ def google_request(
 
 
 def google_object(payload: bytes) -> dict[str, object]:
+    """Parse a Google response body with ``parse_json`` and require a JSON object.
+
+    Raises:
+        SourceArchiveError: ``source_unavailable`` when the value is not an object;
+            ``limit_exceeded`` when the body is larger than ``MANIFEST_BYTES`` or
+            nested deeper than 20 levels; ``source_corrupt`` for invalid JSON, a
+            repeated key or a number that is not an integer of at most 19 digits.
+    """
     value = parse_json(payload)
     if not isinstance(value, dict):
         raise SourceArchiveError("source_unavailable")
@@ -119,7 +133,10 @@ def google_object(payload: bytes) -> dict[str, object]:
 
 @dataclass(repr=False)
 class GoogleSourceSession:
-    """Construct only from verified OAuth and Picker output, not model arguments."""
+    """Google access for a Picker-selected file or the host's linked files and folders.
+
+    The host verifies the OAuth token and account before constructing the session.
+    """
 
     _token: str = field(repr=False)
     principal: str
@@ -159,7 +176,7 @@ class GoogleSourceSession:
         self.folder_ids = frozenset()
 
     def _metadata(self, resource: str) -> dict[str, object]:
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", resource):
+        if not GOOGLE_RESOURCE_ID.fullmatch(resource):
             raise SourceArchiveError("scope_denied")
         fields = (
             "id,mimeType,version,trashed,parents,"
@@ -253,7 +270,7 @@ class GoogleSourceSession:
                 or item.get("parents") != [resource]
                 or item.get("trashed") is not False
                 or not isinstance(item.get("id"), str)
-                or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", item["id"])
+                or not GOOGLE_RESOURCE_ID.fullmatch(item["id"])
                 or not isinstance(item.get("name"), str)
                 or len(item["name"]) > 1024
                 or not isinstance(item.get("mimeType"), str)
@@ -273,6 +290,11 @@ class GoogleSourceSession:
         return {"files": rows, "next_page": next_page}
 
     def prepare(self, source: SourceMetadata) -> SourceMetadata:
+        """Check Drive access and bind the principal, current revision and time to the metadata.
+
+        Return a new observation with the current Drive version. Missing source details
+        raise SourceArchiveError with ``scope_denied``.
+        """
         if source.details is None:
             raise SourceArchiveError("scope_denied")
         bound = replace(source, details=replace(source.details, principal=self.principal))
@@ -289,13 +311,34 @@ class GoogleSourceSession:
         )
 
     def _file(self, source: SourceMetadata, *, capture: bool, audience: str) -> dict[str, object]:
+        """Check that this session may read one Google file and return its Drive metadata.
+
+        The local checks run first: a live, unexpired bearer; the session's scope and
+        principal; a file that was selected or, when folders are linked, any file; a
+        kind of ``google_doc``, ``google_sheet`` or ``google_slide``; and details with
+        provider ``google`` and representation ``structured_observation``. The file's
+        metadata is then fetched from the Drive API. A file that was not selected must
+        lie inside a linked folder, which costs one more request per ancestor. The
+        metadata must show the expected type, not trashed, ``canCopy`` and
+        ``canDownload``, and a version of 1 to 32 digits.
+
+        Args:
+            capture: Also require ``canAccessViaGenAi`` and a Drive version equal to
+                ``details.provider_revision``.
+            audience: ``model`` also requires ``canAccessViaGenAi``.
+
+        Raises:
+            SourceArchiveError: ``scope_denied`` when any check above fails;
+                ``limit_exceeded`` when no linked folder is found within 64 ancestors;
+                other codes as raised by ``google_request`` and ``google_object``.
+        """
         details = source.details
         if (
             not self._token
             or time.monotonic() >= self.expires_at
             or source.scope != self.scope
             or (source.source_id not in self.selected_ids and not self.folder_ids)
-            or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", source.source_id)
+            or not GOOGLE_RESOURCE_ID.fullmatch(source.source_id)
             or source.kind not in _KINDS
             or details is None
             or details.provider != "google"
@@ -329,6 +372,11 @@ class GoogleSourceSession:
     def check(
         self, source: SourceMetadata, fingerprint: str, operation: str, audience: str
     ) -> AccessDecision:
+        """Check current Drive access for this binding, operation and audience.
+
+        Return denied on ``scope_denied`` and unknown for other provider check failures.
+        A SourceArchiveError with ``reauthentication_required`` propagates.
+        """
         binding = access_binding(source, fingerprint)
         try:
             self._file(source, capture=operation == "capture", audience=audience)
@@ -341,6 +389,12 @@ class GoogleSourceSession:
         return AccessDecision(binding, operation, audience, status)
 
     def acquire(self, source: SourceMetadata, maximum: int) -> bytes:
+        """Read up to the byte limit and recheck Drive metadata before releasing the result.
+
+        Both checks must authorize the capture at the requested revision. A lost permission
+        or a revision mismatch raises SourceArchiveError with ``scope_denied``. If both
+        checks succeed but their metadata differs, the code is ``source_unavailable``.
+        """
         before = self._file(source, capture=True, audience="model")
         _, endpoint, query = _KINDS[source.kind]
         payload = self._get(

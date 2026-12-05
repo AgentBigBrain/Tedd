@@ -70,6 +70,7 @@ def handle_preopen_maintenance_command(
 
 
 def _backup(args: argparse.Namespace, store: object, services: CommandServices) -> object:
+    """Write a backup including operational state at a destination that may not be replaced."""
     output = services.safe_output_path(
         argument(args, "output"),
         "backup output",
@@ -89,6 +90,11 @@ def _export(
     services: CommandServices,
     review_sanitizer: ReviewSanitizer | None,
 ) -> object:
+    """Export the current graph, sanitizing its contents when review_safe is requested.
+
+    Return an output receipt supplied by the backend, or write the exported JSON and
+    return its path and byte count. The force option permits replacing the output.
+    """
     force = bool(argument(args, "force"))
     output = services.safe_output_path(argument(args, "output"), "export output", force=force)
     exported = services.invoke(store, "export_current_graph")
@@ -105,6 +111,22 @@ def _export(
 
 
 def _checkpoint(args: argparse.Namespace, store: object, services: CommandServices) -> object:
+    """Run the ``checkpoint`` command: a passive checkpoint or an audit checkpoint.
+
+    Without ``audit``, the store's ``checkpoint`` method is invoked with mode
+    ``passive``. With ``audit``, a dry run returns ``status`` ``would_checkpoint``
+    with the plan (store ID, generation, watermark and journal head hash) and its
+    fingerprint, and invokes nothing on the store beyond reading its state. An
+    apply requires ``expect_watermark`` and ``expect_plan_fingerprint`` to equal
+    the current watermark and plan fingerprint, requires a producer envelope to
+    be buildable from ``args``, and then invokes ``create_audit_checkpoint``.
+
+    Raises:
+        V4CLIError: When ``audit`` is set without exactly one of ``dry_run`` and
+            ``apply``; when the watermark or the plan fingerprint differs from the
+            expected value; or when ``apply``, ``expect_plan_fingerprint`` or
+            ``expect_watermark`` is given without ``audit``.
+    """
     if bool(argument(args, "audit")):
         dry_run = bool(argument(args, "dry_run"))
         apply = bool(argument(args, "apply"))

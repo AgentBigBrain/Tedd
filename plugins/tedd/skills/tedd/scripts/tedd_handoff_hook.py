@@ -93,7 +93,11 @@ def session_path(host: str, session_id: str) -> Path:
 def session_context(
     event: HookRequest, config: Path | None
 ) -> tuple[Path, dict[str, object]] | None:
-    """Require the approved directory, operator, graph and exact native consumer."""
+    """Read the session context for a bound project, or return None if none matches.
+
+    A bound project can have a new session whose consumer is still unregistered.
+    If a consumer already exists, its owner and subscription must match the binding.
+    """
     config = config or Path(
         os.environ.get("TEDD_GRAPH_CONFIG", str(setup.graph.DEFAULT_CONFIG_PATH))
     )
@@ -149,13 +153,32 @@ def _state(value: object) -> dict[str, object]:
 def handle_event(
     host: str, event: dict[str, object], config: Path | None = None
 ) -> dict[str, object]:
-    """Return native hook JSON. State contains only identities, never prompt prose."""
+    """Decode one host event and return its handoff response.
+
+    Private session state tracks prompt IDs and reminder progress. The hook
+    discards the prompt text.
+    """
     if os.environ.get("TEDD_NO_LOCAL_WRITES") == "1":
         return {}
     return _handle_request(HookRequest.decode(host, event), config)
 
 
 def _handle_request(event: HookRequest, config: Path | None) -> dict[str, object]:
+    """Track a bound session's prompt and remind the host about an outstanding handoff.
+
+    Clear and fork events reset the session state. A new prompt can trigger one
+    reminder for the preceding prompt if its receipt neither verifies nor records
+    an accepted nothing-to-save decision. A stop for the pending prompt can block
+    Claude once or show a warning in Codex once. A continued stop is silent.
+
+    The private state file records prompt identifiers and reminder state under
+    a session lock. Prompt text stays out of that file. An unbound project
+    returns an empty response.
+
+    Raises:
+        ValueError: Saved state is malformed, its session or store identity has
+            changed, or the handoff directory fails its privacy checks.
+    """
     host, name, session = event.host, event.name, event.session
     if name == "Stop" and event.continued:
         return {}
@@ -246,6 +269,17 @@ def _handle_request(event: HookRequest, config: Path | None) -> dict[str, object
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Read one host hook event or report the session's recorded prompt identifier.
+
+    After argument parsing, ``TEDD_NO_LOCAL_WRITES=1`` exits before reading
+    standard input or the handoff state. Otherwise ``--current-prompt`` reports
+    ``recorded`` if a state file exists, even if a clear or fork reset its
+    prompt ID to an empty string. Missing state gives a null ID and ``pending``.
+
+    In event mode, empty hook results and missing setup produce no output.
+    Handled input, storage and privacy errors produce a fixed warning with no
+    prompt text or local path. These hook outcomes return status zero.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", choices=("codex", "claude"), required=True)
     parser.add_argument("--config", type=Path)

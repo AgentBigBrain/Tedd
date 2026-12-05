@@ -61,7 +61,12 @@ def worker_argv(arguments: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def supervise(argv: tuple[str, ...], *, seconds: float = 30.0) -> int:
-    """Run and reap one trusted direct child within an absolute deadline."""
+    """Run one trusted child with a wait budget of up to 30 seconds, including launch.
+
+    Return the child's exit status, or 127 if launch fails. When the wait
+    expires, kill the child and reap it before returning 124. The PID-1
+    entrypoint arms a separate alarm that also covers launch and reaping.
+    """
 
     if (
         not isinstance(argv, tuple)

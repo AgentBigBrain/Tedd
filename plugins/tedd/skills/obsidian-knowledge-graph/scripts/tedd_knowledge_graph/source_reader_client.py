@@ -1,4 +1,9 @@
-"""Private Docker client shared by warm and cold reader admission."""
+"""Docker access for the warm and cold macOS source readers.
+
+``_RuntimeClient.preflight`` checks the enrolled daemon and image.
+``control`` runs a bounded command and returns its result. ``start`` returns
+a live process for the caller to wait for or terminate and reap.
+"""
 
 from __future__ import annotations
 
@@ -153,6 +158,16 @@ def _docker_config(runtime: ReaderRuntime) -> Path:
 
 
 class _RuntimeClient:
+    """Docker client bound to a private state directory, executable and Unix socket.
+
+    Construction checks the executable and socket ownership and permissions.
+    If Docker's config.json exists, its bytes must be the empty JSON object
+    with an optional final newline. Control commands recheck both file identities
+    before and after execution. Attached commands check again just after launch
+    and reap the child on a failed check. The caller uses preflight to verify
+    the daemon ID and image.
+    """
+
     def __init__(self, runtime: ReaderRuntime):
         _ownership_enforced(runtime.state_root)
         _ownership_enforced(runtime.socket)
@@ -189,6 +204,11 @@ class _RuntimeClient:
         deadline: float,
         cancelled: Event | None = None,
     ) -> ProcessResult:
+        """Run a Docker control command with empty stdin and a 1 MiB stdout limit.
+
+        Check the executable and socket identities on entry and exit. Return the
+        exit status to the caller for command-specific interpretation.
+        """
         self._check_identity()
         try:
             return run_bounded(
@@ -209,6 +229,11 @@ class _RuntimeClient:
         deadline: float,
         cancelled: Event | None,
     ) -> _ManagedProcess:
+        """Attach a managed Docker process to the payload and return its live handle.
+
+        A changed endpoint or executable after launch triggers cleanup. The caller
+        waits for the result and owns subsequent termination and reaping.
+        """
         self._check_identity()
         process = _start_bounded(
             self.arguments(*arguments),
@@ -226,6 +251,11 @@ class _RuntimeClient:
         return process
 
     def daemon(self, deadline: float, cancelled: Event | None = None) -> None:
+        """Check the daemon ID before acting on containers for this runtime.
+
+        Raise SourceArchiveError with code ``cleanup_incomplete`` for a different ID
+        or ``source_unavailable`` if Docker cannot report its ID.
+        """
         result = self.control(("system", "info", "--format", "{{json .ID}}"), deadline, cancelled)
         if result.returncode != 0:
             raise SourceArchiveError("source_unavailable")
@@ -237,6 +267,11 @@ class _RuntimeClient:
             raise SourceArchiveError("cleanup_incomplete")
 
     def preflight(self, deadline: float, cancelled: Event | None = None) -> None:
+        """Require the enrolled daemon and its pinned Linux arm64 image.
+
+        An unsuccessful image inspection or an unexpected image identity, OS or
+        architecture raises SourceArchiveError with code ``capability_unavailable``.
+        """
         self.daemon(deadline, cancelled)
         result = self.control(("image", "inspect", self.runtime.image_id), deadline, cancelled)
         if result.returncode != 0:

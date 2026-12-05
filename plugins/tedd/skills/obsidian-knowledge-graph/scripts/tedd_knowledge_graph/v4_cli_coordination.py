@@ -1,4 +1,18 @@
-"""Consumer, subscription, inbox, and context commands for the v4 CLI."""
+"""Consumer, subscription, inbox, and context commands for the v4 CLI.
+
+``handle_coordination_command`` validates the arguments of one command in
+``COORDINATION_COMMANDS`` and runs it. The commands in ``READONLY_COMMANDS`` go
+through the graph read service, which the caller must pass in; a
+``GraphReadError`` from it is reported as ``V4CLIError``. The other commands
+(``consumer-register``, ``consumer-rebind``, ``subscribe``, ``inbox-ack``) call
+the store's ``register_consumer``, ``rebind_consumer``, ``subscribe`` and
+``ack`` methods through the injected command services. ``review-answers`` only
+reads the graph, and writes its capture packet to a new private file.
+
+This module does not parse the command line or open the store. The CLI module
+does both, and uses the command sets defined here to send each command to the
+read service or to an open store and to pick the read authority mode.
+"""
 
 from __future__ import annotations
 

@@ -28,8 +28,8 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--config",
-        default=str(knowledge_graph.DEFAULT_CONFIG_PATH),
-        help="secure graph configuration path (defaults to the graph CLI configuration)",
+        type=Path,
+        help="Use an existing configuration file. Omit for the graph CLI's default discovery.",
     )
     return parser.parse_args(argv)
 
@@ -41,16 +41,21 @@ class _ConfiguredGraph:
     store_path: Path
 
 
-def _configured_service(config_path: Path) -> GraphReadService:
+def _configured_service(config_path: Path | None) -> GraphReadService:
     """Compose lazily so protocol setup is available without graph state.
 
-    Configuration, privacy validation, and store resolution occur once per
-    actual graph read, immediately before a readonly store can be opened.
+    Each read resolves the configured store and checks its privacy before opening
+    it read-only. An omitted path allows default discovery. If an explicit file
+    is missing, graph tools report ``unavailable_capability``.
     """
 
     def load_config() -> _ConfiguredGraph:
-        canonical_config_path = knowledge_graph.secure_state_path(config_path, "Configuration")
-        config_data = knowledge_graph.load_config(canonical_config_path)
+        canonical_config_path = knowledge_graph.secure_state_path(
+            config_path or knowledge_graph.DEFAULT_CONFIG_PATH, "Configuration"
+        )
+        config_data = knowledge_graph.load_config(
+            canonical_config_path, required=config_path is not None
+        )
         store_path = knowledge_graph.resolve_store(argparse.Namespace(store=None), config_data)
         if knowledge_graph.state_privacy_warnings(canonical_config_path, store_path, config_data):
             raise ValueError("configured graph state is not private")
@@ -103,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
     arguments = _parse_arguments(sys.argv[1:] if argv is None else argv)
     input_stream, output_stream, error_stream = stdio_streams()
     return serve(
-        McpServer(_configured_service(Path(arguments.config))),
+        McpServer(_configured_service(arguments.config)),
         input_stream,
         output_stream,
         error_stream,

@@ -43,6 +43,13 @@ administrator, or unrestricted software running as the same user. No HTML,
 links, macros, or source instructions execute. Missing Tk or a failed handoff
 refuses the display rather than printing its content. Close the window when done.
 
+For a named `owner_view`<!-- mcp:source --> call, send the six scope fields, the exact
+`source_uri`<!-- mcp:source.owner_view --> and `private_viewer`<!-- mcp:source.owner_view -->
+set to true. For text, these fields are sufficient. Choose at most one of
+`page`<!-- mcp:source.owner_view --> (PDF), `document_page`<!-- mcp:source.owner_view -->
+(Office), or `image`<!-- mcp:source.owner_view -->. Both input forms use the
+host's viewer and helper programs.
+
 For a saved Office embedded-frame anchor, add `--image` instead of `--page`.
 The CLI also needs the qualified `--reader-python`; source MCP `owner_view`<!-- mcp:source --> uses
 its host-pinned reader. No PDF renderer is needed. Only the selected frame reaches

@@ -39,7 +39,7 @@ CONTEXT_ARM_ID = "context_response_v1"
 SEARCH_ARM_ID = "mcp_search_v1"
 WORKFLOW_ARM_ID = "mcp_context_search_v1"
 CONTEXT_PROVIDER_ID = "context_recency_v1"
-# The replayed provider builds a command from its budget and nothing else.
+# The replay ignores command arguments, so these limits do not trim the prepared records.
 _REPLAY_BUDGET = Budget(name="replay", max_items=1, max_chars=1)
 
 Connect = Callable[[MemoryEvalSandbox], McpReader]
@@ -94,11 +94,7 @@ def section_items(response: Mapping[str, object]) -> list[dict[str, object]]:
 
 
 def withheld_sections(response: Mapping[str, object]) -> int:
-    """Count reserved sections whose items were left out for lack of budget.
-
-    Tedd marks such a section ``omitted``.  An empty section that is not
-    marked had nothing to show and is not counted.
-    """
+    """Count reserved sections explicitly marked omitted, regardless of item count."""
 
     return sum(section.get("omitted") is True for _name, section in _sections(response))
 
@@ -106,8 +102,8 @@ def withheld_sections(response: Mapping[str, object]) -> int:
 def sections_digest(responses: Sequence[Mapping[str, object]]) -> str:
     """Hash the complete content of every reserved section, in response order.
 
-    Two reads have the same digest only when every section has the same name,
-    flags, and items with the same field values in the same order.
+    Preserve response, section and item order. Canonical JSON sorts the keys
+    inside each section and item before hashing.
     """
 
     material = [[[name, section] for name, section in _sections(item)] for item in responses]
@@ -123,7 +119,7 @@ def _returned_records(response: Mapping[str, object]) -> list[dict[str, object]]
 
 
 def _payload_mismatches(responses: Sequence[Mapping[str, object]], scenario: Scenario) -> int:
-    """Count returned payloads that differ from the payload the catalog authored."""
+    """Count payload mismatches among returned records with an authored fixture."""
 
     authored = {fixture.record_id: fixture.payload for fixture in scenario.records}
     mismatches = 0
@@ -180,8 +176,9 @@ def deliver(
     required record counts as carried when one item with its ID holds every
     asserted field with the asserted value.  ``limits`` gives, for each
     response in order, the limits that call was made with. ``cli_envelope``
-    excludes the CLI-added fields from context limit checks only; response
-    cost and section digests still describe the complete responses.
+    excludes the CLI-added fields from context limit checks only. Response
+    cost covers each complete response. When sections are enabled, the digest
+    covers their names and contents.
 
     Raises:
         ValueError: If ``limits`` does not give one entry per response.
@@ -310,7 +307,9 @@ class ReadArm(Protocol):
     """One way of reading a project for a question."""
 
     @property
-    def arm_id(self) -> str: ...
+    def arm_id(self) -> str:
+        """Identify this read strategy in case results and comparison reports."""
+        ...
 
     @property
     def reads_sections(self) -> bool: ...
@@ -408,6 +407,12 @@ class McpContextSearchArm:
         )
 
     def read(self, sandbox: MemoryEvalSandbox, case: ProjectCase, budget: Budget) -> Delivery:
+        """Read scoped context, then search with the project question at the search-step limits.
+
+        Return one delivery that includes reserved sections and checks each response
+        against its own limits. A record seen twice has one ID in the merged packet
+        but contributes to both reads' item and payload costs.
+        """
         scenario = case.scenario
         started = time.perf_counter()
         context, search = self.connect(sandbox).call(

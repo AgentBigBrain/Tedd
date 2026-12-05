@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Explicit, scope-checked source capture and maintenance; never a retrieval hook."""
+"""Manage the private archive and run explicit source capture, lookup, inspection and rendering."""
 
 from __future__ import annotations
 
@@ -43,6 +43,7 @@ from tedd_knowledge_graph.source_capture import (
 from tedd_knowledge_graph.source_contracts import (
     DEFAULT_INSPECT_CHARS,
     MANIFEST_BYTES,
+    MAX_PDF_PAGES,
     OFFICE_IMAGE_READERS,
     READING_BYTES,
     ArchiveLimits,
@@ -67,16 +68,21 @@ from tedd_knowledge_graph.source_contracts import (
 from tedd_knowledge_graph.source_documents import DocumentReading, read_document
 from tedd_knowledge_graph.source_host import SourceHost
 from tedd_knowledge_graph.source_images import ImageReading
-from tedd_knowledge_graph.source_intake import IntakeFileRequest, IntakeHelpers
+from tedd_knowledge_graph.source_intake import IntakeFileRequest, IntakeHelpers, intake_path
 from tedd_knowledge_graph.source_macos_host import MacOSWorkerUnavailable, require_worker_boundary
 from tedd_knowledge_graph.source_preview_recovery import IS_LINUX, PreviewRecovery, recovery_report
 from tedd_knowledge_graph.source_read_requests import (
+    CheckMemoryRequest,
     InspectRequest,
+    ListGoogleRequest,
     LookupRequest,
     OwnerViewRequest,
+    RenderDocumentRequest,
+    RenderImageRequest,
     SourceReadRequest,
 )
 from tedd_knowledge_graph.source_reader_contracts import ReaderRequest
+from tedd_knowledge_graph.source_request_fields import checked_rectangle
 from tedd_knowledge_graph.source_review import ReviewRendering, SourceProgress
 from tedd_knowledge_graph.source_svg_host import SvgRenderer
 from tedd_knowledge_graph.v4_application_contracts import (
@@ -98,10 +104,17 @@ QUALIFIED_PRIVATE_VIEWER_PLATFORMS = frozenset({"win32", "linux"})
 
 class Parser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
+        """Raise SourceArchiveError with ``invalid_request`` without printing parser input."""
         raise SourceArchiveError("invalid_request")
 
 
 def parser() -> argparse.ArgumentParser:
+    """Build the parser for explicit source, configuration and archive commands.
+
+    All commands require a configuration path. The subcommand defines which
+    session, source and review arguments must accompany the request. Parsing an
+    invalid command line raises SourceArchiveError with ``invalid_request``.
+    """
     result = Parser(description=__doc__)
     result.add_argument("--config", required=True)
     commands = result.add_subparsers(dest="command", required=True, parser_class=Parser)
@@ -115,7 +128,7 @@ def parser() -> argparse.ArgumentParser:
         control.add_argument(
             "--operation-id",
             default=None,
-            help="Opaque prior disconnect ID for receipt reconciliation",
+            help="Prior disconnect ID to recheck its receipt with disconnect-google",
         )
     for name in (
         "init",
@@ -224,7 +237,7 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--reader-python")
             command.add_argument(
                 "--visual-review-sha256",
-                help="Exact original digest after reviewing every embedded image; never inferred from text extraction",
+                help="SHA-256 of the original after reviewing all embedded Office images or, for PDF intake, all pages",
             )
         if name == "intake-file":
             command.add_argument("--review-only", action="store_true")
@@ -239,7 +252,7 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--byte-start", type=int)
             command.add_argument("--byte-end", type=int)
             command.add_argument("--relevant-generated", action="store_true")
-            command.add_argument("--input-root", type=Path)
+            command.add_argument("--input-root")
             command.add_argument("--visual-pages", type=int)
         if name == "lookup":
             command.add_argument("--source-id")
@@ -324,8 +337,8 @@ def intake_file_request(
         ),
         subscription_id=args.subscription_id,
         subject_ids=tuple(args.subject_id),
-        input=Path(args.input),
-        metadata=Path(args.metadata),
+        input=intake_path(args.input),
+        metadata=intake_path(args.metadata),
         acquired_sha256=args.acquired_sha256,
         workflow_state="active" if host_helpers is not None else args.workflow_state,
         purpose=args.purpose,
@@ -334,12 +347,14 @@ def intake_file_request(
         byte_start=args.byte_start,
         byte_end=args.byte_end,
         relevant_generated=args.relevant_generated,
-        input_root=args.input_root,
+        input_root=intake_path(args.input_root) if args.input_root is not None else None,
         review_only=args.review_only,
         owner_review=args.owner_review,
         image_unit=args.image_unit,
         document_page=args.document_page,
-        image_rectangle=tuple(args.image_rectangle) if args.image_rectangle is not None else None,
+        image_rectangle=checked_rectangle(args.image_rectangle)
+        if args.image_rectangle is not None
+        else None,
         image_view=args.image_view,
         visual_review_sha256=args.visual_review_sha256,
         visual_pages=args.visual_pages,
@@ -348,6 +363,15 @@ def intake_file_request(
 
 
 def load_config(path: Path) -> tuple[bytes, dict[str, object]]:
+    """Read the private source configuration and retain its exact on-disk bytes.
+
+    Returns:
+        The byte snapshot for later change detection and the decoded JSON object.
+
+    Raises:
+        SourceArchiveError: ``source_corrupt`` if the configuration is not an object
+            or exceeds the manifest size limit.
+    """
     snapshot = source_files.read_bytes(
         graph.secure_state_path(path, "Source configuration"), MANIFEST_BYTES
     )
@@ -358,6 +382,14 @@ def load_config(path: Path) -> tuple[bytes, dict[str, object]]:
 
 
 def save_config(path: Path, expected: bytes, config: dict[str, object]) -> None:
+    """Replace the source configuration only if its bytes still match the snapshot.
+
+    Hold the configuration lock across the read and replacement. Write the encoded
+    configuration with a trailing newline.
+
+    Raises:
+        SourceArchiveError: ``capture_incomplete`` if the bytes differ from ``expected``.
+    """
     with graph.store_lock(path, 5):
         current, _ = load_config(path)
         if current != expected:
@@ -366,10 +398,18 @@ def save_config(path: Path, expected: bytes, config: dict[str, object]) -> None:
 
 
 def _paths_overlap(left: Path, right: Path) -> bool:
+    """Return whether the paths are equal or one is a lexical ancestor of the other."""
     return left == right or left in right.parents or right in left.parents
 
 
 def archive_path(value: object, store: Path, config: dict[str, object]) -> Path:
+    """Normalize an absolute archive path and check its separation from managed data.
+
+    Raises:
+        SourceArchiveError: ``privacy_rejected`` for a relative path or one equal to,
+            inside or above the store directory or configured vault. This check uses
+            the normalized candidate path and does not inspect its filesystem entries.
+    """
     path = Path(text(value))
     if not path.is_absolute():
         raise SourceArchiveError("privacy_rejected")
@@ -392,6 +432,11 @@ def open_archive(
     provider_check: ProviderCheck | None = None,
     audience: str = "model",
 ) -> Archive:
+    """Open the scoped archive with the access policy for the requested audience.
+
+    Use the owner-view policy for the owner and the source-access policy otherwise.
+    If a policy is present, attach the supplied provider check for this open.
+    """
     key = "source_owner_view_access_policy" if audience == "owner" else "source_access_policy"
     access = decode_access_policy(config.get(key), scope=scope, audience=audience)
     return Archive.open(
@@ -456,6 +501,12 @@ def host_reading_response(
     result = cast(dict[str, object], value)
     if completed.returncode != 0 or result.get("status") != "text_screened":
         code = result.get("status")
+        if (
+            code == "invalid_request"
+            and worker_args[:1] == ("image",)
+            and "--rectangle" in worker_args
+        ):
+            raise SourceArchiveError("invalid_request")
         if code not in (
             "source_corrupt",
             "privacy_rejected",
@@ -471,6 +522,13 @@ def host_reading_response(
 def pdf_reading(
     payload: bytes, args: argparse.Namespace | IntakeFileRequest, *, host: SourceHost | None = None
 ) -> PdfReading:
+    """Read PDF units after checking the review digest against the acquired bytes.
+
+    Raises:
+        SourceArchiveError: ``privacy_rejected`` when the review digest differs, the
+            reported page count differs from the reviewed count, or the reader omits
+            the required visual-review flag.
+    """
     if sha256(args.visual_review_sha256) != digest(payload):
         raise SourceArchiveError("privacy_rejected")
     helpers = args.helpers if isinstance(args, IntakeFileRequest) else args
@@ -479,7 +537,7 @@ def pdf_reading(
         if host is not None and host.reader is not None
         else host_reading_response(payload, helpers.reader_python, "source_pdf_host.py")
     )
-    count = positive(result.get("page_count"), maximum=256)
+    count = positive(result.get("page_count"), maximum=MAX_PDF_PAGES)
     if count != args.visual_pages or result.get("visual_review_required") is not True:
         raise SourceArchiveError("privacy_rejected")
     return PdfReading(
@@ -500,6 +558,16 @@ def office_reading(
     sheet_excerpt: bool = False,
     host: SourceHost | None = None,
 ) -> DocumentReading:
+    """Extract Office units and declared coverage gaps bound to the original bytes.
+
+    Use the configured host reader for DOCX text or the Office worker for other
+    supported formats and sheet excerpts.
+
+    Raises:
+        SourceArchiveError: ``capability_unavailable`` if a host reader is configured
+            and the request is not plain DOCX extraction. A mismatched kind or digest,
+            an unbounded resource report or malformed result raises ``source_corrupt``.
+    """
     if host is not None and host.reader is not None:
         if kind != "docx" or sheet_excerpt:
             raise SourceArchiveError("capability_unavailable")
@@ -563,6 +631,18 @@ def image_reading(
     av1: Av1Validator | None = None,
     host: SourceHost | None = None,
 ) -> ImageReading:
+    """Inspect image bytes or render a selected unit and verify the returned reading.
+
+    Args:
+        position: One-based unit number, up to 256. Omit for an inventory only.
+        rectangle: Four oriented pixel coordinates for a selected unit.
+        view: Presentation by default. Reconstruction requires a selected unit.
+
+    Raises:
+        SourceArchiveError: ``capability_unavailable`` if the configured host reader
+            is asked for a crop, reconstruction or external SVG or AV1 helper.
+            A result for a different unit, rectangle or view raises ``source_corrupt``.
+    """
     if (
         view not in ("presentation", "reconstruction")
         or position is None
@@ -683,6 +763,15 @@ def _capture_reservation(
                     raise SourceArchiveError("scope_denied")
 
 
+def _read_local_capture_metadata(path: Path, maximum: int) -> SourceMetadata:
+    """Read a private descriptor, reporting a missing file as source_unavailable."""
+    try:
+        payload = source_files.read_bytes(path, maximum)
+    except FileNotFoundError as error:
+        raise SourceArchiveError("source_unavailable") from error
+    return decode_metadata(parse_json(payload))
+
+
 def capture(
     archive: Archive,
     args: argparse.Namespace | IntakeFileRequest,
@@ -691,6 +780,22 @@ def capture(
     *,
     host: SourceHost | None = None,
 ) -> dict[str, object]:
+    """Review a selected local source or publish its checked bytes and extracted units.
+
+    Check the input against the acquisition digest and the metadata against the task,
+    run and subject scope. Extraction precedes the final configuration and scope
+    check. Image publication requires review receipts for the applicable audience.
+
+    Returns:
+        A ``not_preserved`` reason for skipped intake, a ``source_review`` response
+        without an archive write for review-only intake, or the archive receipt.
+        Owner image review sends the PNG to the private viewer.
+
+    Raises:
+        SourceArchiveError: ``scope_denied`` for a mismatched scope, task or run,
+            ``source_corrupt`` for an acquisition digest mismatch, or
+            ``privacy_rejected`` if the owner declines the image review.
+    """
     from tedd_knowledge_graph import source_intake
 
     helpers: IntakeHelpers | argparse.Namespace
@@ -713,9 +818,7 @@ def capture(
         helpers = args
         selection = None
         review_only = owner_review = False
-    metadata: SourceMetadata = decode_metadata(
-        parse_json(source_files.read_bytes(Path(args.metadata), archive.limits.manifest_bytes))
-    )
+    metadata = _read_local_capture_metadata(Path(args.metadata), archive.limits.manifest_bytes)
     if (
         metadata.scope.key != scope.key
         or metadata.task_id != session.task_id
@@ -826,6 +929,7 @@ def capture(
 
                     @contextmanager
                     def owner_handoff() -> Iterator[None]:
+                        """Recheck scope and PNG identity and mark a successful owner handoff."""
                         with (
                             _capture_reservation(archive, args, scope, session, check_access=True),
                             collecting(session, scope),
@@ -900,6 +1004,7 @@ def capture(
 
                     @contextmanager
                     def review_delivery() -> Iterator[None]:
+                        """Recheck scope and local file access for delivery of the review."""
                         with _capture_reservation(archive, args, scope, session, check_access=True):
                             if host.authorize_local is None or not host.authorize_local(
                                 Path(args.input)
@@ -1034,18 +1139,26 @@ def _image_geometry(preview: ReviewRendering | None) -> dict[str, object]:
 
 
 def render_image(
-    archive: Archive, args: argparse.Namespace, host: SourceHost | None = None
+    archive: Archive, args: RenderImageRequest, host: SourceHost | None = None
 ) -> dict[str, object]:
-    ref = parse_source_uri(args.source_uri)
+    """Render the saved image unit and verify its reference before returning the PNG.
+
+    The response carries base64 PNG data, the original and derivative hashes and
+    the unit position. Standalone images also include geometry and coverage gaps.
+
+    Raises:
+        SourceArchiveError: ``invalid_request`` when the worker rejects a crop.
+    """
+    ref = args.source_ref
     payload, png, selected, preview, gaps = _saved_image(
         archive,
         ref,
-        args.reader_python,
+        args.helpers.reader_python,
         args.image_rectangle,
         operation="render",
         view=args.image_view,
-        svg=_svg_renderer(args),
-        av1=_av1_validator(args),
+        svg=_svg_renderer(args.helpers),
+        av1=_av1_validator(args.helpers),
         host=host,
     )
     archive.verify_refs((ref,), operation="render")
@@ -1063,6 +1176,13 @@ def render_image(
 
 
 def _render_office_png(payload: bytes, kind: str, selected: SourceUnit, reader: object) -> bytes:
+    """Render a selected embedded Office image and check it against the saved unit.
+
+    Raises:
+        SourceArchiveError: ``source_unavailable`` if the unit is not an image page.
+            A mismatched source, position, unit, reader or PNG digest raises
+            ``source_corrupt``.
+    """
     if selected.kind != "image_page":
         raise SourceArchiveError("source_unavailable")
     result = object_fields(
@@ -1096,11 +1216,21 @@ def _render_office_png(payload: bytes, kind: str, selected: SourceUnit, reader: 
 
 def _office_document_page(
     archive: Archive,
-    args: argparse.Namespace | IntakeFileRequest | OwnerViewRequest,
+    args: argparse.Namespace | IntakeFileRequest | OwnerViewRequest | RenderDocumentRequest,
     payload: bytes,
     kind: str,
     host: SourceHost | None,
 ) -> dict[str, object]:
+    """Render one Office page for intake review or display of a saved document.
+
+    The configured host reader supports DOCX pages only. The conversion route
+    starts the worker with a private staging directory under its configured root.
+
+    Raises:
+        SourceArchiveError: ``capability_unavailable`` if the page or required helpers
+            are missing or the host reader cannot handle the kind. A conversion root
+            overlapping the archive, store directory or vault raises ``privacy_rejected``.
+    """
     if host is not None and host.reader is not None:
         if kind != "docx" or args.document_page is None:
             raise SourceArchiveError("capability_unavailable")
@@ -1111,7 +1241,7 @@ def _office_document_page(
     require_worker_boundary()
     from tedd_knowledge_graph.source_office_host import document_page
 
-    helpers = args.helpers if isinstance(args, (IntakeFileRequest, OwnerViewRequest)) else args
+    helpers = args if isinstance(args, argparse.Namespace) else args.helpers
     page = args.document_page
     if (
         page is None
@@ -1139,9 +1269,10 @@ def _office_document_page(
 
 
 def render_document(
-    archive: Archive, args: argparse.Namespace, host: SourceHost | None
+    archive: Archive, args: RenderDocumentRequest, host: SourceHost | None
 ) -> dict[str, object]:
-    ref = parse_source_uri(args.source_uri)
+    """Render the requested page and recheck its source before returning the pixels."""
+    ref = args.source_ref
     payload, kind = archive.office_document(ref)
     result = _office_document_page(archive, args, payload, kind, host)
     archive.verify_refs((ref,), operation="render")
@@ -1216,6 +1347,16 @@ def _execute(
     provider_check: ProviderCheck | None = None,
     host: SourceHost | None = None,
 ) -> dict[str, object]:
+    """Dispatch a local archive command using the configured store and subscription.
+
+    Status reads configuration and recovery state. Disable turns off capture and
+    configured previews and attempts preview cleanup. An inactive capture returns
+    before opening the archive. Other commands resolve the authorized scope from
+    the graph before acting on its archive.
+
+    Initialization may create the archive and saves the enabled configuration after
+    checking the original snapshot. Backup and restore leave the destination inactive.
+    """
     config_path = Path(args.config)
     snapshot, config = load_config(config_path)
     enabled = config.get("source_capture_enabled", False)
@@ -1320,14 +1461,14 @@ def _execute(
                 if len(encode(inspection).decode("utf-8")) + 1 > args.max_chars:
                     raise SourceArchiveError("limit_exceeded")
                 return inspection
+            if isinstance(args, RenderDocumentRequest):
+                return render_document(archive, args, host)
+            if isinstance(args, RenderImageRequest):
+                return render_image(archive, args, host)
             if isinstance(args, IntakeFileRequest) or args.command.startswith("capture-"):
                 return capture(archive, args, scope, session, host=host)
             if args.command == "render-page":
                 return render_page(archive, args, host)
-            if args.command == "render-image":
-                return render_image(archive, args, host)
-            if args.command == "render-document":
-                return render_document(archive, args, host)
             if args.command == "recover":
                 archive.recover()
                 return {"status": "recovered"}
@@ -1383,19 +1524,28 @@ def _read_reservation(
 
 
 def execute(
-    args: argparse.Namespace | IntakeFileRequest | OwnerViewRequest | SourceReadRequest,
+    args: argparse.Namespace
+    | IntakeFileRequest
+    | SourceReadRequest
+    | ListGoogleRequest
+    | OwnerViewRequest,
     *,
     host: SourceHost | None = None,
 ) -> dict[str, object]:
-    """Fresh release-boundary checks for all source-discovery/read routes."""
-    if isinstance(args, SourceReadRequest):
-        return _read_source(args, host)
+    """Dispatch a parsed source command or a typed intake, listing or read request.
+
+    Lookup, inspection and rendering recheck local authority before releasing
+    results. Other commands use their own capture, maintenance or display checks.
+    """
     if isinstance(args, OwnerViewRequest):
         return owner_view_command(args, host)
-    if isinstance(args, IntakeFileRequest):
-        return _execute(args, host=host)
-    if args.command == "intake-file":
-        return _execute(intake_file_request(args), host=host)
+    if isinstance(args, ListGoogleRequest):
+        return list_google_command(args, host)
+    if isinstance(args, SourceReadRequest):
+        return _read_source(args, host)
+    if isinstance(args, IntakeFileRequest) or args.command == "intake-file":
+        request = args if isinstance(args, IntakeFileRequest) else intake_file_request(args)
+        return _execute(request, host=host)
     if args.command == "owner-view":
         return owner_view_command(OwnerViewRequest.from_cli(args), host)
     if args.command == "capture-google":
@@ -1403,7 +1553,7 @@ def execute(
     if args.command == "import-exports":
         return import_exports_command(args, host)
     if args.command == "list-google":
-        return list_google_command(args, host)
+        return list_google_command(ListGoogleRequest.from_cli(args), host)
     if args.command == "forget":
         return forget_command(args)
     if args.command == "restrict":
@@ -1426,7 +1576,11 @@ def execute(
         return _read_source(LookupRequest.from_cli(args), host)
     if args.command == "inspect":
         return _read_source(InspectRequest.from_cli(args), host)
-    if args.command in ("render-page", "render-image", "render-document"):
+    if args.command == "render-image":
+        return _read_source(RenderImageRequest.from_cli(args), host)
+    if args.command == "render-document":
+        return _read_source(RenderDocumentRequest.from_cli(args), host)
+    if args.command == "render-page":
         return _read_source(args, host)
     return _execute(args, host=host)
 
@@ -1434,6 +1588,18 @@ def execute(
 def _read_source(
     args: argparse.Namespace | SourceReadRequest, host: SourceHost | None
 ) -> dict[str, object]:
+    """Prepare a source response and recheck local authority before releasing it.
+
+    Lookup repeats discovery and returns the newly authorized page. Inspection
+    checks its related versions and history head. Rendering checks the selected
+    reference. When the host supports it, retain the local reservation so the
+    sender can check authority again during delivery.
+
+    Raises:
+        SourceArchiveError: ``capture_incomplete`` when discovery snapshots differ or
+            ``scope_denied`` if the configuration, graph state or authorized scope
+            changes before the local delivery reservation.
+    """
     config_path = Path(args.config)
     config_bytes, config = load_config(config_path)
     store_path = graph.secure_state_path(config.get("store_path"), "Canonical store")
@@ -1472,7 +1638,7 @@ def _read_source(
         else:
             ref = (
                 args.source_ref
-                if isinstance(args, InspectRequest)
+                if isinstance(args, SourceReadRequest)
                 else parse_source_uri(args.source_uri)
             )
             refs = (ref,)
@@ -1524,32 +1690,27 @@ def _read_source(
         return result
 
 
-def list_google_command(args: argparse.Namespace, host: SourceHost | None) -> dict[str, object]:
+def list_google_command(request: ListGoogleRequest, host: SourceHost | None) -> dict[str, object]:
     """Read one task-authorized folder page without creating source observations."""
     if host is None or host.list_google is None or host.collecting is None:
         raise SourceArchiveError("capability_unavailable")
-    config_path = Path(args.config)
-    snapshot, config = load_config(config_path)
+    snapshot, config = load_config(request.config)
     if config.get("source_capture_enabled") is not True:
         raise SourceArchiveError("scope_denied")
     store_path = graph.secure_state_path(config.get("store_path"), "Canonical store")
-    session = GraphReadSession(
-        args.producer_agent_id, args.task_id, args.producer_run_id, args.consumer_id
-    )
-    graph_scope = GraphReadScope(ReadScopeKind.SUBSCRIPTION, args.subscription_id)
-    subjects = tuple(args.subject_id)
+    graph_scope = GraphReadScope(ReadScopeKind.SUBSCRIPTION, request.subscription_id)
     with v4.open_store(store_path, readonly=True) as store:
         with store.read_snapshot():
-            scope = authorized_scope(store, session, graph_scope, subjects)
+            scope = authorized_scope(store, request.session, graph_scope, request.subject_ids)
             state = dict(store.state())
-        with host.collecting(session, scope):
+        with host.collecting(request.session, scope):
             pass
-        result = host.list_google(scope, args.folder_id, args.page_token)
-        with host.collecting(session, scope), store.read_snapshot():
+        result = host.list_google(scope, request.folder_id, request.page_token)
+        with host.collecting(request.session, scope), store.read_snapshot():
             if (
-                authorized_scope(store, session, graph_scope, subjects) != scope
+                authorized_scope(store, request.session, graph_scope, request.subject_ids) != scope
                 or dict(store.state()) != state
-                or load_config(config_path)[0] != snapshot
+                or load_config(request.config)[0] != snapshot
             ):
                 raise SourceArchiveError("scope_denied")
         return result
@@ -1627,6 +1788,11 @@ def import_exports_command(args: argparse.Namespace, host: SourceHost | None) ->
     def confirmed(
         source: SourceMetadata, checksum: str, operation: str, audience: str
     ) -> AccessDecision:
+        """Authorize model capture only for an owner-confirmed export binding.
+
+        Recheck retention exclusions and refuse cancellation, other operations, audiences
+        or bindings with SourceArchiveError code ``scope_denied``.
+        """
         assert host.check_retention is not None and host.cancelled is not None
         host.check_retention(source)
         binding = access_binding(source, checksum)
@@ -1643,6 +1809,7 @@ def import_exports_command(args: argparse.Namespace, host: SourceHost | None) ->
 
     @contextmanager
     def publication(source: SourceMetadata) -> Iterator[None]:
+        """Recheck the source's retention authority under the turn reservation before writing."""
         assert host.collecting is not None and host.check_retention is not None
         with host.collecting(session, scope):
             # The archive enters this after waiting for its lock. A new denial
@@ -1725,6 +1892,15 @@ def _cleanup_export_copies(
     export_root: Path,
     copies: list[tuple[Path, tuple[int, int], bytes]],
 ) -> dict[str, object]:
+    """Attempt to remove the acquired export copies and report each cleanup outcome.
+
+    Match each copy by file identity and exact bytes. Linux uses scoped recovery
+    entries under the configuration lock and saves a recovery key if needed.
+
+    Returns:
+        A one-based item number and removal flag per copy, plus recovery status on
+        Linux. An unconfirmed removal leaves that item's flag false.
+    """
     results: list[dict[str, object]] = [
         {"item": index, "removed": False} for index in range(1, len(copies) + 1)
     ]
@@ -1920,12 +2096,7 @@ def owner_view_command(args: OwnerViewRequest, host: SourceHost | None) -> dict[
         scope=scope,
         access=access,
     )
-    try:
-        ref = parse_source_uri(args.source_uri)
-    except SourceArchiveError as error:
-        if error.code == "source_corrupt":
-            raise SourceArchiveError("invalid_request") from error
-        raise
+    ref = args.source_ref
     excerpt = archive.read(ref, operation="owner_view", max_chars=args.max_chars)
     if not excerpt.units:
         raise SourceArchiveError("limit_exceeded")
@@ -2287,6 +2458,12 @@ def forget_command(args: argparse.Namespace) -> dict[str, object]:
             raise SourceArchiveError("capture_incomplete")
 
         def preflight() -> None:
+            """Deny the reviewed source versions under the caller's SQLite writer reservation.
+
+            Raises:
+                SourceArchiveError: ``scope_denied`` if scope or configuration changed, or
+                    ``capture_incomplete`` if the reviewed impact has changed.
+            """
             # Called with SQLite's writer reserved; only nonlocking config reads.
             with v4.open_store(store_path, readonly=True) as guard, guard.read_snapshot():
                 current = authorized_scope(guard, session, graph_scope, tuple(args.subject_id))
@@ -2538,6 +2715,7 @@ def _publish_owner_preview(
     expected_state = prepared.state_sha256
 
     def check_state(store: v4.KnowledgeGraphV4) -> None:
+        """Recheck local scope, graph state and cited versions before publishing owner notes."""
         verify_evidence_state(store, archive, prepared.request, expected_state, refs, heads)
 
     with v4.open_store(store_path, readonly=True) as store, store.read_snapshot():
@@ -2627,6 +2805,12 @@ def _publish_owner_preview(
 
 
 def _recovery_root(config_path: Path, config: dict[str, object], name: str) -> Path:
+    """Return a recovery path separate from the configured graph file, archive and vault.
+
+    Raises:
+        SourceArchiveError: ``privacy_rejected`` when the paths coincide or one
+            contains the other.
+    """
     root = Path(os.path.abspath(config_path.parent / name))
     # Config may legitimately sit beside the SQLite file. Exclude the actual
     # graph file, archive and whole configured vault, not their shared parent.
@@ -2836,28 +3020,38 @@ def _restrict_source(
 
 
 def evidence_command(
-    args: argparse.Namespace, store: object, canonical_path: Path, *, host: SourceHost | None = None
+    args: argparse.Namespace | CheckMemoryRequest,
+    store: object,
+    canonical_path: Path,
+    *,
+    host: SourceHost | None = None,
 ) -> dict[str, object]:
-    """CLI-only composition; no operator-full switch or arbitrary archive path."""
+    """Read the cited evidence under the configured store and authorized task scope."""
     from tedd_knowledge_graph.v4_source_evidence import EvidenceRequest, gather
 
     if not isinstance(store, v4.KnowledgeGraphV4) or not store.readonly:
         raise V4CLIError("scope_denied")
     try:
+        if isinstance(args, argparse.Namespace):
+            args = CheckMemoryRequest.from_cli(args)
         maximum = args.max_chars
         if type(maximum) is not int or not 200 < maximum <= 48_000:
             raise SourceArchiveError("limit_exceeded")
-        request = EvidenceRequest(
-            GraphReadSession(
-                args.producer_agent_id, args.task_id, args.producer_run_id, args.consumer_id
-            ),
-            GraphReadScope(ReadScopeKind.SUBSCRIPTION, args.subscription_id),
-            tuple(args.subject_id),
-            args.id,
-            args.revision,
-            maximum - 100,
-            args.max_versions,
-        )
+        try:
+            request = EvidenceRequest(
+                args.session,
+                GraphReadScope(ReadScopeKind.SUBSCRIPTION, args.subscription_id),
+                args.subject_ids,
+                args.record_id,
+                args.revision,
+                maximum - 100,
+                args.max_versions,
+            )
+        except SourceArchiveError as error:
+            # Only caller fields have been examined at this point.
+            if error.code == "source_corrupt":
+                raise SourceArchiveError("invalid_request") from error
+            raise
         config_bytes, config = load_config(Path(args.config))
         if Path(str(config.get("store_path"))).resolve() != canonical_path.resolve():
             raise SourceArchiveError("scope_denied")
@@ -2874,6 +3068,7 @@ def evidence_command(
         def retain_selection(
             state: Mapping[str, object], refs: tuple[SourceRef, ...], heads: Mapping[SourceRef, str]
         ) -> None:
+            """Bind the selected evidence and history heads to the host's delivery reservation."""
             if host is not None and host.retain_delivery is not None:
                 host.retain_delivery(
                     partial(
@@ -3028,6 +3223,11 @@ def execute_cli(args: argparse.Namespace) -> dict[str, object]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run one source command and write its JSON result followed by a newline to stdout.
+
+    Return one for handled failures, incomplete forget or disconnect, or an explicit
+    incomplete cleanup status. Other returned results yield zero.
+    """
     try:
         result = execute_cli(parser().parse_args(argv))
     except MacOSWorkerUnavailable as error:

@@ -59,10 +59,17 @@ On Windows PowerShell:
 For direct cross-platform execution, run `python scripts/verify_release.py` (or `python3 scripts/verify_release.py` when that is the installed Python 3.10+ command). The Bash wrapper keeps shell syntax validation mandatory; the direct Python and PowerShell paths run it whenever Bash is available.
 
 Repository-only tests live under `tests/`; they are not shipped inside
-`plugins/tedd`. To run the same complete discovery used by the release verifier,
-use `python -B -m unittest discover -s tests -t . -p "test_*.py"`. Focused suites
-use their package name, for example
-`python -B -m unittest tests.tooling.test_tedd_mcp_packaging`.
+`plugins/tedd`. The release verifier gives test processes a disposable home
+so graph commands discover only test data. To run selected tests in the same
+environment, use this command from the repository root in PowerShell or Bash.
+Replace the test names on the last line to run a different selection.
+
+```shell
+python -B -c "import os, subprocess, sys
+from scripts.verify_release import isolated_test_environment
+with isolated_test_environment(dict(os.environ)) as env:
+    sys.exit(subprocess.call([sys.executable, '-B', '-m', 'unittest', *sys.argv[1:]], env=env))" tests.knowledge_graph.test_knowledge_graph_missing_store tests.tooling.test_verify_release.VerifyReleaseTests.test_graph_defaults_and_doctor_use_the_disposable_home
+```
 
 Before opening a pull request that changes Python or developer tooling, also run the repository-local quality gates:
 
@@ -79,6 +86,15 @@ function name, rule, measured count, and limit. Follow the
 [function growth guide](.agents/skills/python-development/references/tooling-lint-ruff.md#reviewing-function-growth)
 to review the design or document why the higher limit is warranted.
 The Linux 3.10, Windows 3.14, and macOS 3.14 matrix runs each measure branch coverage.
+
+Give each production module a short overview. Document shared definitions and
+functions that save data, publish it, or decide who can read it. Describe what
+the caller can rely on, including what happens if an operation fails partway.
+The verifier checks for missing overviews, docstrings on functions and methods
+spanning at least 30 lines, and definitions it can trace through imports.
+Reviewers check wording and calls the static check cannot trace, including
+methods reached through an instance. See the
+[Python documentation rule](.agents/skills/python-development/references/coding-documentation-api-contracts.md#required-documentation).
 
 CI runs on pull requests and pushes to `main`, `fix/**`, and `tedd-*-beta.*`.
 Check the run for the exact commit being proposed. A green run on an earlier

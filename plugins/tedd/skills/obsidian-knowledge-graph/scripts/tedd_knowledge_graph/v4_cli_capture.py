@@ -1,4 +1,9 @@
-"""Transactional capture command family for the v4 CLI."""
+"""Adapt the v4 capture and handoff commands to the graph backend.
+
+``handle_capture_command`` reads reviewed plans, builds capture requests and
+handles local handoff receipts. The caller supplies the store and the handler
+that validates and commits graph changes.
+"""
 
 from __future__ import annotations
 
@@ -31,6 +36,11 @@ def _publish_receipt(
     identity: handoff_receipts.HandoffIdentity,
     services: CommandServices,
 ) -> dict[str, object]:
+    """Write and reverify a reconstructed handoff receipt only when it is verified.
+
+    Return the reconstruction directly for other statuses. If the written copy fails
+    verification, return a pending receipt with reason ``receipt_not_verified``.
+    """
     receipt = handoff_receipts.reconstruct_receipt(store, identity)
     if receipt["status"] != "verified":
         return receipt
@@ -46,6 +56,32 @@ def _handle_handoff(
     store: object,
     services: CommandServices,
 ) -> dict[str, object]:
+    """Record, rebuild or check the handoff receipt of one prompt.
+
+    Only the receipt file is written; the graph is read. The arguments select one
+    of three modes:
+
+    - ``nothing``: write an ``agent_asserted`` receipt carrying ``reason`` and
+      return it.
+    - ``reconstruct``: rebuild the receipt from the committed captures. A receipt
+      whose status is not ``verified`` is returned without being written. Otherwise
+      it is written and read back, and the result is that receipt, or status
+      ``pending`` with reason ``receipt_not_verified`` when the file read back does
+      not verify.
+    - neither: read the saved file. The result is status ``pending`` with reason
+      ``receipt_missing`` when there is no file, the saved receipt when it is an
+      accepted nothing-to-save assertion or verifies against the journal, and
+      status ``unverified`` with reason ``receipt_not_verified`` otherwise.
+
+    Raises:
+        V4CLIError: When ``nothing`` is combined with ``reconstruct``, when
+            ``reason`` is given without ``nothing``, or when the consumer, agent or
+            task identifier is refused.
+        HandoffError: When the prompt ID is not a bounded opaque identifier, when
+            the identity does not own the registered consumer, when the
+            nothing-to-save reason is refused, or when ``nothing`` is used for a
+            prompt that has committed captures.
+    """
     identity = handoff_receipts.HandoffIdentity(
         services.opaque_id(argument(args, "consumer_id"), "consumer ID", record=True),
         services.opaque_id(argument(args, "producer_agent_id"), "producer agent ID"),
@@ -80,6 +116,7 @@ def _handle_handoff(
 
 
 def _plan_integer(value: str) -> int:
+    """Accept only the literal JSON number 1, raising ValueError for any other token."""
     # Early Python 3.10 has no integer digit cap. This schema needs only version 1.
     if value != "1":
         raise ValueError("capture plan accepts only the version 1 integer")
@@ -87,6 +124,7 @@ def _plan_integer(value: str) -> int:
 
 
 def _plan_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Build a plan object, raising ValueError if the same field occurs twice."""
     result: dict[str, object] = {}
     for key, value in pairs:
         if key in result:
@@ -96,6 +134,12 @@ def _plan_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 
 def _read_plan_file(value: str, fingerprint: str | None, services: CommandServices) -> str:
+    """Read the private version-one plan and return its bounded token for application.
+
+    Raises:
+        V4CLIError: If the snapshot lacks file content, the JSON or shape is invalid,
+            or its fingerprint differs from the reviewed value.
+    """
     snapshot = services.snapshot_plan_input(services.bounded_text(value, "capture plan path", 4096))
     if snapshot.content is None:
         raise V4CLIError("capture plan must be a private file")

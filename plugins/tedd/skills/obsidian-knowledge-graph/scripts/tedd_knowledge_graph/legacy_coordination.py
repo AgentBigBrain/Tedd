@@ -43,6 +43,12 @@ class ProjectLatestFromStore(Protocol):
 
 @dataclass(frozen=True)
 class CoordinationDependencies:
+    """Facade hooks and schema versions used by the coordination functions.
+
+    ``default_lock_timeout_seconds`` is the lock timeout ``maybe_project_latest``
+    uses when the parsed arguments carry no ``lock_timeout``.
+    """
+
     index_schema_version: str
     graph_schema_version: str
     default_lock_timeout_seconds: float
@@ -63,6 +69,15 @@ def index_status(
     canonical_digest: str,
     dependencies: CoordinationDependencies,
 ) -> JsonObject:
+    """Describe the recall index of a store and whether it matches the given graph.
+
+    Returns:
+        A mapping with the index path, whether the file exists, the result of the
+        full health check, the index metadata, and the graph's digest and committed
+        watermark. ``current`` is true only when the index is healthy and its
+        metadata records the expected index schema version, graph schema version,
+        canonical digest and committed watermark.
+    """
     path = dependencies.recall_index_path(store_path)
     metadata = dependencies.read_recall_index_meta(path)
     healthy = dependencies.recall_index_healthy(path, full=True)
@@ -89,6 +104,13 @@ def ensure_latest_recall_index(
     timeout_seconds: float,
     dependencies: CoordinationDependencies,
 ) -> JsonObject:
+    """Refresh the recall index and confirm the store did not change meanwhile.
+
+    Loads the graph, refreshes the index for its digest, then loads the store again.
+    When the digest is unchanged the index result is returned. After three attempts
+    that each saw a different digest, the last result is returned with ``status`` set
+    to ``canonical_advanced_during_reindex`` and ``current`` set to false.
+    """
     result: JsonObject = {}
     for _ in range(3):
         graph, digest, _ = dependencies.load_graph_with_digest(store_path)
@@ -109,6 +131,14 @@ def maybe_project_latest(
     store_path: Path,
     dependencies: CoordinationDependencies,
 ) -> JsonObject | None:
+    """Project the store into the configured vault when ``--project`` was requested.
+
+    A missing ``mode`` argument defaults to ``review_safe`` and a missing
+    ``lock_timeout`` to ``dependencies.default_lock_timeout_seconds``.
+
+    Returns:
+        The projection result, or ``None`` when ``args.project`` is missing or false.
+    """
     if not getattr(args, "project", False):
         return None
     vault, root_name = dependencies.resolve_projection(args, config)
@@ -129,6 +159,12 @@ def migration_backup_path(
     watermark: int,
     digest: str,
 ) -> Path:
+    """Return the backup path for a store that is about to be migrated.
+
+    The path is beside the store. Its name is the store file name followed by the
+    stored schema version, ``watermark-`` and the watermark, the first 12 characters
+    of the digest, and ``backup``, joined by dots. Nothing is written.
+    """
     return store_path.with_name(
         f"{store_path.name}.{stored_version}.watermark-{watermark}.{digest[:12]}.backup"
     )

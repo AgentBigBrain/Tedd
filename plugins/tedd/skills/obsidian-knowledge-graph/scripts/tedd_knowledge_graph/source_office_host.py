@@ -1,4 +1,20 @@
-"""Disposable document/image worker using existing process limits, not a sandbox."""
+"""Disposable document/image worker using existing process limits, not a sandbox.
+
+Run as a script (``main``), this module is the child process that limits its own
+memory and CPU time with ``limit_worker``, reads one Office document or
+standalone image from standard input and writes one JSON result to standard
+output. Imported by the parent, it provides ``document_page``, which stages a
+private working directory, runs that child for one page under a 60-second wall
+clock and a cancellation event, kills it (on POSIX its whole session) and checks
+the result against the bytes it sent.
+
+Page rendering is a LibreOffice conversion under a fresh profile configured to
+disable macros and active content, not Microsoft Office pagination. Callers
+supply the interpreter, converter and renderer as absolute paths to files.
+
+Main entry points: ``document_page``, ``main``, ``render_document``,
+``render_image`` and ``inspect_image``.
+"""
 
 from __future__ import annotations
 
@@ -48,6 +64,7 @@ def document_page(
     """Parent-owned private staging and process-tree lifetime for one selected page."""
     from tedd_knowledge_graph import source_files
     from tedd_knowledge_graph.source_contracts import (
+        MAX_DOCUMENT_PAGE,
         READING_BYTES,
         SourceArchiveError,
         decoded_png,
@@ -57,7 +74,7 @@ def document_page(
     )
     from tedd_knowledge_graph.source_macos_host import require_worker_boundary
 
-    positive(page, maximum=256)
+    positive(page, maximum=MAX_DOCUMENT_PAGE)
     if kind not in ("docx", "xlsx", "pptx") or len(payload) > 64 * 1024**2:
         raise SourceArchiveError("source_unavailable")
     if any(not path.is_absolute() or not path.is_file() for path in (reader, converter, renderer)):
@@ -159,7 +176,7 @@ def document_page(
                 or result.get("resources") != "bounded"
             ):
                 raise SourceArchiveError()
-            if page > positive(result.get("page_count"), maximum=256):
+            if page > positive(result.get("page_count"), maximum=MAX_DOCUMENT_PAGE):
                 raise SourceArchiveError()
             decoded_png(result)
             return result
@@ -386,12 +403,17 @@ def render_document(
     The parent owns process-tree termination and cleanup even on worker timeout.
     """
     from tedd_knowledge_graph import source_files, source_pdf_host
-    from tedd_knowledge_graph.source_contracts import SourceArchiveError, digest, positive
+    from tedd_knowledge_graph.source_contracts import (
+        MAX_DOCUMENT_PAGE,
+        SourceArchiveError,
+        digest,
+        positive,
+    )
     from tedd_knowledge_graph.source_macos_host import require_worker_boundary
     from tedd_knowledge_graph.source_office import read_office
 
     require_worker_boundary()
-    positive(page, maximum=256)
+    positive(page, maximum=MAX_DOCUMENT_PAGE)
     reading = read_office(payload, kind, inspect_image=inspect_image, for_rendering=True)
     if any(not path.is_absolute() or not path.is_file() for path in (converter, renderer)):
         raise SourceArchiveError("capability_unavailable")
@@ -471,7 +493,7 @@ def render_document(
     screened = source_pdf_host.extract(pdf)
     if screened.get("status") != "text_screened":
         raise SourceArchiveError(str(screened.get("status", "capability_unavailable")))
-    count = positive(screened.get("page_count"), maximum=256)
+    count = positive(screened.get("page_count"), maximum=MAX_DOCUMENT_PAGE)
     if page > count:
         raise SourceArchiveError("source_unavailable")
     rendered = source_pdf_host.render(pdf, page, renderer)
@@ -492,6 +514,34 @@ def render_document(
 
 
 def main() -> int:
+    """Run one worker job from the command line and write its JSON result to stdout.
+
+    The process first limits itself with ``limit_worker`` (2 GiB of memory for a page
+    rendering or a standalone image, otherwise ``MAX_MEMORY``; ``MAX_SECONDS`` of CPU
+    time), then reads the source bytes from standard input. The arguments select
+    the job:
+
+    - ``<kind>``: read an Office document and return its units and gaps;
+    - ``<kind> --sheet-excerpt``: the same, read as a sheet excerpt;
+    - ``<kind> --render-unit <position>``: read it, then render that image unit;
+    - ``<kind> --render-page <page> --converter <path> --renderer <path>
+      --private-root <path>``: render one page with ``render_document``;
+    - ``image`` followed by option pairs (``--view``, ``--rectangle``,
+      ``--render-unit``, ``--svg-renderer``, ``--svg-font``, ``--av1-validator``):
+      inspect or render a standalone image with ``image_response``.
+
+    Handled failures produce a JSON status. A ``SourceArchiveError`` supplies its
+    own code. The worker returns ``limit_exceeded`` for a
+    ``MemoryError`` or a result larger than ``MAX_OUTPUT``, and
+    ``capability_unavailable`` for ``OSError``, ``ValueError``,
+    ``NotImplementedError``, ``RuntimeError`` or a subprocess timeout. A standalone
+    image job that finishes after its ``MAX_SECONDS`` wall-clock deadline reports
+    ``limit_exceeded``. On macOS the result is ``capability_unavailable`` with a
+    ``reason`` field.
+
+    Returns:
+        0 when the result status is ``text_screened``, otherwise 1.
+    """
     # -I omits user imports; load only the trusted checkout's sibling modules.
     scripts = str(Path(__file__).resolve().parent.parent)
     if scripts not in sys.path:

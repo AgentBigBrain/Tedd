@@ -61,8 +61,10 @@ Every retained constituent and required uncropped view needs a separate review
 receipt; decoding or displaying it is not approval. Image positions use one-based
 `--image-unit` values. Native detail uses `--image-rectangle left top right bottom`
 in the oriented image's zero-based coordinates, including left/top and excluding
-right/bottom. Pass the four coordinates as separate MCP `argv`<!-- mcp:source.render_image --> strings. Use
-`--image-view reconstruction` for a required uncropped container view.
+right/bottom. For a saved image, pass the four coordinates in the
+`image_rectangle`<!-- mcp:source.render_image --> array, for example `[10, 20, 110, 220]`.
+When using the older `argv`<!-- mcp:source.render_image --> form, send four separate strings after the flag.
+Use `--image-view reconstruction` for a required uncropped container view.
 
 | Image boundary | Hard maximum |
 | --- | --- |
@@ -173,6 +175,43 @@ send the returned page offset as `offset`<!-- mcp:source.lookup --> and its snap
 `snapshot_sha256`<!-- mcp:source.lookup -->. Older endpoints accept the flag array.
 Send one input form per call.
 
+For a local file selected in the current Codex turn, call `intake_file`<!-- mcp:source -->
+with the six scope fields above, the selected file path in `input`<!-- mcp:source.intake_file -->,
+the private descriptor path in `metadata`<!-- mcp:source.intake_file -->,
+and the digest of the selected bytes in `acquired_sha256`<!-- mcp:source.intake_file -->.
+Named calls omit workflow state. Codex uses its active turn, selected files and
+retention permissions. The older flag array still requires `--workflow-state`
+for compatibility. The standalone CLI uses that flag to determine whether to collect.
+
+Set `purpose`<!-- mcp:source.intake_file --> to `fact` for supporting evidence,
+`context` for task context, or `keep` when the user asks to keep the file.
+For a whole file, give a nonblank `whole_file_reason`<!-- mcp:source.intake_file -->
+of up to 512 characters. To select a byte range instead, give both
+`byte_start`<!-- mcp:source.intake_file --> (zero-based, inclusive) and
+`byte_end`<!-- mcp:source.intake_file --> (exclusive and greater than the start).
+The end must fit in a signed 64-bit integer. A missing endpoint, negative start,
+or end outside those bounds returns `invalid_request`. An empty path or one
+containing a NUL character also returns `invalid_request`.
+For a relevant excerpt from generated or dependency files, also set
+`relevant_generated`<!-- mcp:source.intake_file --> to true. An optional
+`input_root`<!-- mcp:source.intake_file --> confines the selection to files
+inside that absolute directory. Set `use_once`<!-- mcp:source.intake_file -->
+to true to skip preservation.
+
+To review an image, set `review_only`<!-- mcp:source.intake_file --> to true and
+pass its one-based `image_unit`<!-- mcp:source.intake_file -->. Use
+`image_rectangle`<!-- mcp:source.intake_file --> for a crop in full-resolution
+coordinates. Negative origins, empty or reversed rectangles, and crops extending
+outside the oriented image return `invalid_request`. Review and acknowledgment
+are separate from permission to preserve the file. The older flag array also works.
+For private image review by the owner, use `owner_review`<!-- mcp:source.intake_file -->
+with review-only mode on a host with the private viewer. To inspect Office layout,
+set `document_page`<!-- mcp:source.intake_file --> to the one-based page number in
+review-only mode. For PDF intake, `visual_pages`<!-- mcp:source.intake_file --> is
+the number of pages visually reviewed and must match the reader's count. Both
+page fields accept integers from 1 to 256. An image unit below 1 or a page value
+outside those bounds returns `invalid_request` before Tedd reads the file.
+
 To read an excerpt, call `inspect`<!-- mcp:source --> on an endpoint that offers it.
 Use the same six task and scope fields and pass the exact saved
 `source_uri`<!-- mcp:source.inspect --> from a lookup result. You can set
@@ -180,6 +219,46 @@ Use the same six task and scope fields and pass the exact saved
 The default is 12,000 characters. If the reply exceeds your budget, inspection
 returns `limit_exceeded`. A malformed URI or a budget outside that range returns
 `invalid_request`. The flag-array form also remains available.
+
+To verify a saved memory, call `check_memory`<!-- mcp:source --> with the same
+six scope fields and the memory's `id`<!-- mcp:source.check_memory -->. To check
+an earlier revision, include its positive `revision`<!-- mcp:source.check_memory -->.
+Use `max_chars`<!-- mcp:source.check_memory --> to set the total reply budget
+from 201 to 48,000 characters. The default is 12,000. By default Tedd checks
+up to five source versions. To check fewer, set
+`max_versions`<!-- mcp:source.check_memory --> to a number from one to four.
+A malformed memory ID or revision returns `invalid_request`. Values outside
+the character or source-version budgets return `limit_exceeded`.
+
+To list a Google Drive folder, call `list_google`<!-- mcp:source --> on a
+Codex endpoint configured for a reusable read-only Google connection. The user
+must have linked the folder in this task. When the tool advertises named inputs,
+pass the same six task and scope fields and the `folder_id`<!-- mcp:source.list_google -->
+of the linked folder or one of its descendants. Use the ID after `/folders/`
+in the URL. It accepts 1 to 256 ASCII letters, digits, underscores, or hyphens.
+A full URL or malformed ID returns `invalid_request` before Google sign-in.
+Omit `page_token`<!-- mcp:source.list_google -->
+for the first page. If the response has a nonempty `next_page`, pass that value
+as the page token for the same folder. Each page contains metadata for up to
+100 entries. Listing creates no archived copy. The host may open browser consent.
+The standalone CLI returns `capability_unavailable` for a valid listing request
+because the Google connection comes from the host.
+
+To render a saved image unit, send `render_image`<!-- mcp:source --> the six task and scope
+fields and its exact `source_uri`<!-- mcp:source.render_image -->. The default view is
+`presentation`. Use `image_view`<!-- mcp:source.render_image --> set to `reconstruction` for a
+supported uncropped container view. Omit the rectangle for an overview. A successful
+call returns a PNG image block and its metadata. A malformed URI or a rectangle with
+negative coordinates, zero area, reversed edges, or edges outside the oriented image
+returns `invalid_request`. An in-bounds crop wider or taller than 2,048 pixels
+returns `limit_exceeded`.
+
+To read a page from a saved Office document, call `render_document`<!-- mcp:source -->
+with the six task and scope fields, the saved `source_uri`<!-- mcp:source.render_document -->
+and an integer `document_page`<!-- mcp:source.render_document --> from 1 to 256.
+The host supplies the Office reader and returns the page as a PNG. An invalid URI
+or a page outside this range returns `invalid_request`. A valid page number beyond
+the end of the document returns `source_unavailable` on the conversion route.
 
 Configuration and helper executables are fixed
 by the host. `acknowledge_review`<!-- mcp:source --> instead takes a
@@ -193,16 +272,20 @@ request host confirmation. Check the loaded endpoint's tool list before use.
 | Find / inspect saved evidence | `lookup`<!-- mcp:source -->, `inspect`<!-- mcp:source --> | `tedd_sources.py lookup`, `inspect` |
 | Link evidence to a reviewed graph memory | `bind_memory`<!-- mcp:source --> | `knowledge_graph.py capture` with source bindings |
 | Check a memory's evidence | `check_memory`<!-- mcp:source --> | `knowledge_graph.py source-evidence` |
-| Open the owner viewer | `owner_view`<!-- mcp:source --> | `tedd_sources.py owner-view` |
+| Open the owner viewer | `owner_view`<!-- mcp:source --> | `tedd_sources.py owner-view --private-viewer` |
 | Review a standalone image | `intake_file`<!-- mcp:source --> with review flags, then `acknowledge_review`<!-- mcp:source --> | The qualified source endpoint owns review delivery and acknowledgment; a standalone CLI render is not a review receipt |
 | Read saved image pixels | `render_image`<!-- mcp:source --> | `tedd_sources.py render-image`; format helpers and access checks still apply |
 | Read a saved Office page | `render_document`<!-- mcp:source --> | `tedd_sources.py render-document`; requires qualified Office layout helpers |
 | Disconnect / prepare Google recovery | `disconnect_google`<!-- mcp:source -->, `reconnect_google`<!-- mcp:source --> | `tedd_sources.py disconnect-google`, `reconnect-google`; explicit account/client/credential bindings and owner confirmation |
 | Restrict / forget / recover | No public MCP tools | `tedd_sources.py restrict`, `forget`, `recover` |
 
-To open the private viewer, supply the six scope fields, a saved source URI,
+To open the private viewer with named inputs, supply the six scope fields, a saved source URI,
 and `private_viewer`<!-- mcp:source.owner_view --> set to true. Select at most
-one PDF page, Office page, or image. Both input forms return a display receipt.
+one PDF `page`<!-- mcp:source.owner_view -->, Office `document_page`<!-- mcp:source.owner_view -->
+or `image`<!-- mcp:source.owner_view -->. Pages are numbered 1 to 256. The
+`max_chars`<!-- mcp:source.owner_view --> budget is 1 to 48,000 (default 12,000).
+The model receives a dispatch receipt, with geometry or page details for
+rendered views. Source text and pixels go only to the private window.
 If an authorized request returns `invalid_request` for the URI, copy the exact
 URI from the lookup result and retry.
 
@@ -216,6 +299,9 @@ Google content through the API or reading provider-checked evidence requires the
 configured source endpoint and its provider session.
 
 ## Results and recovery
+
+The [glossary](../../plugins/tedd/skills/tedd/references/glossary.md#results-and-refusals)
+gives each result in plain words; the tables below add the next action.
 
 | Result | Meaning / next action |
 | --- | --- |

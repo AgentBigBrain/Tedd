@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Preview an existing Tedd brain connection; apply only the reviewed changes."""
+"""Preview or apply a project binding, or check an existing graph session."""
 
 from __future__ import annotations
 
@@ -45,6 +45,26 @@ IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 
 @dataclass(frozen=True)
 class SetupRequest:
+    """Inputs of one setup preview, apply or session check for a host and a project.
+
+    The constructor checks nothing; the functions that take a request validate it.
+
+    Attributes:
+        host: ``codex`` or ``claude``.
+        profile: Identity profile file. Its folder also holds
+            ``project-bindings.json`` and receives the setup backup.
+        host_home: Folder of the host's ``config.toml``, which is read and written
+            for Codex only.
+        python: Interpreter that is qualified and put into the graph command.
+        record_ids: Exact record selectors of the binding.
+        entity_ids: Exact subject selectors of the binding.
+        operator_id: Operator to bind; ``None`` selects the profile's only operator.
+        include_descendants: Whether the binding also covers subdirectories.
+        host_executable: Codex executable; ``None`` searches ``PATH``.
+        include_preferences: Whether the operator's preference scope is added as an
+            extra subject.
+    """
+
     host: str
     graph_config: Path
     project: Path
@@ -60,7 +80,11 @@ class SetupRequest:
 
 
 class SetupApplyError(ValueError):
-    """An apply failed; already replaced components need explicit recovery."""
+    """A setup write or its preflight check failed during apply.
+
+    The backup and list of attempted replacements let the caller check which
+    files changed. The list can be empty if the first preflight check failed.
+    """
 
     def __init__(self, changed_components: list[str], backup: Path) -> None:
         super().__init__("Setup apply failed; inspect the private backup before retrying")
@@ -80,7 +104,12 @@ def validated_profile(document: dict[str, object]) -> tedd_profile.ProfileDocume
 
 
 def session_binding(request: SetupRequest, session_id: str, run_id: str) -> dict[str, object]:
-    """Read approval and task ownership; never register, subscribe or acknowledge."""
+    """Check a project's saved binding and the native session's graph scope.
+
+    A new consumer returns ``not_registered`` and an empty subscription list.
+    An existing consumer must belong to this agent and session and have one
+    active subscription matching the binding. This check only reads graph state.
+    """
     if request.host not in {"codex", "claude"}:
         raise ValueError("Select Codex or Claude Code")
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}", session_id) is None:
@@ -153,6 +182,17 @@ def session_binding(request: SetupRequest, session_id: str, run_id: str) -> dict
 
 
 def existing_store_path(config_path: Path, config: dict[str, object]) -> Path:
+    """Return the path of the existing v4 store that the graph configuration names.
+
+    ``config`` is the decoded content of ``config_path``. Nothing is created.
+
+    Raises:
+        ValueError: When ``canonical_store_format`` is not ``sqlite_v4_wal``, when
+            ``store_path`` is missing or is not text, when the store path fails the
+            private state-path checks, or when the configuration or the store lies
+            inside the configured Obsidian vault.
+        FileNotFoundError: When the store file does not exist.
+    """
     if config.get("canonical_store_format") != "sqlite_v4_wal":
         raise ValueError("Setup requires an existing v4 brain; migration is separate")
     value = config.get("store_path")
@@ -167,6 +207,25 @@ def existing_store_path(config_path: Path, config: dict[str, object]) -> Path:
 
 
 def apply_setup(request: SetupRequest, fingerprint: object) -> dict[str, object]:
+    """Apply a reviewed project binding and, for Codex, its graph server settings.
+
+    Under the project-bindings lock, recompute the preview and match its
+    fingerprint. A preference scope marked ``capture_required`` needs reviewed
+    capture first. Before replacing each file, recheck that file, the graph
+    configuration, and the profile against the preview.
+
+    Returns:
+        The public preview with the setup status, changed components, and private
+        backup location. An already matching setup has an empty change list and
+        no backup.
+
+    Raises:
+        ValueError: The fingerprint or setup inputs no longer match, or the
+            requested preference scope still needs capture.
+        SetupApplyError: A check or write failed during replacement. The error
+            identifies the backup and all attempted replacements. A file may
+            already have been published when the failure occurred.
+    """
     if not isinstance(fingerprint, str) or re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None:
         raise ValueError("Apply requires the exact fingerprint from a setup preview")
     binding_path = graph.secure_state_path(
@@ -253,6 +312,20 @@ def apply_setup(request: SetupRequest, fingerprint: object) -> dict[str, object]
 
 
 def private_bytes(path: Path, *, required: bool = True) -> bytes | None:
+    """Read a setup state file that must be owner-private and return its bytes.
+
+    The path passes the private state-path checks and is opened through a guarded
+    descriptor. The file must be a regular file owned by the current user, without
+    group or other access, of at most ``MAX_PRIVATE_BYTES`` bytes.
+
+    Returns:
+        The content, or ``None`` when the file is missing and ``required`` is false.
+
+    Raises:
+        FileNotFoundError: When the file is missing and ``required`` is true.
+        ValueError: When the path fails the state-path checks or the file is not
+            such a bounded owner-private file.
+    """
     path = graph.secure_state_path(path, "Setup state")
     try:
         with guarded_input_descriptor(path) as descriptor:
@@ -285,6 +358,14 @@ def private_bytes(path: Path, *, required: bool = True) -> bytes | None:
 
 
 def private_object(path: Path) -> dict[str, object]:
+    """Read a required owner-private setup file and return the JSON object in it.
+
+    Raises:
+        FileNotFoundError: When the file is missing.
+        ValueError: When the file fails the checks of ``private_bytes``.
+        SetupStateError: When the content is not valid bounded JSON or is not an
+            object.
+    """
     data = private_bytes(path)
     assert data is not None
     return object_document(data)
@@ -301,6 +382,15 @@ def object_document(data: bytes) -> dict[str, object]:
 
 
 def real_directory(path: Path) -> Path:
+    """Return the resolved path of an existing project directory reached without links.
+
+    ``~`` is expanded and a relative path is made absolute first.
+
+    Raises:
+        ValueError: When the path contains ``..`` or is not an existing directory,
+            or when the directory or one of its ancestors is a symlink or reparse
+            point.
+    """
     path = path.expanduser().absolute()
     if ".." in path.parts or not path.is_dir():
         raise ValueError("Select an existing absolute project directory")
@@ -311,6 +401,22 @@ def real_directory(path: Path) -> Path:
 
 
 def preview_setup(request: SetupRequest) -> dict[str, object]:
+    """Preview how an existing project and operator will connect to a private v4 graph.
+
+    Validate the graph in a read snapshot and check the requested records and
+    subjects. Conflicting project bindings require a separate rebind. When
+    preferences are requested, the preview reports whether the operator's scope
+    is ready or needs reviewed capture.
+
+    The preview runs the selected Python interpreter. For Codex it tries the
+    server configuration in a temporary host directory. The project binding and
+    host configuration are written by ``apply_setup`` after review.
+
+    Returns:
+        Proposed settings, a fingerprint for apply, and private comparison data.
+        The fingerprint excludes the graph watermark so unrelated graph updates
+        alone do not invalidate a reviewed preview.
+    """
     if request.host not in {"codex", "claude"}:
         raise ValueError("Select Codex or Claude Code")
     python = qualify_python(request.python)
@@ -557,6 +663,22 @@ def run_command(command: list[str], *, environment: dict[str, str]) -> bytes:
 
 
 def qualify_python(executable: Path) -> dict[str, object]:
+    """Start the interpreter once and return its path, version and FTS5 support.
+
+    The probe runs with ``-I -B``, an environment reduced to ``PATH``,
+    ``SystemRoot`` and ``WINDIR``, and a limit of 20 seconds.
+
+    Returns:
+        ``executable`` as absolute text, ``version`` as ``[major, minor, micro]``
+        and ``fts5``, which is true in every returned result.
+
+    Raises:
+        ValueError: When the path has a ``WindowsApps`` component (a Windows Store
+            alias) or is not a file, when the probe fails or prints something
+            other than the expected JSON, or when the interpreter is not Python
+            3.10 to 3.14 with SQLite FTS5.
+        subprocess.TimeoutExpired: When the probe exceeds the time limit.
+    """
     executable = executable.expanduser().absolute()
     if any(part.casefold() == "windowsapps" for part in executable.parts):
         raise ValueError("Select a real Python executable, not a Windows Store alias")
@@ -604,6 +726,30 @@ def identifier_list(value: object) -> list[str]:
 
 
 def decode_bindings(value: object) -> list[dict[str, object]]:
+    """Validate a project-bindings document and return its entries.
+
+    The document must be an object with exactly ``version`` (the integer 1) and
+    ``bindings`` (a list of at most 100 entries). Each entry must have exactly the
+    fields ``directory``, ``include_descendants``, ``store_id``, ``generation``,
+    ``record_ids``, ``entity_ids``, ``operator_id`` and ``confirmed_at``:
+
+    - ``directory`` is an absolute path without ``..`` of at most 4096 characters,
+      unique in the document after ``os.path.normcase``. It is not checked against
+      the filesystem.
+    - ``store_id`` and ``operator_id`` match ``IDENTIFIER``, ``generation`` is an
+      integer from 1 to 2**63 - 1 and ``include_descendants`` is a boolean.
+    - ``confirmed_at`` is an ISO 8601 timestamp of at most 64 characters with a
+      zero UTC offset; a trailing ``Z`` is accepted.
+    - ``record_ids`` and ``entity_ids`` are lists of at most 100 identifiers each
+      and are not both empty.
+
+    Returns:
+        The entries in document order, with repeated identifiers removed from
+        ``record_ids`` and ``entity_ids``.
+
+    Raises:
+        ValueError: When any of these rules is broken.
+    """
     if not isinstance(value, dict) or set(value) != {"version", "bindings"}:
         raise ValueError("Invalid project binding document")
     if type(value["version"]) is not int or value["version"] != 1:
@@ -688,6 +834,12 @@ def binding_for_project(
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Build the argument parser of the setup command line.
+
+    The parser declares the options only. ``main`` enforces the rules between
+    them: ``--apply`` needs ``--fingerprint`` and the reverse, and ``--session-id``
+    needs ``--run-id`` and excludes ``--apply`` and the selectors.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", choices=("codex", "claude"), required=True)
     parser.add_argument("--graph-config", type=Path, required=True)
@@ -713,6 +865,31 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run the setup command line and print one JSON object; return 0 or 1.
+
+    Without ``--apply`` or ``--session-id`` the request is previewed and the
+    preview is printed without its underscore keys. ``--apply`` with
+    ``--fingerprint`` applies a reviewed preview. ``--session-id`` with ``--run-id``
+    reads the saved binding of a session through ``session_binding``; it accepts
+    neither ``--apply`` nor selectors nor ``--include-preferences``.
+
+    Returns:
+        0 after printing the result. 1 after printing a refusal with ``status``
+        ``refused``, ``connected`` false and one of these categories:
+
+        - ``denied``: ``PermissionError``, the storage ``PathSafetyError``, or an
+          SQLite permission, read-only or authorization error;
+        - ``unavailable``: another ``OSError``, a timeout or another SQLite error;
+        - ``corrupt``: ``SetupStateError``, the storage ``StoreFormatError`` or
+          ``ValidationError``, or an SQLite corrupt or not-a-database error;
+        - ``invalid_request``: another ``ValueError`` or the storage
+          ``SubscriptionError``.
+
+        A ``PermissionError``, ``PathSafetyError`` or ``invalid_request`` refusal
+        carries the error's own message; the other messages are fixed text. A
+        failed apply also returns 1 and prints ``status`` ``incomplete`` with
+        ``possibly_changed_components`` and the ``backup`` path.
+    """
     args = build_parser().parse_args(argv)
     request = SetupRequest(
         host=args.host,

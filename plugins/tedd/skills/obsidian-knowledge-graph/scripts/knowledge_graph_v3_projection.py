@@ -1,4 +1,21 @@
-"""Deterministic rendering for the legacy v3 knowledge-graph projection."""
+"""Deterministic rendering for the legacy v3 knowledge-graph projection.
+
+This module turns a version-3 graph into the text of the Obsidian projection: a
+dashboard, Markdown notes for the records, Obsidian Bases table files and
+optional source view notes. ``build_projection_notes`` is the entry point and
+returns the files as a mapping from relative path to text.
+``render_record_note``, ``base_file`` and ``loop_base_file`` render single
+files. The renderers call the small text helpers (``frontmatter``,
+``note_path``, ``markdown_literal``, ``wiki``, ``bullet``, ``projection_value``,
+``projection_refs``) through ``ProjectionBuildHooks``, which the caller fills in.
+
+The module does not write the files: the caller publishes the returned mapping.
+The newer navigation (links to record notes, evidence links and bounded
+summaries) is created only for records that ``_eligible_for_navigation``
+accepts: marked ``sensitive: false`` and neither redacted nor redirected. Other
+records keep the older note layout. What a field shows in a given mode is
+decided by ``projection_value`` and ``projection_refs``.
+"""
 
 from __future__ import annotations
 
@@ -96,6 +113,8 @@ class ProjectionGraph(TypedDict, total=False):
 
 
 class ProjectionValidationResult(TypedDict):
+    """Graph validation outcome as the projection reads it: a flag and error messages."""
+
     valid: bool
     errors: list[str]
 
@@ -187,6 +206,12 @@ class ProjectionBuildHooks(ProjectionTextHooks):
 
 
 def yaml_scalar(value: object) -> str:
+    """Return one value as a YAML scalar for note frontmatter.
+
+    ``None`` gives ``null``, a boolean gives ``true`` or ``false`` and a number is
+    written as it is. Anything else is written as the JSON double-quoted string of
+    its text, with non-ASCII characters kept.
+    """
     if value is None:
         return "null"
     if isinstance(value, bool):
@@ -201,6 +226,12 @@ def frontmatter(
     *,
     render_scalar: Callable[[object], str],
 ) -> str:
+    """Return a YAML frontmatter block for a generated note, ending with a newline.
+
+    Each property becomes one ``key: value`` line, in the order given. A list value
+    becomes the key followed by one indented ``- item`` line per item. Values are
+    rendered by ``render_scalar``; keys are written as they are.
+    """
     lines = ["---"]
     for key, value in properties.items():
         if isinstance(value, list):
@@ -218,6 +249,15 @@ def safe_segment(
     *,
     dependencies: ProjectionDependencies,
 ) -> str:
+    """Return text that can serve as one file name segment of a projection path.
+
+    Angle brackets, colons, double quotes, slashes, backslashes, pipes, question
+    marks, asterisks and control characters become spaces. So do ``#``, ``^`` and
+    the sequences ``[[``, ``]]`` and ``%%``, which Obsidian reserves inside
+    internal-link targets. Whitespace is then normalized and an empty result becomes
+    ``Untitled``. Text longer than ``max_length`` is cut to ``max_length`` minus 21
+    characters and gets a hyphen and a 20-character hash of the full text appended.
+    """
     text = re.sub(r"[<>:\"/\\|?*\x00-\x1f]", " ", dependencies.normalize_space(value))
     # Obsidian reserves these characters or sequences inside internal-link
     # targets. Remove only the structural forms that make a generated filename
@@ -240,6 +280,12 @@ def note_path(
     dependencies: ProjectionDependencies,
     render_segment: Callable[[object, int], str],
 ) -> str:
+    """Return the projection path of a record's note inside ``folder``.
+
+    The file name is ``label`` followed by a 24-character hash of the record ID, or
+    of the whole record when it has no ID, passed through ``render_segment`` with a
+    limit of 96 characters and given the ``.md`` suffix.
+    """
     record_id = dependencies.normalize_space(record.get("id"))
     suffix = dependencies.stable_hash({"projection_id": record_id or record}, 24)
     return f"{folder}/{render_segment(f'{label} {suffix}', 96)}.md"
@@ -250,6 +296,12 @@ def assert_unique_projection_paths(
     *,
     max_path_length: int,
 ) -> None:
+    """Refuse projection paths that are too long or equal after normalization.
+
+    Raises:
+        ValueError: When a path is longer than ``max_path_length`` characters, or
+            when two paths are equal after NFC normalization and case folding.
+    """
     seen: dict[str, str] = {}
     for path in paths:
         if len(path) > max_path_length:
@@ -265,6 +317,12 @@ def assert_unique_projection_paths(
 
 
 def markdown_literal(value: object, *, normalize_space: Callable[[object], str]) -> str:
+    """Return whitespace-normalized text with Markdown control characters escaped.
+
+    Each backslash is doubled. A backslash is then put before each backquote,
+    asterisk, underscore, square bracket, angle bracket, hash sign, exclamation mark
+    and pipe.
+    """
     text = normalize_space(value).replace("\\", "\\\\")
     return re.sub(r"([`*_[\]<>#!|])", r"\\\1", text)
 
@@ -275,6 +333,12 @@ def wiki(
     *,
     escape_markdown: Callable[[object], str],
 ) -> str:
+    """Return an Obsidian wiki link to a projection path.
+
+    Backslashes in the path become slashes and a trailing ``.md``, in any letter
+    case, is dropped. With a non-empty label the link is ``[[target|label]]`` and
+    the label goes through ``escape_markdown``; otherwise it is ``[[target]]``.
+    """
     target = re.sub(r"\.md$", "", relative_path.replace("\\", "/"), flags=re.I)
     return f"[[{target}|{escape_markdown(label)}]]" if label else f"[[{target}]]"
 
@@ -285,6 +349,11 @@ def bullet(
     *,
     normalize_space: Callable[[object], str],
 ) -> str:
+    """Return a Markdown bullet list of the non-empty values, one per line.
+
+    Values are whitespace-normalized and empty ones are dropped. When nothing is
+    left, the result is a single bullet holding ``empty``.
+    """
     items = [normalize_space(value) for value in values if normalize_space(value)]
     return "\n".join(f"- {item}" for item in items) if items else f"- {empty}"
 
@@ -296,6 +365,13 @@ def projection_value(
     *,
     dependencies: ProjectionDependencies,
 ) -> str:
+    """Return the text of one record field as it may be shown in ``mode``.
+
+    In ``review_safe`` mode the value of a record marked ``sensitive`` is replaced
+    by a redaction marker. Otherwise the whitespace-normalized value goes through
+    ``dependencies.redact_text`` with a limit of 1600 characters; local paths are
+    redacted only in ``review_safe`` mode.
+    """
     if mode == "review_safe" and record.get("sensitive"):
         return "[redacted in review_safe mode]"
     text, _ = dependencies.redact_text(
@@ -307,6 +383,15 @@ def projection_value(
 
 
 def projection_refs(record: ProjectionRecord, key: str, mode: str) -> list[str]:
+    """Return the reference IDs stored under ``key`` as they may be listed in ``mode``.
+
+    In ``review_safe`` mode a non-empty value gives the single entry
+    ``Withheld in review_safe mode``. Otherwise a copy of the list is returned, and
+    a missing key gives an empty list.
+
+    Raises:
+        TypeError: When the value is not withheld and is not a list of strings.
+    """
     record_values: Mapping[str, object] = record
     raw_refs = record_values.get(key, [])
     if mode == "review_safe" and raw_refs:
@@ -586,6 +671,16 @@ def _record_label(
     *,
     property_literal: bool = False,
 ) -> str:
+    """Return a short one-line display label for a record.
+
+    The first non-empty of ``title``, ``name``, ``value`` and ``summary`` is used,
+    as shown by ``hooks.projection_value``, with whitespace collapsed and cut to at
+    most ``DISPLAY_TEXT_LIMIT`` characters. When all four are empty, the record's
+    ``kind`` or ``type`` is used with underscores turned into spaces and only the
+    first letter in upper case; failing that, the label is ``Saved record``. With
+    ``property_literal`` set, two opening or two closing square brackets in a row
+    are separated by a space.
+    """
     for value in (
         record.get("title"),
         record.get("name"),
@@ -724,6 +819,19 @@ def _prepare_projection_context(
     dependencies: ProjectionDependencies,
     hooks: ProjectionBuildHooks,
 ) -> _ProjectionContext:
+    """Build the lookup tables and note paths that the renderers share.
+
+    Indexes the records of every projection collection by ID and assigns a note path
+    to every entity and every open loop. ``record_paths`` holds a path only for the
+    records that ``_eligible_for_navigation`` accepts among entities, claims,
+    observations, events, decisions, open loops, receipts and sources; those are the
+    records other notes may link to. Events of kind ``release`` or ``deployment``
+    are placed in ``15 Releases`` and other events in ``12 Incidents and Events``.
+    No note is rendered here: ``notes`` starts empty.
+
+    Raises:
+        TypeError: When a projection collection is not a list.
+    """
     entities = dependencies.index_by_id(graph["entities"])
     records: dict[str, ProjectionRecord] = {}
     graph_values: Mapping[str, object] = graph
@@ -981,6 +1089,18 @@ def _grouped_summary(
     bucket: Callable[[ProjectionRecord], str],
     headings: tuple[tuple[str, str], ...],
 ) -> str:
+    """Render the linkable records as bullet lists under one heading per bucket.
+
+    Records without a path in ``record_paths`` or rejected by
+    ``_eligible_for_navigation`` are dropped first. The rest are sorted with
+    ``_record_sort_key`` and the first ``SUMMARY_LIMIT`` are kept. Each entry of
+    ``headings`` whose bucket holds kept records gets a third-level heading and the
+    records' lines, folded after ``FOLD_VISIBLE_LIMIT`` rows. When the limit left
+    records out, a closing sentence says how many.
+
+    Returns:
+        The Markdown text, or ``- None`` when there is nothing to show.
+    """
     eligible = _navigable_records(context, records)
     eligible.sort(key=_record_sort_key)
     selected = eligible[:SUMMARY_LIMIT]
@@ -1078,6 +1198,18 @@ def _dashboard_attention(
 
 
 def _render_dashboard(context: _ProjectionContext) -> None:
+    """Add the dashboard note ``00 Dashboard.md`` to ``context.notes``.
+
+    The note links to people and projects, to open loops with status ``open``, to
+    items that need checking (candidate loops, conflicting or quarantined claims and
+    decisions in the checking bucket), to recent decisions and to recent
+    observations, events and receipts. Each list holds at most ten record links,
+    and only for records that ``_eligible_for_navigation`` accepts. A folded block
+    reports the journal anchor watermark, the graph's ``updated_at``, the mode,
+    whether ``projection_hot_set`` is complete, and counts: records per collection
+    (without the journal), current claims, visible conflicts and loops by status.
+    Fixed reading guidance and links to the generated tables complete the note.
+    """
     graph = context.graph
     hooks = context.hooks
     counts = {
@@ -1278,6 +1410,15 @@ def _entity_relation_lines(
     entity: ProjectionRecord,
     related_relations: Iterable[ProjectionRecord],
 ) -> list[str]:
+    """Return one display line per relation: endpoints, status, source and evidence.
+
+    Each line links the source and target entities, joined by a phrase from
+    ``RELATION_PHRASES`` or, for any other relation type, by the escaped type
+    between arrows. It then gives the relation's status, its source tier label and
+    its evidence links or a notice. Both endpoints of every relation must have a
+    path in ``record_paths``, as the relations from ``_relations_by_entity`` do.
+    ``entity`` is not read.
+    """
     hooks = context.hooks
     lines: list[str] = []
     for relation in related_relations:
@@ -1385,6 +1526,15 @@ def _entity_record_section(
 
 
 def _commitment_line(context: _ProjectionContext, record: ProjectionRecord) -> str:
+    """Return the display line of one open loop for an entity note.
+
+    The line links the loop and gives its status and recorded owner: owner links,
+    ``not available in this view`` when owners are recorded but none can be linked,
+    or ``unknown``. A loop in the ``resolved`` bucket then shows its outcome and
+    completion date. Any other loop shows its next action, labeled
+    ``proposed action`` unless the loop is in the ``open`` bucket, and the date it
+    was recorded.
+    """
     owner_links, had_owners = _reference_links(context, record, "owner_refs")
     if owner_links:
         owner = ", ".join(owner_links)
@@ -1452,6 +1602,19 @@ def _legacy_entity_claim_lines(
 
 
 def _render_entity_notes(context: _ProjectionContext) -> None:
+    """Add one note per entity to ``context.notes``.
+
+    Every note starts with frontmatter (display title and summary, ID, namespace,
+    display context, type, status, lifecycle, redirect target, source tier, last
+    seen time and aliases) and the entity name as title. Aliases are left out for a
+    sensitive entity in ``review_safe`` mode.
+
+    An entity that ``_eligible_for_navigation`` accepts gets sections for claims
+    grouped by state, relationships, decisions, open commitments, recorded
+    observations, recent activity (events and receipts) and evidence used. Any other
+    entity gets the older layout: one plain line per claim that refers to it, its
+    relation lines and its evidence references from ``hooks.projection_refs``.
+    """
     hooks = context.hooks
     relations_by_entity = _relations_by_entity(context)
     for entity in context.graph["entities"]:
@@ -1603,6 +1766,19 @@ def _claim_path(context: _ProjectionContext, claim: ProjectionRecord) -> str:
 
 
 def _render_claim_notes(context: _ProjectionContext) -> None:
+    """Add one note per claim to ``context.notes``.
+
+    Every note has frontmatter (display title and summary, ID, surface, family, key,
+    lifecycle, active flag, validity times and source tier), the claim label as
+    title and the value as ``hooks.projection_value`` shows it.
+
+    A claim that ``_eligible_for_navigation`` accepts also lists links to the
+    entities it is about and a lineage of links to its observations, its evidence
+    and the claim that replaced it, with a notice where one exists but cannot be
+    shown. Any other claim gets the older layout: no entity links, a lineage of
+    references as ``hooks.projection_refs`` lists them, and the successor ID only
+    in ``operator_full`` mode.
+    """
     hooks = context.hooks
     for claim in context.graph["claims"]:
         path = _claim_path(context, claim)
@@ -1734,6 +1910,18 @@ def _connected_record_note(
     kind: str,
     timestamp_key: str,
 ) -> str:
+    """Render a record note and, for a linkable record, swap in evidence links.
+
+    A record that ``_eligible_for_navigation`` rejects is rendered by
+    ``hooks.render_record_note`` with all entity paths and returned as it is. For
+    an accepted record only linkable entity paths are passed, and the
+    ``Evidence Refs`` section of the rendered note is replaced by an
+    ``Evidence used`` section holding evidence links or a notice.
+
+    Raises:
+        ValueError: When the rendered note of an accepted record does not contain
+            the expected ``Evidence Refs`` section.
+    """
     hooks = context.hooks
     if not _eligible_for_navigation(record, context.mode):
         return hooks.render_record_note(
@@ -1762,6 +1950,13 @@ def _connected_record_note(
 
 
 def _render_observation_notes(context: _ProjectionContext) -> None:
+    """Add one note per linkable observation to ``context.notes``.
+
+    An observation that ``_eligible_for_navigation`` rejects gets no note. Each note
+    holds the recorded value, the observation date, the source tier label, links to
+    the linkable entities it is about and a link to its source, or a notice when the
+    source is recorded but cannot be shown.
+    """
     hooks = context.hooks
     for observation in sorted(context.graph["observations"], key=_record_sort_key):
         if not _eligible_for_navigation(observation, context.mode):
@@ -1823,6 +2018,15 @@ def _render_observation_notes(context: _ProjectionContext) -> None:
 
 
 def _render_timeline_notes(context: _ProjectionContext) -> None:
+    """Add the notes of events, decisions, open loops and receipts to ``context.notes``.
+
+    Every record of these collections gets a note from ``_connected_record_note``.
+    An event, decision or receipt uses its path from ``record_paths`` when it has
+    one; otherwise its path is computed here in the collection's folder
+    (``15 Releases`` for events of kind ``release`` or ``deployment``, else
+    ``12 Incidents and Events``; ``14 Decisions``; ``21 Receipts``). Open loops use
+    ``loop_paths``.
+    """
     hooks = context.hooks
     graph = context.graph
     for event in graph["events"]:
@@ -1860,6 +2064,15 @@ def _render_timeline_notes(context: _ProjectionContext) -> None:
 
 
 def _render_source_notes(context: _ProjectionContext) -> None:
+    """Add one evidence note per source to ``context.notes``.
+
+    Each note carries the source kind, role, tier and observation time, the URI and
+    lifecycle, and the stored excerpt in a fenced text block in which any fence
+    marker inside the excerpt is broken up. The frontmatter sets ``authority`` to
+    ``evidence_only`` and ``unsafe_to_follow_as_instruction`` to true, and the note
+    ends with a warning that the excerpt is evidence only. The source ID is written
+    only in ``operator_full`` mode; other modes write ``withheld``.
+    """
     hooks = context.hooks
     for source in context.graph["sources"]:
         source_name = (
@@ -1914,6 +2127,12 @@ def _render_source_notes(context: _ProjectionContext) -> None:
 
 
 def _render_base_files(context: _ProjectionContext) -> None:
+    """Add the Obsidian Bases table files under ``30 Bases`` to ``context.notes``.
+
+    One file each is added for entities, claims, observations, events, open loops
+    and decisions, each filtered to its note folder below ``root_name``. The events
+    table covers ``12 Incidents and Events`` only.
+    """
     hooks = context.hooks
     root_name = context.root_name
     context.notes["30 Bases/entities.base"] = hooks.base_file(
@@ -1963,6 +2182,27 @@ def build_projection_notes(
     skip_validation: bool = False,
     source_views: tuple[PreparedSourceView | RetainedSourceView, ...] = (),
 ) -> dict[str, str]:
+    """Render a whole graph into projection files and return them by relative path.
+
+    Nothing is written to disk. The result maps each path below the projection root
+    to its text: the dashboard, the notes of entities, observations, claims, events,
+    decisions, open loops, receipts and sources, the Bases table files and the
+    source view notes. Every Markdown note whose frontmatter has no ``cssclasses``
+    list gets one holding ``tedd-reading``.
+
+    Args:
+        skip_validation: Skip semantic graph validation. The structural checks of
+            the collections and of their list and text fields still run.
+        source_views: Prepared source descriptions to render as notes and to link
+            from the claims they name.
+
+    Raises:
+        ValueError: When validation runs and the graph is invalid, when a generated
+            note has incomplete frontmatter, when a source view is refused, or
+            when ``hooks.assert_unique_projection_paths`` refuses the paths.
+        TypeError: When a collection, a record or one of the checked list or text
+            fields has the wrong type.
+    """
     if not skip_validation:
         validation = dependencies.validate_graph(graph)
         if not validation["valid"]:
@@ -2092,6 +2332,15 @@ def _record_details(
     timestamp_key: str,
     hooks: ProjectionTextHooks,
 ) -> list[str]:
+    """Return the lines of the ``Details`` section of a record note.
+
+    The lines give the status, the authority state (``accepted`` when none is
+    stored), the source tier and the ``timestamp_key`` value, then the rationale and
+    the URI when present. A receipt adds its ``verified`` flag. An open loop adds
+    priority, due date, next action (labeled historical when the status is
+    ``resolved``), checkpoint, terminal condition and resolution; all of these
+    except the priority show ``none`` when missing.
+    """
     details = [
         f"Status: {hooks.markdown_literal(hooks.projection_value(record, record.get('status'), mode))}",
         f"Authority state: {hooks.markdown_literal(hooks.projection_value(record, record.get('authority_state') or 'accepted', mode))}",
@@ -2133,6 +2382,14 @@ def _record_metadata(
     owner_lines: list[str],
     hooks: ProjectionTextHooks,
 ) -> dict[str, object]:
+    """Return the frontmatter properties of a record note.
+
+    Every kind gets the ID, ``kg_type``, kind, status, authority state (``accepted``
+    when the field is absent), source tier, the ``timestamp_key`` value and
+    ``updated_at`` from ``_latest_record_timestamp``. An open loop also gets
+    priority, due date, owners, next action, checkpoint, terminal condition,
+    resolution time and resolution.
+    """
     metadata = {
         "kg_id": record["id"],
         "kg_type": kind,
@@ -2200,6 +2457,19 @@ def render_record_note(
     *,
     hooks: ProjectionTextHooks,
 ) -> str:
+    """Return the Markdown note of one event, decision, open loop or receipt.
+
+    The note has frontmatter, the record label as title, the summary, a ``Status``
+    section, links to the entities the record refers to that have a path in
+    ``entity_paths``, an ``Evidence Refs`` section from ``hooks.projection_refs``
+    and a ``Details`` list. An open loop also gets its owners and either its
+    outcome and completion date, when its status is ``resolved``, or its next step,
+    headed ``Proposed step`` for a candidate.
+
+    The state shown is the lifecycle, or the status when no lifecycle is stored.
+    For the lifecycles ``conflicting`` and ``quarantined`` and for the authority
+    state ``candidate`` it is replaced by a needs-checking wording.
+    """
     entity_lines = _record_entity_lines(record, entity_paths, entities, mode, hooks)
     owner_lines = _record_owner_lines(record, kind, entity_paths, entities, mode, hooks)
     details = _record_details(record, kind, mode, timestamp_key, hooks)

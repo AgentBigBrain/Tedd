@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-"""Run Tedd's self-contained release verification on supported platforms."""
+"""Run Tedd's release checks and test suite with a disposable home and temp directory.
+
+The default checks use Git to inventory repository files and Bash for shell
+syntax checks when available. With ``--quality``, the verifier also runs the
+pinned development tools for lint, formatting, typing, function growth and
+branch coverage. Install the development tools before selecting that mode.
+
+``production_python_files`` defines the inventory shared by the quality and
+docstring checks. ``isolated_test_environment`` also supports running individual
+test suites with the same home and temporary-directory isolation.
+"""
 
 from __future__ import annotations
 
@@ -71,7 +81,7 @@ def python_major_minor(value: str) -> tuple[int, int]:
 
 
 def validate_python_version(expected: tuple[int, int] | None) -> None:
-    """Validate the running interpreter against the supported and expected versions."""
+    """Require Python 3.10 or newer and match the requested major/minor if given."""
 
     actual = sys.version_info[:2]
     executable = sys.executable or "<unknown executable>"
@@ -200,7 +210,10 @@ def validate_repository_skill_yaml() -> None:
 
 
 def production_python_files(root: Path) -> set[Path]:
-    """Discover every shipped Python module while excluding tests and benchmarks."""
+    """Collect production Python from the plugin and repository tooling directories.
+
+    Test files, benchmark scripts and the excluded directory names are omitted.
+    """
 
     discovered: set[Path] = set()
     for relative_root in SHIPPED_PYTHON_ROOTS:
@@ -347,7 +360,7 @@ def _is_explicit_any(
 
 
 def _explicit_any_lines(tree: ast.Module) -> list[int]:
-    """Locate every explicit ``Any`` use in one production module."""
+    """Find uses of ``Any`` resolved through the module's top-level typing imports."""
 
     direct_names, module_names = _explicit_any_bindings(tree)
     return sorted(
@@ -381,7 +394,7 @@ def _table(mapping: Mapping[str, object], key: str) -> Mapping[str, object]:
 
 
 def validate_python_quality_scope() -> None:
-    """Prevent production modules or internal ``Any`` debt from bypassing CI."""
+    """Check Ruff and mypy file coverage and flag explicit Any references found by the scanner."""
 
     configuration = _toml_configuration(ROOT / "pyproject.toml")
     tool = _table(configuration, "tool")
@@ -488,7 +501,11 @@ def isolated_test_environment(inherited: dict[str, str]) -> Iterator[dict[str, s
 
 
 def run_tests(*, env: dict[str, str], with_coverage: bool) -> None:
-    """Run all test suites directly or under branch coverage."""
+    """Run unittest discovery, optionally measuring branch coverage.
+
+    Coverage mode clears previous measurements, adds the repository, Markdown
+    and docstring checks to the test data, then reports the combined coverage.
+    """
 
     test_env = env.copy()
     test_env["PYTHONWARNINGS"] = STRICT_TEST_WARNINGS
@@ -503,7 +520,11 @@ def run_tests(*, env: dict[str, str], with_coverage: bool) -> None:
         script_path + os.pathsep + existing_pythonpath if existing_pythonpath else script_path
     )
     run((sys.executable, "-m", "coverage", "erase"), env=env)
-    for script in ("scripts/check_repository_boundary.py", "scripts/check_documentation.py"):
+    for script in (
+        "scripts/check_repository_boundary.py",
+        "scripts/check_documentation.py",
+        "scripts/check_docstrings.py",
+    ):
         run(
             (sys.executable, "-m", "coverage", "run", "--append", script),
             env=check_env,
@@ -523,7 +544,11 @@ def run_tests(*, env: dict[str, str], with_coverage: bool) -> None:
 
 
 def run_quality_checks(*, env: dict[str, str]) -> None:
-    """Run repository-scoped lint, format, and gradual type-checking gates."""
+    """Run the developer checks with pinned tools.
+
+    Validate skill metadata and file coverage, then run Ruff, the function
+    growth check, formatting checks and mypy.
+    """
 
     validate_dev_tools()
     validate_repository_skill_yaml()
@@ -591,6 +616,7 @@ def main() -> int:
 
     run((sys.executable, "scripts/check_repository_boundary.py"), env=env)
     run((sys.executable, "scripts/check_documentation.py"), env=env)
+    run((sys.executable, "scripts/check_docstrings.py"), env=env)
     validate_json(ROOT / "plugins/tedd/.codex-plugin/plugin.json")
     validate_json(ROOT / "plugins/tedd/.mcp.json")
     validate_json(ROOT / ".agents/plugins/marketplace.json")

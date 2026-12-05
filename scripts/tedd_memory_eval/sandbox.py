@@ -1,4 +1,10 @@
-"""Disposable graph sandbox and public-CLI boundary for memory evaluation."""
+"""Disposable graph sandbox and public-CLI boundary for memory evaluation.
+
+Enter MemoryEvalSandbox to configure and seed a temporary store. Its call method
+accepts only the frozen review-safe read commands. consumer_id_for and
+subscription_id_for name the per-case registrations. Callers compare initial_state
+with final_state before leaving the context, which removes the temporary files.
+"""
 
 from __future__ import annotations
 
@@ -182,6 +188,12 @@ def _physical_temporary_root(raw_root: Path) -> Path:
 
 
 def _assert_owned_plain_path(root: Path, path: Path) -> None:
+    """Check a sandbox path against its allocated root before use.
+
+    Raises:
+        RuntimeError: If the path escapes the root lexically or after resolution,
+            or an inspected component from the root onward is a link or reparse point.
+    """
     lexical_root = Path(os.path.abspath(root))
     root_metadata = lexical_root.lstat()
     root_attributes = getattr(root_metadata, "st_file_attributes", 0)
@@ -240,6 +252,19 @@ class MemoryEvalSandbox:
         catalog: Sequence[Scenario] | None = None,
         protocol_id: str = PROTOCOL_ID,
     ) -> None:
+        """Set run parameters and select fixtures before entering the sandbox.
+
+        Args:
+            timeout_seconds: Per-command time limit in seconds, greater than zero and
+                at most 300.
+            catalog: Nonempty sequence of scenarios, or None for the built-in catalog.
+            protocol_id: Nonempty consumer metadata label of up to 256 characters,
+                without leading or trailing whitespace.
+
+        Raises:
+            ValueError: If the timeout is nonfinite or out of range, the protocol label
+                is invalid, or the selected catalog is empty or contains a non-scenario.
+        """
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0 or timeout_seconds > 300:
             raise ValueError("timeout_seconds must be finite and between 0 and 300")
         if (
@@ -266,10 +291,12 @@ class MemoryEvalSandbox:
 
     @property
     def catalog(self) -> tuple[Scenario, ...]:
+        """Return the scenarios selected for this sandbox in fixture order."""
         return self._catalog
 
     @property
     def initial_state(self) -> StateSnapshot:
+        """Return the snapshot taken after fixture setup or raise if the sandbox is inactive."""
         if self._initial_state is None:
             raise RuntimeError("Memory evaluation sandbox is not prepared")
         return self._initial_state
@@ -300,6 +327,7 @@ class MemoryEvalSandbox:
         self._cleanup()
 
     def _cleanup(self) -> None:
+        """Remove the temporary directory if allocated, then clear paths and the snapshot."""
         if self._temporary is not None:
             self._temporary.cleanup()
         self._temporary = None
@@ -370,6 +398,12 @@ class MemoryEvalSandbox:
 
     @staticmethod
     def _validate_read_arguments(arguments: Sequence[str]) -> None:
+        """Check the full argument list before invoking a sandbox read.
+
+        Raises:
+            RuntimeError: If the command, option set, positional count, synthetic ID
+                prefix, or mode differs from the frozen read schema.
+        """
         if not arguments or arguments[0] not in READ_COMMAND_FLAGS:
             raise RuntimeError("Memory evaluation permits only frozen read commands")
         command = arguments[0]
@@ -404,6 +438,7 @@ class MemoryEvalSandbox:
         return self._invoke(arguments)
 
     def _configure(self) -> None:
+        """Invoke the graph CLI to configure the sandbox vault and store under its root."""
         vault = self._required_path(self.vault_path, "vault")
         store = self._required_path(self.store_path, "store")
         self._invoke(
@@ -445,6 +480,10 @@ class MemoryEvalSandbox:
         *,
         fingerprint: str,
     ) -> None:
+        """Apply fixture changes at the store's observed watermark.
+
+        The fingerprint also determines the lab's idempotency key for the write.
+        """
         state = store.state()
         store.apply_changes(
             changes,
@@ -471,6 +510,14 @@ class MemoryEvalSandbox:
         )
 
     def _seed(self) -> None:
+        """Create the configured store and record its fully validated starting state.
+
+        Seed subject entities first, then apply each fixture in catalog order. Register
+        a consumer per case and subscribe it to that case's subject from watermark zero.
+
+        Raises:
+            RuntimeError: If full validation does not confirm a valid store.
+        """
         store_path = self._required_path(self.store_path, "store")
         api = _graph_api()
         store = api.create_store(store_path, plan_hmac_key=PLAN_KEY)
@@ -556,10 +603,12 @@ def _snapshot(store: GraphStore, validation: Mapping[str, object]) -> StateSnaps
 
 
 def consumer_id_for(scenario: Scenario) -> str:
+    """Return the lab consumer ID derived from the case ID for seeding and reads."""
     return f"lab_consumer_{scenario.case_id}"
 
 
 def subscription_id_for(scenario: Scenario) -> str:
+    """Return the lab subscription ID derived from the case ID for scoped reads."""
     return f"lab_subscription_{scenario.case_id}"
 
 

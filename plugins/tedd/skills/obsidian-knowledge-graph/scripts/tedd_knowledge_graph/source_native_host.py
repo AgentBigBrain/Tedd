@@ -1,4 +1,21 @@
-"""Private pinned helper-file ownership shared by optional native image tools."""
+"""Private pinned helper-file ownership shared by optional native image tools.
+
+Runs an optional native helper for a source worker. Each helper file comes with
+its expected SHA-256; it must be a private single-link file of at most 32 MiB,
+and is hashed and held open until the child exits. On Linux the helper runs from
+a sealed, execute-only memory copy, which refuses a root user and a host whose
+``suid_dumpable`` setting is not 0, and with a caller deadline parent and child
+get separate memory and CPU limits. A native helper shares the worker's
+deadline, at most 25 seconds.
+
+These are resource limits on trusted helpers, not a security sandbox.
+``run_native_helper`` and ``run_image_worker`` refuse on macOS through
+``require_worker_boundary``. Callers choose the helper and its digest and check
+what it returns.
+
+Main entry points: ``run_native_helper``, ``run_image_worker``,
+``pinned_helper_files`` and ``remaining_native_seconds``.
+"""
 
 from __future__ import annotations
 

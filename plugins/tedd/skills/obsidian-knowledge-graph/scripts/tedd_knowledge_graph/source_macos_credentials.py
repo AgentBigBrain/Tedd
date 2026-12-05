@@ -26,6 +26,12 @@ _NOT_FOUND = -25300
 
 
 def _check(status: int) -> None:
+    """Translate a Keychain status into the public credential error or return on success.
+
+    Known unavailable services raise SourceArchiveError with ``capability_unavailable``,
+    known privacy or authorization failures raise ``privacy_rejected``, and an
+    unclassified error raises ``source_unavailable``.
+    """
     if status == 0:
         return
     # Unsupported API, unavailable/missing keychain/default/storage/service, entitlement.
@@ -95,6 +101,29 @@ def _operate(
     account: bytes,
     payload: bytes | None,
 ) -> bytes | None:
+    """Look up, store or clear one generic-password item in the user's default keychain.
+
+    ``keychain`` calls this while it holds ``_LOCK`` with keychain user interaction
+    disabled. ``store`` adds the item when it is missing and replaces its data when
+    it exists. Clearing a missing item is not an error. Before returning, the local
+    copy of ``payload`` and at most 65536 bytes of the native data buffer are
+    overwritten with zeros and the native references are released.
+
+    Args:
+        operation: ``lookup`` or ``store``; any other value clears the item.
+        account: Account name the item is stored under.
+        payload: Secret bytes for ``store``.
+
+    Returns:
+        The stored secret for a ``lookup`` that finds the item, otherwise ``None``.
+
+    Raises:
+        SourceArchiveError: ``capability_unavailable`` when no default keychain
+            reference is returned; ``privacy_rejected`` when a found item has no
+            reference, or a lookup yields no data or a length outside 1 to 65536
+            bytes; otherwise the code that ``_check`` assigns to a failing native
+            status.
+    """
     keychain_ref = ctypes.c_void_p()
     item = ctypes.c_void_p()
     data = ctypes.c_void_p()

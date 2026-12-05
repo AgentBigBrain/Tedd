@@ -20,6 +20,10 @@ def _u32(raw: bytes, offset: int) -> int:
 
 
 def _metadata_text(raw: bytes, encoding: str = "ascii") -> None:
+    """Decode and screen metadata text after removing trailing NUL padding.
+
+    More than 8192 decoded characters raises SourceArchiveError with ``limit_exceeded``.
+    """
     # NUL padding is permitted only after a string, not between secret characters.
     value = raw.decode(encoding, errors="strict").rstrip("\0")
     if len(value) > 8192:
@@ -28,6 +32,11 @@ def _metadata_text(raw: bytes, encoding: str = "ascii") -> None:
 
 
 def _icc_text(raw: bytes) -> None:
+    """Check the embedded strings of a supported ICC text tag without returning their contents.
+
+    Read plain text, a version 2 description or a multilingual Unicode table according to
+    its declared layout. For a multilingual table, unclaimed bytes must be zero.
+    """
     kind = raw[:4]
     if kind == b"text":
         if not raw.endswith(b"\0"):
@@ -75,6 +84,11 @@ def _icc_text(raw: bytes) -> None:
 
 
 def _icc_tag(signature: bytes, raw: bytes) -> None:
+    """Check that an ICC tag's payload matches its signature and supported layout.
+
+    Text tags also undergo metadata text checks. An unsupported tag signature raises
+    ``SourceArchiveError`` with code ``capability_unavailable``.
+    """
     if len(raw) < 8 or any(raw[4:8]):
         raise SourceArchiveError()
     kind = raw[:4]

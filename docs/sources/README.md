@@ -58,6 +58,9 @@ everything encountered.
   linked notes and tables in the Obsidian notes app. Editing it does not change
   saved memory.
 
+The [glossary](../../plugins/tedd/skills/tedd/references/glossary.md#sources-and-evidence)
+explains these and the other source terms in plain words.
+
 The private viewer supports qualified Windows/Linux text and image workflows,
 including selected PDF and rendered Office pages. Native Obsidian source previews
 remain disabled. For ordinary local documents, a scoped policy permits both

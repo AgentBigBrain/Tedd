@@ -9,10 +9,51 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
-- Open saved evidence in the human-only owner viewer using named fields or
-  the existing flag array. The caller receives a dispatch receipt.
-  A malformed caller-supplied source URI now returns `invalid_request` on either
-  route and in the CLI.
+- Open a saved source in the private owner viewer using named fields or the
+  existing flag array. Source content goes to the viewer. The caller gets a
+  dispatch receipt. Malformed source URIs, crop coordinates, character budgets
+  and page numbers now return `invalid_request` in the CLI and both MCP forms.
+
+- Look up any Tedd term in one glossary, `references/glossary.md` in the `tedd`
+  skill. Each entry starts with a plain sentence, then gives the exact meaning,
+  other names for the same thing and what it is easily confused with. An A-Z
+  index lists every term, alternative name, tool and result code. The glossary
+  ships inside the plugin, so an installed assistant can read it.
+
+- Pass named inputs to the source MCP `intake_file` tool to review or preserve a
+  selected file. Named calls omit workflow state. The older `argv` form still
+  accepts the required `--workflow-state` flag and uses the host's active turn.
+  Invalid image crops, malformed byte ranges, image units below 1, page numbers
+  or counts outside 1 to 256, and empty or NUL-containing path arguments now
+  return `invalid_request` in both forms and on the CLI.
+  A missing intake metadata file now returns `source_unavailable` in both MCP
+  forms, matching the CLI.
+
+- Render a numbered page of a saved Office document with named inputs in the source
+  MCP `render_document` tool. The existing `argv` form still works. A malformed
+  source URI or a page outside 1 to 256 now returns `invalid_request` in both
+  forms and on the command line.
+
+- Render an exact saved image with named parameters in the source MCP `render_image` tool.
+  Pass a four-integer rectangle for native detail or omit it for an overview.
+  Named inputs, the CLI, and the older `argv` form return `invalid_request` for a
+  malformed source URI or a crop with negative, empty, reversed, or out-of-image bounds.
+
+- List one page of a linked Google Drive folder with named inputs in the source
+  MCP `list_google` tool. Both named inputs and the existing `argv` form use the
+  host's Google connection and task scope. A malformed folder ID now returns
+  `invalid_request` in both forms and on the command line, before Google sign-in.
+
+- If an explicit `--config` file is missing, the graph CLI returns
+  `config_missing` and graph MCP reads return `unavailable_capability`.
+  Both stop before opening the default graph. To initialize a graph at a
+  new configuration path, run `configure` with that path and the intended
+  store before running `init-v4`. Omitting `--config` keeps default discovery.
+
+- Check a memory against its cited sources with named parameters in the Codex
+  `check_memory` tool. Existing flag-array calls keep the same evidence and limits.
+  A malformed memory ID or revision now returns `invalid_request` in the CLI and
+  both MCP input forms.
 
 - Read an exact saved source with named parameters in the source MCP `inspect` tool.
   The existing `argv` form uses the same scope checks and character budget.
@@ -43,6 +84,10 @@ in the maintainers' private archive and are kept as historical references.
 - The developer quality check reports new or growing functions above the reviewed
   complexity and statement limits. The full suite now requires 70% coverage
   with branches enabled on Linux, Windows, and macOS.
+
+- Added module overviews and documented the contracts of shared functions,
+  including how graph writes, source access, and recovery work. The release
+  verifier now checks docstring coverage across the production Python files.
 
 - Graph commands now return `store_missing` when the configured graph file is
   absent. A save can no longer create an empty v3 graph at that path. Run

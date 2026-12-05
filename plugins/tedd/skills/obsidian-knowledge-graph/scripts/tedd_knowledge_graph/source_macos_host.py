@@ -1,4 +1,4 @@
-"""Explicit qualification gate for private source workers on macOS.
+"""Qualification gate for native source workers on macOS.
 
 Darwin can reject RLIMIT_AS below the interpreter's existing Mach mappings.
 Adding that startup size to the budget would bound additional mappings, not the
@@ -8,7 +8,8 @@ RLIMIT_CORE does not establish suppression of macOS crash diagnostics.
 Until an execution boundary enforces both contracts, refuse before reading input
 or launching a native helper. Do not probe privileged APIs, alter system crash
 policy, or silently replace this gate with a weaker memory/privacy contract.
-Ordinary graph and non-worker source operations do not use this gate.
+The separately configured isolated reader handles its supported operations
+outside this native worker path.
 """
 
 from __future__ import annotations
@@ -28,10 +29,11 @@ class MacOSWorkerUnavailable(SourceArchiveError):
         super().__init__("capability_unavailable")
 
     def response(self) -> dict[str, object]:
+        """Return the public capability status and reason for the unqualified worker boundary."""
         return {"status": self.code, "reason": self.reason}
 
 
 def require_worker_boundary() -> None:
-    """Preserve existing non-macOS paths; macOS private workers are unqualified."""
+    """Raise MacOSWorkerUnavailable for the native worker path on macOS."""
     if sys.platform == "darwin":
         raise MacOSWorkerUnavailable()

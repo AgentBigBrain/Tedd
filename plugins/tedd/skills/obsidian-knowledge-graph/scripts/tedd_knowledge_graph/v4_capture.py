@@ -30,6 +30,8 @@ MAX_CAPTURE_RELATED_RECORDS = 2_000
 
 
 class CaptureStore(Protocol):
+    """Store operations for reading a capture's context, signing its plan and applying it."""
+
     connection: sqlite3.Connection
 
     @property
@@ -76,7 +78,9 @@ class CaptureStore(Protocol):
         fingerprint: str,
         *,
         constraint_expectations: Sequence[Mapping[str, object]] = (),
-    ) -> str: ...
+    ) -> str:
+        """Sign the reviewed fingerprint, record revisions and expected constraints."""
+        ...
 
     def apply_changes(
         self,
@@ -98,10 +102,14 @@ class CaptureStore(Protocol):
         details: Mapping[str, object],
         redaction_count: int,
         preflight: Callable[[], None] | None = None,
-    ) -> dict[str, object]: ...
+    ) -> dict[str, object]:
+        """Apply the reviewed record changes together after checking the plan and revisions."""
+        ...
 
 
 class LegacyCapturePolicy(Protocol):
+    """The constants and functions of the legacy graph module that capture uses."""
+
     COLLECTIONS: tuple[str, ...]
     MAX_CAPTURE_BYTES: int
     SAFE_RECORD_ID: re.Pattern[str]
@@ -187,6 +195,12 @@ class LegacyCapturePolicy(Protocol):
 
 
 class StorageCapturePolicy(Protocol):
+    """The collections, error types and helpers of the storage module that capture uses.
+
+    Capture raises the four error types itself. ``stable_hash`` and
+    ``canonical_json`` are applied to payloads, subject lists and constraints.
+    """
+
     COLLECTIONS: tuple[str, ...]
     SubscriptionError: type[Exception]
     ConcurrencyConflict: type[Exception]
@@ -200,6 +214,18 @@ class StorageCapturePolicy(Protocol):
 
 @dataclass(frozen=True)
 class CaptureDependencies:
+    """Legacy and storage policy, and optional source hooks, for one capture call.
+
+    ``store_type`` is the class an accepted store must be an instance of. The
+    three optional hooks apply only to a packet whose normalized, case-folded URI starts with
+    ``tedd-source``. ``validate_source_binding`` checks such a packet; when it is
+    ``None`` the capture is refused with ``SourceArchiveError`` code
+    ``scope_denied``. ``validate_source_binding_local``, when given, replaces it
+    for the preflight check handed to ``apply_changes``.
+    ``source_commit_reservation`` supplies a context manager that is held around
+    ``apply_changes``.
+    """
+
     legacy: LegacyCapturePolicy
     storage: StorageCapturePolicy
     store_type: type[object]
@@ -247,6 +273,12 @@ def _validate_source_binding(
     changes: Sequence[Mapping[str, object]] = (),
     local_only: bool = False,
 ) -> None:
+    """Check archive authority for this packet and its proposed changes.
+
+    Use the local validator for a local-only check when configured, otherwise call
+    the regular validator. Raise SourceArchiveError with ``scope_denied`` when the
+    selected validator is absent.
+    """
     from .source_contracts import SourceArchiveError
 
     dependencies = _dependencies()
@@ -330,6 +362,15 @@ def _packet_records(packet: Mapping[str, object]) -> dict[str, list[dict[str, ob
 
 
 def _record_ids_from_packet(records: Mapping[str, Sequence[Mapping[str, object]]]) -> set[str]:
+    """Return the record IDs that a packet names explicitly.
+
+    Collected are the explicit ``id`` of each entity, event, decision, open loop
+    and receipt; each claim's ``surface_id`` and ``observation_refs``; each
+    decision's ``superseded_by``; the endpoints of relations and entity
+    redirects; and every ``entity_refs``, ``subject_refs`` and ``owner_refs``
+    value. Endpoint and reference values count only when they have the form of a
+    record ID.
+    """
     result: set[str] = set()
     for collection in ("entities", "events", "decisions", "open_loops", "receipts"):
         for item in records[collection]:
@@ -511,6 +552,23 @@ def _close_slice(store: CaptureStore, selected: set[str]) -> None:
 def _slice_graph(
     store: CaptureStore, selected: set[str]
 ) -> tuple[dict[str, object], dict[str, PriorRecord]]:
+    """Load the selected records, closed over forward references, as a legacy graph.
+
+    ``selected`` is extended in place with every record that the selection
+    references, directly or indirectly. IDs that are not in the store are left
+    out of the graph. The graph carries the store's update time and a journal
+    anchor at the current watermark and head hash, and each collection is sorted
+    by record ID.
+
+    Returns:
+        The graph and, keyed by record ID, the collection, revision, payload hash
+        and a copy of the payload of each loaded record.
+
+    Raises:
+        ValueError: When the closure exceeds ``MAX_CAPTURE_SLICE_RECORDS``, when a
+            loaded record has no current payload or a field of an unexpected type,
+            or when a record belongs to ``journal`` or to an unknown collection.
+    """
     _close_slice(store, selected)
     graph = _object_dict(_legacy().blank_graph(), label="Legacy graph")
     state = store.state()
@@ -612,6 +670,22 @@ def _generic_identity(
     graph: dict[str, object],
     source: CaptureSource,
 ) -> tuple[str, str]:
+    """Return the record ID and the episode identity text of one packet record.
+
+    The identity is compact, key-sorted JSON of the record's kind, normalized
+    title, timestamp and sorted entity references. The timestamp is
+    ``occurred_at`` for an event, ``decided_at`` for a decision, ``created_at``
+    for an open loop and ``verified_at`` for a receipt, each falling back to the
+    source's observation time. The record ID is the packet's explicit ID when it
+    has one, otherwise a stable ID derived from the identity.
+
+    Raises:
+        ValueError: When ``collection`` is not ``events``, ``decisions``,
+            ``open_loops`` or ``receipts``, or when an event of kind
+            ``reusable_fix`` has no summary made of the nonempty fields
+            ``Symptom:``, ``Cause:``, ``Fix:``, ``Verified by:`` and
+            ``Applies when:``, in that order.
+    """
     if collection == "events":
         kind = _legacy().normalize_key(raw.get("kind")) or "event"
         if kind == "reusable_fix":
@@ -677,6 +751,22 @@ def _add_generic_candidates(
     records: Mapping[str, Sequence[Mapping[str, object]]],
     selected: set[str],
 ) -> dict[tuple[str, str], str]:
+    """Add the relation and episode record IDs of a packet to ``selected``.
+
+    Packet-local entity references are resolved first, which replaces the
+    ``entities`` collection of ``graph`` with the resolved copy. For each packet
+    relation the stable relation ID and the current owner of that relation key,
+    if any, are added. For each event, decision, open loop and receipt, its
+    record ID and the current owner of its episode key, if any, are added.
+
+    Returns:
+        The episode identity text of each event, decision, open loop and receipt,
+        keyed by collection and record ID.
+
+    Raises:
+        ValueError: When a relation has no type, or when ``_generic_identity``
+            refuses a record.
+    """
     local = _resolved_local_refs(graph, records, packet)
     source = _source_for_entity_phase(packet)
     identities: dict[tuple[str, str], str] = {}
@@ -709,6 +799,24 @@ def _build_capture_slice(
     store: CaptureStore,
     packet: Mapping[str, object],
 ) -> tuple[dict[str, object], dict[str, PriorRecord], dict[tuple[str, str], str]]:
+    """Load the bounded part of the store that one packet can affect.
+
+    The packet is scrubbed first. Selected are the record IDs the packet names,
+    the existing records listed in its coverage ledger, entity candidates found
+    by identity key and by name, claim surfaces found by ID or by family and key
+    together with the records that reference them, and, when the packet redirects
+    entities, the claim surfaces whose subjects are selected. The selection is
+    closed over forward references and loaded twice: once to resolve relation and
+    episode candidates, and again after those were added.
+
+    Returns:
+        The legacy-shaped graph, the prior state of each loaded record keyed by
+        ID, and the episode identities from ``_add_generic_candidates``.
+
+    Raises:
+        ValueError: When the selection exceeds ``MAX_CAPTURE_SLICE_RECORDS``, or
+            when a helper refuses a malformed packet or record.
+    """
     scrubbed, _ = _legacy().scrub_value(dict(packet), redact_paths=False)
     scrubbed_packet = _object_dict(scrubbed, label="Scrubbed capture packet")
     records = _packet_records(scrubbed_packet)
@@ -759,6 +867,14 @@ def _changed_records(
     before: Mapping[str, PriorRecord],
     identities: Mapping[tuple[str, str], str],
 ) -> list[dict[str, object]]:
+    """Return one change for each record whose payload differs from its loaded state.
+
+    A record absent from ``before`` becomes a ``create`` change that expects no
+    existing record. A record whose payload hash differs becomes a ``revise``
+    change that expects the revision that was read. Records without an ID are
+    skipped. Each change carries the record's semantic keys and search text, and
+    the result is sorted by collection and record ID.
+    """
     changes: list[dict[str, object]] = []
     for collection in _storage().COLLECTIONS:
         for payload in _graph_records(graph, collection):
@@ -788,6 +904,17 @@ def _changed_records(
 
 
 def _constraint_expectations(graph: Mapping[str, object]) -> list[dict[str, object]]:
+    """Return the uniqueness predicates to record in the capture plan token.
+
+    One ``identity_owner`` predicate is built for each identity key of each
+    entity in ``graph``; the key's namespace falls back to the entity's and then
+    to ``global``. One ``surface_signature_owner`` predicate is built for each
+    claim surface. The list is sorted by canonical JSON.
+
+    Raises:
+        ValueError: When an entity's ``identity_keys`` or a claim surface's
+            ``subject_refs`` is not a list.
+    """
     constraints: list[dict[str, object]] = []
     for entity in _graph_records(graph, "entities"):
         namespace = _legacy().normalize_key(entity.get("namespace")) or "global"

@@ -169,6 +169,7 @@ class KnowledgeGraphGrowthTests(unittest.TestCase):
             root = Path(temporary)
             store = root / "graph.json"
             config = root / "config.json"
+            kg.atomic_write(config, json.dumps({"store_path": str(store)}))
             store.write_text(json.dumps(raw_v2), encoding="utf-8")
             kg.set_private_path_mode(store, 0o600)
             base = [
@@ -658,6 +659,7 @@ class KnowledgeGraphGrowthTests(unittest.TestCase):
             root = Path(temporary)
             config = root / "config.json"
             unique_store = root / "unique-graph.json"
+            kg.atomic_write(config, "{}")
             kg.save_graph(unique_store, kg.blank_graph())
             unique_commands: list[list[str]] = []
             for index in range(4):
@@ -814,6 +816,7 @@ class KnowledgeGraphGrowthTests(unittest.TestCase):
             root = Path(temporary)
             store = root / "graph.json"
             config = root / "config.json"
+            kg.atomic_write(config, json.dumps({"store_path": str(store)}))
             graph = kg.blank_graph()
             kg.capture_packet(
                 graph,

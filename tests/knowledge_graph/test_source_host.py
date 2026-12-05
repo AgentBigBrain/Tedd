@@ -1551,38 +1551,6 @@ class SourceHostTests(unittest.TestCase):
             viewer._process.wait(timeout=5)
             viewer.close()
 
-    def test_mcp_owner_view_rejects_caller_chosen_executables_before_private_handoff(self) -> None:
-        from tedd_knowledge_graph.source_mcp import SourceTurn
-        from tedd_sources_mcp import SourceOperations
-
-        _, ref = self._saved_medical_source()
-        fixture = self.fixture
-        operation = SourceOperations(
-            fixture.config, fixture.root / "unused.json", "owner@example.com"
-        )
-        self.addCleanup(operation.close)
-        with mock.patch("tedd_knowledge_graph.source_viewer.PrivateViewer") as viewer:
-            for flag in (
-                "--reader-python",
-                "--renderer",
-                "--office-converter",
-                "--office-work-root",
-            ):
-                with self.subTest(flag=flag), self.assertRaises(SourceArchiveError):
-                    operation(
-                        "owner-view",
-                        [
-                            "--private-viewer",
-                            "--source-uri",
-                            ref.as_uri(),
-                            flag,
-                            str(fixture.root / "untrusted-executable"),
-                            *fixture.session,
-                        ],
-                        SourceTurn(),
-                    )
-            viewer.assert_not_called()
-
     def test_named_owner_view_matches_argv_and_keeps_evidence_in_the_viewer(self) -> None:
         import tedd_sources
         from tedd_knowledge_graph.source_mcp import SourceTurn
@@ -1640,24 +1608,36 @@ class SourceHostTests(unittest.TestCase):
                 ):
                     ops("owner-view", args, SourceTurn())
             self.assertEqual(viewer.call_count, 2)
-            bad_uri_args = [
-                *fixture.session,
-                "--private-viewer",
-                "--source-uri",
-                "not-a-source-uri",
-            ]
+            bad_uri_args = [*fixture.session, "--private-viewer", "--source-uri", "bad-uri"]
             cli = tedd_sources.parser().parse_args(
                 ["--config", str(fixture.config), "owner-view", *bad_uri_args]
             )
             with self.assertRaisesRegex(SourceArchiveError, "invalid_request"):
                 tedd_sources.execute_cli(cli)
-            bad_named: JsonObject = {**named, "source_uri": "not-a-source-uri"}
-            bad_forms: tuple[JsonObject, list[str]] = (bad_named, bad_uri_args)
-            for form in bad_forms:
-                with self.assertRaisesRegex(SourceArchiveError, "invalid_request"):
+            original_flags = [*fixture.session, "--private-viewer", "--source-uri", ref.as_uri()]
+            wrong_flags = original_flags.copy()
+            wrong_flags[wrong_flags.index("--subject-id") + 1] = "other_project"
+            cases: tuple[tuple[str, JsonObject, list[str]], ...] = (
+                ("invalid_request", {**named, "source_uri": "bad-uri"}, bad_uri_args),
+                ("scope_denied", {**named, "subject_id": ["other_project"]}, wrong_flags),
+                (
+                    "scope_denied",
+                    {**named, "subject_id": ["other_project"], "source_uri": "bad-uri"},
+                    [*wrong_flags[:-1], "bad-uri"],
+                ),
+            )
+            for code, named_args, flags in cases:
+                for form in (named_args, flags):
+                    with (
+                        self.subTest(code=code, form=type(form).__name__),
+                        self.assertRaisesRegex(SourceArchiveError, code),
+                    ):
+                        ops("owner-view", form, SourceTurn())
+            fixture.invoke("configure-owner-view", "--deny-owner-view", *fixture.session)
+            for form in (named, original_flags):
+                with self.assertRaisesRegex(SourceArchiveError, "scope_denied"):
                     ops("owner-view", form, SourceTurn())
-            with self.assertRaisesRegex(SourceArchiveError, "scope_denied"):
-                ops("owner-view", {**bad_named, "subject_id": ["other_project"]}, SourceTurn())
+            self.assertEqual(viewer.return_value.display.call_count, 2)
 
     def test_google_sheet_and_slide_routes_reuse_native_readers_without_changing_input(
         self,

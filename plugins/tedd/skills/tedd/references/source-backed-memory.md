@@ -18,13 +18,14 @@ old conversations merely to answer a challenge.
 2. Resume the exact existing consumer and authorized subscription. Use its scoped
    context to identify the memory. A known record ID does not authorize another
    client's data. Do not switch to global recall or `operator_full` to get past a refusal.
-3. Call `source-evidence` for that record, including the cited revision if known.
-   For provider-checked Google evidence, use source MCP `check_memory`<!-- mcp:source --> with those
-   flags through the configured endpoint; the standalone CLI has no provider
-   session. Apply [host integration](source-host-integration.md#google-host-integration)
-   without changing permissions or creating a new source to answer the challenge.
-   This checks the remembered value, current replacement, and saved evidence.
-   Keep the default 12,000-character/five-version limits initially.
+3. Check the record against its saved evidence. Use `source-evidence` on the
+   command line for local evidence, or call `check_memory`<!-- mcp:source --> in a
+   host that offers it. Include the cited revision when you know it. For
+   provider-checked Google evidence, use the configured source endpoint and its
+   [provider session](source-host-integration.md#google-host-integration).
+   Keep the existing permissions and use the evidence already saved for the claim.
+   Compare the remembered value with any replacement and the saved evidence.
+   Start with the defaults of 12,000 characters and up to five source versions.
 4. Read the actual passages, attribution, conditions, and coverage, not just the
    list of links. Follow a reply, quotation, or attachment only when it affects
    the disputed meaning. Resolve the attached version exactly; “the second option”
@@ -51,12 +52,16 @@ python3 -B scripts/knowledge_graph.py --config "<approved-config>" source-eviden
   --subject-id entity_example --max-chars 12000 --max-versions 5
 ```
 
-The example is the local-evidence CLI path. Source MCP `check_memory`<!-- mcp:source --> takes the
-same operation flags in `argv`<!-- mcp:source.check_memory -->, without `source-evidence` or `--config`.
-`--revision` is optional. The public command allows at most 48,000 characters and
-five source versions. Increase the initial text budget only for relevant missing
-context; ask before exceeding those investigation limits. A smaller valid budget
-can still be too small for a complete packet. `limit_exceeded` means the request
+In a host that offers named inputs for `check_memory`<!-- mcp:source -->, pass the
+memory's `id`<!-- mcp:source.check_memory --> and the six task and scope fields.
+Use the flag names above with underscores, and supply
+`subject_id`<!-- mcp:source.check_memory --> as a list. Omit
+`revision`<!-- mcp:source.check_memory --> to check the current revision.
+The `argv`<!-- mcp:source.check_memory --> form takes the same flags as the example,
+without `source-evidence` or `--config`. The public command allows at most
+48,000 characters and five source versions. Increase the initial text budget
+only for relevant missing context. Ask before investigating beyond those limits.
+A smaller valid budget can still be too small for a complete packet. `limit_exceeded` means the request
 or its result exceeded a bound, not that the stored source is corrupt. Correct an
 invalid argument once; do not relabel a command error as evidence about the source.
 

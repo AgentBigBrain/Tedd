@@ -90,6 +90,11 @@ def _export_entry(path: Path, *, directory: bool = False) -> os.stat_result:
 
 
 def _harden_relocated_export(path: Path) -> None:
+    """Restrict a relocated export to owner read/write access and sync the change.
+
+    The caller first moves the file into private recovery. Reject a non-owner or
+    multiple links with SourceArchiveError ``privacy_rejected`` before changing mode.
+    """
     # Only after relocation into a private directory. Never chmod a shared-cache
     # pathname or a hard-linked/substituted target. Open writers are not revoked;
     # the existing lease/digest checks will retain and report their object.
@@ -141,6 +146,7 @@ class _PinnedPublication:
         return cast(FileIdentity, os.stat(path.name, dir_fd=self.source, follow_symlinks=False))
 
     def link(self, source: Path, destination: Path) -> None:
+        """Publish a hard link by basename between the pinned directories without overwriting."""
         os.link(
             source.name,
             destination.name,
@@ -150,9 +156,11 @@ class _PinnedPublication:
         )
 
     def unlink(self, path: Path) -> None:
+        """Remove the basename from the pinned source directory."""
         os.unlink(path.name, dir_fd=self.source)
 
     def replace(self, source: Path, destination: Path) -> None:
+        """Refuse overwrite publication with SourceArchiveError ``capability_unavailable``."""
         raise SourceArchiveError("capability_unavailable")
 
 
@@ -224,6 +232,7 @@ class PreviewRecovery:
     _relocated: list[str] = field(default_factory=list, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        """Require a key of at least 32 characters and a valid SHA-256 binding."""
         if not isinstance(self.key, str) or len(self.key) < 32:
             raise SourceArchiveError()
         sha256(self.binding)
@@ -239,6 +248,20 @@ class PreviewRecovery:
         return result
 
     def _intent(self, entry: Path) -> dict[str, object]:
+        """Return the authenticated intent data of one recovery entry.
+
+        Raises:
+            SourceArchiveError: ``source_corrupt`` when ``intent.json`` is not an object
+                of ``data`` and ``signature``; when the data does not have exactly the
+                intent fields with format 1, the entry's own 32-hex name as ID and
+                this recovery's binding; when the signature is not the HMAC-SHA256 of
+                the encoded data under ``key``; when the target digest or a recorded
+                file state is malformed, or a state is larger than
+                ``MAX_PREVIEW_FILE_BYTES`` while no export root is set; or when the
+                entry holds anything other than ``payload``, ``replacement`` and
+                ``intent.json``. The codes of ``source_files.check_entry`` and
+                ``source_files.read_bytes`` pass through.
+        """
         source_files.check_entry(entry, directory=True)
         value = parse_json(source_files.read_bytes(entry / "intent.json", _INTENT_BYTES))
         if not isinstance(value, dict) or set(value) != {"data", "signature"}:
@@ -274,6 +297,10 @@ class PreviewRecovery:
 
     @staticmethod
     def _discard(path: Path, states: tuple[_FileState, ...]) -> bool:
+        """Try to discard the private preview if it still matches a recorded state.
+
+        An absent path counts as success. Return false on a filesystem or validation error.
+        """
         if not os.path.lexists(path):
             return True
         try:
@@ -285,6 +312,21 @@ class PreviewRecovery:
             return False
 
     def _reconcile_entry(self, entry: Path) -> None:
+        """Dispose of one recovery entry whose retained files still match its intent.
+
+        An empty entry directory is removed. Otherwise the intent is authenticated,
+        ``payload`` is deleted when it still matches the recorded original or
+        placeholder, and ``replacement`` when it matches the recorded replacement. With
+        an export root the retained payload is first made owner-only. Only when both
+        files are gone are ``intent.json`` and the entry directory removed and the
+        recovery root synced; otherwise the entry is left in place. Nothing is restored
+        or published.
+
+        Raises:
+            SourceArchiveError: ``source_corrupt`` when the entry name is not 32
+                lowercase hexadecimal characters. The codes of ``_intent`` and of the
+                privacy checks pass through.
+        """
         source_files.check_entry(entry, directory=True)
         if not _OPERATION.fullmatch(entry.name):
             raise SourceArchiveError()
@@ -345,6 +387,44 @@ class PreviewRecovery:
     def mutate(
         self, path: Path, identity: tuple[int, int], expected: bytes, replacement: bytes | None
     ) -> bool:
+        """Delete or rewrite one file by first moving it into private recovery.
+
+        Linux only. The file is renamed over a placeholder in a new signed recovery
+        entry, deleted there once it is confirmed to be the expected object, and then,
+        when ``replacement`` is given, the staged replacement is published at ``path``
+        without overwriting. With ``export_root`` set, only deletion of a file strictly
+        inside that root is accepted; the file's mode need not be private there, but
+        the ownership and link checks remain.
+
+        Args:
+            identity: Device and inode the file must still have.
+            expected: Exact content the file must still hold.
+            replacement: New content, or ``None`` to delete the file.
+
+        Returns:
+            True after deletion or replacement and a final attempt to clear the recovery
+            entry. Check the recovery report for outstanding entries. False when earlier
+            recovery entries could not be cleared, the file's
+            identity or content does not match, or the relocated file could not be
+            confirmed and so stays in the recovery area.
+
+        Raises:
+            MutationGuardUnavailable: On a platform other than Linux.
+            SourceArchiveError: ``privacy_rejected`` when, with an export root, a
+                replacement is given, ``path`` is not an absolute path strictly inside
+                the root, or the recovery root and the export root contain one
+                another; ``limit_exceeded`` when ``expected`` is over
+                ``MAX_PREVIEW_FILE_BYTES`` (64 MiB with an export root),
+                ``replacement`` is over ``MAX_PREVIEW_FILE_BYTES`` or, without an
+                export root, both together are over ``MAX_PREVIEW_BATCH_BYTES``;
+                ``capability_unavailable`` when ``O_DIRECTORY`` or ``O_NOFOLLOW`` is
+                missing; ``source_unavailable`` when the file's parent directory was
+                replaced during the operation. The codes of the ``source_files``
+                checks pass through.
+            FileExistsError: When ``path`` exists again after a deletion, or something
+                else was created there before the replacement was published.
+            OSError: When the recovery root is on another filesystem than the file.
+        """
         if not IS_LINUX:
             raise source_files.MutationGuardUnavailable("Linux recovery unavailable")
         maximum = MAX_PREVIEW_FILE_BYTES
@@ -476,6 +556,7 @@ class PreviewRecovery:
         return True
 
     def _check_input(self, path: Path, *, directory: bool = False) -> os.stat_result:
+        """Check export ownership and links, or private entry permissions for a preview."""
         if self.export_root is not None:
             return _export_entry(path, directory=directory)
         return source_files.check_entry(path, directory=directory)
