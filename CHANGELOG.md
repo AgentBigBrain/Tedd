@@ -9,6 +9,21 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Look up any Tedd term in one glossary, `references/glossary.md` in the `tedd`
+  skill. Each entry starts with a plain sentence, then gives the exact meaning,
+  other names for the same thing and what it is easily confused with. An A-Z
+  index lists every term, alternative name, tool and result code. The glossary
+  ships inside the plugin, so an installed assistant can read it.
+
+- Pass named inputs to the source MCP `intake_file` tool to review or preserve a
+  selected file. Named calls omit workflow state. The older `argv` form still
+  accepts the required `--workflow-state` flag and uses the host's active turn.
+  Invalid image crops, malformed byte ranges, image units below 1, page numbers
+  or counts outside 1 to 256, and empty or NUL-containing path arguments now
+  return `invalid_request` in both forms and on the CLI.
+  A missing intake metadata file now returns `source_unavailable` in both MCP
+  forms, matching the CLI.
+
 - Render a numbered page of a saved Office document with named inputs in the source
   MCP `render_document` tool. The existing `argv` form still works. A malformed
   source URI or a page outside 1 to 256 now returns `invalid_request` in both

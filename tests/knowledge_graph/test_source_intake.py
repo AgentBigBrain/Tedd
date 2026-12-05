@@ -14,7 +14,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, replace
 from pathlib import Path
 from unittest import mock
@@ -1905,6 +1905,43 @@ class SourceIntakeCommandTests(unittest.TestCase):
         denied = self._source_call("render_image", {**forms[1], "task_id": "other-task"})
         self.assertEqual(denied["structuredContent"], {"status": "scope_denied"})
 
+    def _assert_image_intake_refusals(self, argv: list[str], raw: bytes, *, png: bool) -> None:
+        for flag in ("--svg-renderer", "--svg-font", "--av1-validator"):
+            refused = self._source_call(
+                "intake_file", {"argv": [*argv, flag, "model-chosen-helper"]}
+            )
+            self.assertEqual(refused["structuredContent"], {"status": "scope_denied"})
+        denied = self._source_call(
+            "intake_file", {"argv": [*argv, "--visual-review-sha256", digest(raw)]}
+        )
+        self.assertTrue(denied.get("isError", False))
+        if png and sys.platform != "darwin":
+            named = self._named_intake_inputs(argv)
+            selectors = [
+                "--review-only",
+                "--image-unit",
+                "1",
+                "--image-rectangle",
+                "0",
+                "0",
+                "7",
+                "4",
+            ]
+            forms: tuple[JsonObject, ...] = (
+                {
+                    **named,
+                    "review_only": True,
+                    "image_unit": 1,
+                    "image_rectangle": [0, 0, 7, 4],
+                    "purpose": "keep",
+                    "whole_file_reason": "Keep the selected diagram",
+                },
+                {"argv": [*argv, *selectors]},
+            )
+            for arguments in forms:
+                result = self._source_call("intake_file", arguments)
+                self.assertEqual(result["structuredContent"], {"status": "invalid_request"})
+
     def _reviewed_image_source_flow(
         self, raw: bytes, *, svg: bool = False, av1: bool = False
     ) -> None:
@@ -1925,11 +1962,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
         call, content = self._source_call, self._source_content
 
         original_archive, original_graph = self.archive_bytes(), fixture.store.read_bytes()
-        for flag in ("--svg-renderer", "--svg-font", "--av1-validator"):
-            refused = call("intake_file", {"argv": [*argv, flag, "model-chosen-helper"]})
-            self.assertEqual(refused["structuredContent"], {"status": "scope_denied"})
-        denied = call("intake_file", {"argv": [*argv, "--visual-review-sha256", digest(raw)]})
-        self.assertTrue(denied.get("isError", False))
+        self._assert_image_intake_refusals(argv, raw, png=not svg and not av1)
         if sys.platform == "darwin":
             self.assert_macos_reader_refusal(
                 call("intake_file", {"argv": [*argv, "--review-only", "--image-unit", "1"]}),
@@ -2178,6 +2211,26 @@ class SourceIntakeCommandTests(unittest.TestCase):
                     self.assertNotIn(b"png_base64", encode(shown))
         self.assertEqual(fixture.store.read_bytes(), original_graph)
 
+    def _assert_mcp_office_page(
+        self, reply: JsonObject, expected: Mapping[str, object], *extra_fields: str
+    ) -> None:
+        page = self._source_content(reply)
+        for field in (
+            "status",
+            "page",
+            "page_count",
+            "original_sha256",
+            "png_sha256",
+            *extra_fields,
+        ):
+            self.assertEqual(page[field], expected[field], field)
+        blocks = reply["content"]
+        assert isinstance(blocks, list)
+        self.assertEqual(
+            [block for block in blocks if isinstance(block, dict) and block.get("type") == "image"],
+            [{"type": "image", "mimeType": "image/png", "data": expected["png_base64"]}],
+        )
+
     @unittest.skipUnless(
         os.environ.get("TEDD_TEST_OFFICE_CONVERTER")
         and os.environ.get("TEDD_TEST_PDF_RENDERER")
@@ -2227,7 +2280,20 @@ class SourceIntakeCommandTests(unittest.TestCase):
         reviewed = operations("intake-file", [*argv, "--review-only", "--document-page", "2"], turn)
         self.assertEqual(reviewed["status"], "source_review")
         self.assertEqual(reviewed["original_sha256"], digest(raw))
+        self.assertEqual(reviewed["page"], 2)
         self.assertEqual(reviewed["page_count"], 2)
+        reply = self._source_call(
+            "intake_file",
+            {
+                **self._named_intake_inputs(capture),
+                "purpose": "context",
+                "whole_file_reason": "Both pages qualify the condition",
+                "review_only": True,
+                "document_page": 2,
+            },
+            timeout=DOCUMENT_WALL_SECONDS + 10,
+        )
+        self._assert_mcp_office_page(reply, reviewed)
         self.assertEqual((self.archive_bytes(), fixture.store.read_bytes()), before)
         with self.assertRaisesRegex(SourceArchiveError, "privacy_rejected"):
             operations("intake-file", argv, turn)  # Rendering alone is not visual approval.
@@ -2253,22 +2319,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
             {**self._source_read_inputs(ref.as_uri()), "document_page": 2},
             timeout=DOCUMENT_WALL_SECONDS + 10,
         )
-        named = self._source_content(reply)
-        for field in (
-            "status",
-            "source_uri",
-            "page",
-            "page_count",
-            "original_sha256",
-            "png_sha256",
-        ):
-            self.assertEqual(named[field], rendered[field], field)
-        blocks = reply["content"]
-        assert isinstance(blocks, list)
-        self.assertEqual(
-            [block for block in blocks if isinstance(block, dict) and block.get("type") == "image"],
-            [{"type": "image", "mimeType": "image/png", "data": rendered["png_base64"]}],
-        )
+        self._assert_mcp_office_page(reply, rendered, "source_uri")
         self.assertEqual(self.archive_bytes(), archived)
         self.assertEqual(fixture.store.read_bytes(), before[1])
         self.assertEqual(list(root.iterdir()), [])
@@ -3898,6 +3949,342 @@ class SourceIntakeCommandTests(unittest.TestCase):
             self.assertFalse(path.exists())
             self.assertFalse(second.exists())
 
+    @staticmethod
+    def _named_intake_inputs(argv: list[str]) -> JsonObject:
+        return {
+            "consumer_id": "consumer",
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+            "subscription_id": "subscription",
+            "subject_id": ["entity_task"],
+            "input": argv[argv.index("--input") + 1],
+            "metadata": argv[argv.index("--metadata") + 1],
+            "acquired_sha256": argv[argv.index("--acquired-sha256") + 1],
+        }
+
+    def test_intake_file_publishes_only_caller_fields_and_rejects_invalid_named_input(self) -> None:
+        import tedd_sources
+
+        self._start_source_endpoint()
+        schema = self._tool_schema("intake_file")
+        props, alternatives = schema["properties"], schema["oneOf"]
+        assert isinstance(props, dict) and isinstance(alternatives, list)
+        commands = next(
+            a for a in tedd_sources.parser()._actions if isinstance(a, argparse._SubParsersAction)
+        )
+        helpers = {
+            "reader_python",
+            "renderer",
+            "office_converter",
+            "office_work_root",
+            "av1_validator",
+            "svg_renderer",
+            "svg_font",
+        }
+        actions = {
+            a.dest: a
+            for a in commands.choices["intake-file"]._actions
+            if a.dest not in {"help", "workflow_state", *helpers}
+        }
+        self.assertEqual(props.keys(), actions.keys() | {"argv"})
+        reason = props["whole_file_reason"]
+        assert isinstance(reason, dict)
+        self.assertEqual((reason["minLength"], reason["maxLength"]), (1, 512))
+        for name in ("byte_start", "byte_end", "image_unit", "document_page", "visual_pages"):
+            field = props[name]
+            assert isinstance(field, dict)
+            self.assertEqual(field["minimum"], 0 if name == "byte_start" else 1, name)
+        self.assertIs(schema["additionalProperties"], False)
+        assert isinstance(props["argv"], dict)
+        self.assertIs(props["argv"]["deprecated"], True)
+        self.assertEqual(props["argv"]["items"], {"type": "string", "maxLength": 8192})
+        self.assertEqual(props["argv"]["maxItems"], 64)
+        self.assertIn({"required": ["argv"], "maxProperties": 1}, alternatives)
+        named_form = next(form for form in alternatives if isinstance(form, dict) and "not" in form)
+        required = named_form["required"]
+        assert isinstance(required, list)
+        self.assertCountEqual(
+            required, [name for name, action in actions.items() if action.required]
+        )
+        for name, action in actions.items():
+            field = props[name]
+            assert isinstance(field, dict)
+            with self.subTest(field=name):
+                if name == "image_rectangle":
+                    self.assertEqual(
+                        (field["type"], field["minItems"], field["maxItems"]), ("array", 4, 4)
+                    )
+                    self.assertEqual(field["items"], {"type": "integer"})
+                elif name == "subject_id":
+                    self.assertEqual(field["type"], "array")
+                    self.assertEqual(field["items"], {"type": "string", "maxLength": 8192})
+                elif isinstance(action, argparse._StoreTrueAction):
+                    self.assertEqual(field["type"], "boolean")
+                else:
+                    self.assertEqual(field["type"], "integer" if action.type is int else "string")
+                if name in ("subject_id", "argv"):
+                    self.assertEqual(field["maxItems"], 64)
+                if isinstance(action, argparse._StoreTrueAction) or name == "image_view":
+                    self.assertEqual(field["default"], action.default)
+                if action.choices:
+                    choices = field["enum"]
+                    assert isinstance(choices, list)
+                    self.assertCountEqual(choices, action.choices)
+        named = self._named_intake_inputs(self.arguments())
+        invalid: list[JsonObject] = [
+            {k: v for k, v in named.items() if k != missing} for missing in named
+        ]
+        errors: tuple[tuple[str, JsonValue], ...] = (
+            ("input", None),
+            ("input_root", 1),
+            ("metadata", "x" * 8193),
+            ("subject_id", []),
+            ("subject_id", [False]),
+            ("subject_id", ["x"] * 65),
+            ("review_only", "true"),
+            ("byte_start", True),
+            ("byte_start", 5.0),
+            ("acquired_sha256", 42),
+            ("image_rectangle", [0, 1, 2]),
+            ("image_rectangle", [0, 0, True, 1]),
+            ("image_rectangle", [0, 1, 2, 1]),
+            ("image_rectangle", "0 0 1 1"),
+            ("image_view", "other"),
+            ("workflow_state", "active"),
+            ("purpose", "other"),
+            ("config", "elsewhere"),
+            ("argv", []),
+        )
+        invalid.extend({**named, key: value} for key, value in errors)
+        invalid.extend({**named, key: "unowned"} for key in helpers)
+        invalid.append({**named, "image_unit": 1, "document_page": 1})
+        before = self.archive_bytes(), self.fixture.store.read_bytes()
+        for arguments in invalid:
+            with self.subTest(fields=list(arguments)):
+                result = self._source_call("intake_file", arguments)
+                self.assertEqual(result["structuredContent"], {"status": "invalid_request"})
+
+        self.assertEqual((self.archive_bytes(), self.fixture.store.read_bytes()), before)
+
+    def test_intake_rejects_malformed_paths_and_ranges_in_all_input_forms(self) -> None:
+        from contextlib import redirect_stdout
+
+        import tedd_sources
+
+        args = self.arguments()
+        inputs = self._named_intake_inputs(args)
+        self._start_source_endpoint()
+        before = self.archive_bytes(), self.fixture.store.read_bytes()
+        invalid: list[dict[str, int | str]] = [
+            {"image_unit": 0},
+            {"document_page": 0},
+            {"document_page": 257},
+            {"visual_pages": 0},
+            {"visual_pages": 257},
+            {"byte_start": -1, "byte_end": 1},
+            {"byte_start": 0},
+            {"byte_end": 1},
+            {"byte_start": 0, "byte_end": 0},
+            {"byte_start": 2, "byte_end": 1},
+            {"byte_start": 0, "byte_end": 1 << 63},
+        ]
+        for field in ("input", "metadata", "input_root"):
+            invalid.extend(({field: ""}, {field: str(self.fixture.root / "file") + "\x00"}))
+        for fields in invalid:
+            flags = args[1:]
+            for name, value in fields.items():
+                flag = "--" + name.replace("_", "-")
+                if flag in flags:
+                    flags[flags.index(flag) + 1] = str(value)
+                else:
+                    flags.extend((flag, str(value)))
+            expected = {"status": "invalid_request"}
+            forms: tuple[JsonObject, ...] = ({**inputs, **fields}, {"argv": [*flags]})
+            for form in forms:
+                with self.subTest(fields=fields, form="argv" if "argv" in form else "named"):
+                    self.assertEqual(
+                        self._source_call("intake_file", form)["structuredContent"], expected
+                    )
+            with self.subTest(fields=fields, form="CLI"), io.TextIOWrapper(io.BytesIO()) as output:
+                with redirect_stdout(output):
+                    code = tedd_sources.main(
+                        ["--config", str(self.fixture.config), "intake-file", *flags]
+                    )
+                self.assertEqual(code, 1)
+                output.seek(0)
+                self.assertEqual(parse_json(output.buffer.read()), expected)
+        self.assertEqual((self.archive_bytes(), self.fixture.store.read_bytes()), before)
+
+    def test_intake_page_limits_are_valid_but_require_a_document_reader(self) -> None:
+        args = self.arguments()
+        self._serve(SourceOperations(self.fixture.config))
+        for page in (1, 256):
+            forms: tuple[JsonObject, ...] = (
+                {**self._named_intake_inputs(args), "review_only": True, "document_page": page},
+                {"argv": [*args[1:], "--review-only", "--document-page", str(page)]},
+            )
+            for form in forms:
+                with self.subTest(page=page, form="argv" if "argv" in form else "named"):
+                    self.assertEqual(
+                        self._source_call("intake_file", form)["structuredContent"],
+                        {"status": "capability_unavailable"},
+                    )
+
+    def test_intake_distinguishes_missing_and_malformed_metadata_without_saving(self) -> None:
+        args = self.arguments()
+        descriptor = self.fixture.root / "intake-metadata.json"
+        args[args.index("--metadata") + 1] = str(descriptor)
+        flags = [*args[1:], "--purpose", "keep", "--whole-file-reason", "Keep the entire note"]
+        named: JsonObject = {
+            **self._named_intake_inputs(args),
+            "purpose": "keep",
+            "whole_file_reason": "Keep the entire note",
+        }
+        self._start_source_endpoint()
+        before = self.archive_bytes(), self.fixture.store.read_bytes()
+        forms: tuple[JsonObject, ...] = (named, {"argv": [*flags]})
+        for payload, status in ((None, "source_unavailable"), (b"{", "source_corrupt")):
+            if payload is not None:
+                source_files.write_bytes(descriptor, payload)
+            expected = {"status": status}
+            self.assertEqual(self.fixture.invoke("intake-file", *flags, success=False), expected)
+            for form in forms:
+                with self.subTest(status=status, form="argv" if "argv" in form else "named"):
+                    self.assertEqual(
+                        self._source_call("intake_file", form)["structuredContent"], expected
+                    )
+        self.assertEqual((self.archive_bytes(), self.fixture.store.read_bytes()), before)
+
+    def test_named_intake_and_flags_share_selection_refusals_and_preservation(self) -> None:
+        args = self.arguments()
+        named: JsonObject = {
+            **self._named_intake_inputs(args),
+            "purpose": "keep",
+            "whole_file_reason": "The selected fixture contains a condition.",
+        }
+        flags = [
+            *args[1:],
+            "--purpose",
+            "keep",
+            "--whole-file-reason",
+            "The selected fixture contains a condition.",
+        ]
+        self._start_source_endpoint()
+        call, content = self._source_call, self._source_content
+        expected = self.fixture.invoke("intake-file", *flags, "--use-once")
+        before = self.archive_bytes()
+        self.assertEqual(expected, {"status": "not_preserved", "reason": "temporary_only"})
+        self.assertEqual(content(call("intake_file", {**named, "use_once": True})), expected)
+        self.assertEqual(content(call("intake_file", {"argv": [*flags, "--use-once"]})), expected)
+        self.assertEqual(
+            call("intake_file", {**named, "input": str(self.fixture.root / "unselected")})[
+                "structuredContent"
+            ],
+            {"status": "scope_denied"},
+        )
+        refusals = (
+            ("task_id", "wrong", "scope_denied"),
+            ("acquired_sha256", "0" * 64, "source_corrupt"),
+        )
+        for field, value, code in refusals:
+            alternative: list[JsonValue] = [*flags]
+            alternative[alternative.index("--" + field.replace("_", "-")) + 1] = value
+            forms: tuple[JsonObject, ...] = ({**named, field: value}, {"argv": alternative})
+            for form in forms:
+                with self.subTest(field=field, argv="argv" in form):
+                    self.assertEqual(
+                        call("intake_file", form)["structuredContent"], {"status": code}
+                    )
+        self.assertEqual(self.archive_bytes(), before)
+        # MCP owns workflow state. The CLI uses the workflow state in its arguments.
+        self.assertEqual(
+            call("intake_file", {**named, "workflow_state": "paused"})["structuredContent"],
+            {"status": "invalid_request"},
+        )
+        self.assertEqual(self.archive_bytes(), before)
+        saved = content(call("intake_file", named))
+        self.assertEqual(saved["status"], "preserved")
+        after_save = self.archive_bytes()
+        replay = self.fixture.invoke("intake-file", *flags)
+        self.assertEqual(replay["ref"], saved["ref"])
+        self.assertEqual(content(call("intake_file", {"argv": [*flags]})), replay)
+        self.assertEqual(self.archive_bytes(), after_save)
+
+    def test_intake_request_builders_agree_on_defaults_and_explicit_options(self) -> None:
+        import tedd_sources
+        from tedd_knowledge_graph.source_intake import IntakeFileRequest, IntakeHelpers
+
+        args = self.arguments()
+        source = args[args.index("--input") + 1]
+        operations = SourceOperations(self.fixture.config, reader_python=Path(sys.executable))
+        self.addCleanup(operations.close)
+        turn = SourceTurn(local_files=frozenset({source}))
+        required: JsonObject = {
+            **self._named_intake_inputs(args),
+            "subject_id": ["entity_task", "second"],
+        }
+        parsed = tedd_sources.parser().parse_args(
+            ["--config", str(self.fixture.config), *args, "--subject-id", "second"]
+        )
+        self.assertEqual(
+            operations._request("intake-file", required, turn),
+            tedd_sources.intake_file_request(
+                parsed, host_helpers=IntakeHelpers(reader_python=sys.executable)
+            ),
+        )
+        request = operations._request(
+            "intake-file",
+            {
+                **self._named_intake_inputs(args),
+                "review_only": True,
+                "image_unit": 1,
+                "image_rectangle": [0, 1, 2, 3],
+                "image_view": "reconstruction",
+                "owner_review": True,
+                "relevant_generated": True,
+                "visual_pages": 256,
+                "input_root": str(self.fixture.root),
+                "visual_review_sha256": "c" * 64,
+                "byte_start": 0,
+                "byte_end": (1 << 63) - 1,
+            },
+            turn,
+        )
+        legacy = operations._request(
+            "intake-file",
+            [
+                *args[1:],
+                "--review-only",
+                "--image-unit",
+                "1",
+                "--image-rectangle",
+                "0",
+                "1",
+                "2",
+                "3",
+                "--image-view",
+                "reconstruction",
+                "--owner-review",
+                "--relevant-generated",
+                "--visual-pages",
+                "256",
+                "--input-root",
+                str(self.fixture.root),
+                "--visual-review-sha256",
+                "c" * 64,
+                "--byte-start",
+                "0",
+                "--byte-end",
+                str((1 << 63) - 1),
+            ],
+            turn,
+        )
+        self.assertEqual(request, legacy)
+        assert isinstance(request, IntakeFileRequest)
+        self.assertEqual(request.image_rectangle, (0, 1, 2, 3))
+        self.assertEqual(request.helpers.reader_python, sys.executable)
+
     def test_cli_and_mcp_share_the_record_but_the_host_controls_workflow_and_helpers(self) -> None:
         from tedd_knowledge_graph.source_mcp import SourceTurn
         from tedd_sources_mcp import SourceOperations
@@ -4184,7 +4571,6 @@ class SourceIntakeCommandTests(unittest.TestCase):
         self.addCleanup(operations.close)
         with self.assertRaises(SourceArchiveError):
             operations("intake-file", flags, SourceTurn())
-        turn = SourceTurn(local_files=frozenset({str(fixture.root / "neutral.txt")}))
         original = source_intake.prepare_local
 
         def cancel_after_acquisition(
@@ -4197,12 +4583,26 @@ class SourceIntakeCommandTests(unittest.TestCase):
             turn.cancel()
             return result
 
-        with (
-            mock.patch.object(source_intake, "prepare_local", side_effect=cancel_after_acquisition),
-            self.assertRaises(SourceArchiveError),
-        ):
-            operations("intake-file", flags, turn)
-        self.assertEqual(self.archive_bytes(), before)
+        forms: tuple[list[str] | JsonObject, ...] = (
+            flags,
+            {
+                **self._named_intake_inputs(args),
+                "purpose": "keep",
+                "whole_file_reason": "Preserve the condition and exception",
+            },
+        )
+        for arguments in forms:
+            turn = SourceTurn(local_files=frozenset({str(fixture.root / "neutral.txt")}))
+            with (
+                self.subTest(named=isinstance(arguments, dict)),
+                mock.patch.object(
+                    source_intake, "prepare_local", side_effect=cancel_after_acquisition
+                ) as acquire,
+                self.assertRaises(SourceArchiveError),
+            ):
+                operations("intake-file", arguments, turn)
+            acquire.assert_called_once()
+            self.assertEqual(self.archive_bytes(), before)
 
     def test_cancellation_while_waiting_for_configuration_cannot_publish(self) -> None:
         from collections.abc import Iterator

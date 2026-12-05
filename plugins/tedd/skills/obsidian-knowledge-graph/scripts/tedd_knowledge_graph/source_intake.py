@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 
 from . import source_files
 from .source_contracts import (
+    MAX_DOCUMENT_PAGE,
+    MAX_PDF_PAGES,
     SheetExcerpt,
     SourceArchiveError,
     SourceDetails,
@@ -28,9 +30,10 @@ from .source_contracts import (
     text,
 )
 from .source_documents import DocumentReading, read_document
+from .source_request_fields import checked_rectangle, named_scope, request_text
 
 if TYPE_CHECKING:
-    from .v4_application_contracts import GraphReadSession
+    from .v4_application_contracts import GraphReadSession, JsonObject
 
 _EXCLUDED = frozenset(
     {".git", ".codex", ".obsidian", "credentials.json", "auth.json", ".npmrc", ".pypirc"}
@@ -72,12 +75,30 @@ class IntakeHelpers:
     av1_validator: str | None = None
 
 
+INTAKE_REQUIRED = ("input", "metadata", "acquired_sha256")
+MAX_BYTE_END = (1 << 63) - 1
+MAX_WHOLE_FILE_REASON = 512
+INTAKE_FLAGS = ("review_only", "owner_review", "use_once", "relevant_generated")
+INTAKE_INTEGERS = ("image_unit", "document_page", "byte_start", "byte_end", "visual_pages")
+INTAKE_CHOICES = {
+    "purpose": ("fact", "context", "keep"),
+    "image_view": ("presentation", "reconstruction"),
+}
+
+
+def intake_path(value: str) -> Path:
+    """Reject empty and NUL-containing caller paths before converting them to Path."""
+    if not value or "\x00" in value:
+        raise SourceArchiveError("invalid_request")
+    return Path(value)
+
+
 @dataclass(frozen=True, kw_only=True, repr=False)
 class IntakeFileRequest:
     """Every input of one ``intake-file`` command, gathered before any of them is acted on.
 
-    ``selection`` is the only behavior; the other fields are carried to the command. The
-    class has no generated ``repr``, so the values do not appear when an instance is
+    The CLI and named MCP requests share this type and the same selection policy.
+    The class has no generated ``repr``, so the values do not appear when an instance is
     printed.
     """
 
@@ -101,11 +122,99 @@ class IntakeFileRequest:
     owner_review: bool
     image_unit: int | None
     document_page: int | None
-    image_rectangle: tuple[int, ...] | None
+    image_rectangle: tuple[int, int, int, int] | None
     image_view: str
     visual_review_sha256: str | None
     visual_pages: int | None
     helpers: IntakeHelpers
+
+    def __post_init__(self) -> None:
+        """Reject impossible selectors and incomplete or unordered byte ranges before file access."""
+        if self.image_unit is not None and self.image_unit < 1:
+            raise SourceArchiveError("invalid_request")
+        if self.document_page is not None and not 1 <= self.document_page <= MAX_DOCUMENT_PAGE:
+            raise SourceArchiveError("invalid_request")
+        if self.visual_pages is not None and not 1 <= self.visual_pages <= MAX_PDF_PAGES:
+            raise SourceArchiveError("invalid_request")
+        start, end = self.byte_start, self.byte_end
+        if start is None and end is None:
+            return
+        if start is None or end is None or not 0 <= start < end <= MAX_BYTE_END:
+            raise SourceArchiveError("invalid_request")
+
+    @classmethod
+    def from_named(
+        cls, config: Path, values: JsonObject, *, host_helpers: IntakeHelpers
+    ) -> IntakeFileRequest:
+        """Decode named intake inputs. The host owns the active workflow and helper paths.
+
+        Unknown or missing fields, invalid choices and malformed JSON values raise
+        ``invalid_request``. Selecting a path here grants no authority to read or retain it.
+        """
+        scope = named_scope(
+            config,
+            values,
+            extra_required=INTAKE_REQUIRED,
+            optional=(
+                *INTAKE_FLAGS,
+                *INTAKE_INTEGERS,
+                "purpose",
+                "image_view",
+                "image_rectangle",
+                "whole_file_reason",
+                "input_root",
+                "visual_review_sha256",
+            ),
+        )
+        flags = {}
+        for key in INTAKE_FLAGS:
+            flag = values.get(key, False)
+            if not isinstance(flag, bool):
+                raise SourceArchiveError("invalid_request")
+            flags[key] = flag
+        integers = {}
+        for key in INTAKE_INTEGERS:
+            if key in values:
+                number = values[key]
+                if type(number) is not int:
+                    raise SourceArchiveError("invalid_request")
+                integers[key] = number
+        if "image_unit" in integers and "document_page" in integers:
+            raise SourceArchiveError("invalid_request")
+        choices = {key: request_text(values[key]) for key in INTAKE_CHOICES if key in values}
+        if any(value not in INTAKE_CHOICES[key] for key, value in choices.items()):
+            raise SourceArchiveError("invalid_request")
+        return cls(
+            **scope,
+            input=intake_path(request_text(values["input"])),
+            metadata=intake_path(request_text(values["metadata"])),
+            acquired_sha256=request_text(values["acquired_sha256"]),
+            workflow_state="active",
+            purpose=choices.get("purpose"),
+            use_once=flags["use_once"],
+            whole_file_reason=request_text(values["whole_file_reason"])
+            if "whole_file_reason" in values
+            else None,
+            byte_start=integers.get("byte_start"),
+            byte_end=integers.get("byte_end"),
+            relevant_generated=flags["relevant_generated"],
+            input_root=intake_path(request_text(values["input_root"]))
+            if "input_root" in values
+            else None,
+            review_only=flags["review_only"],
+            owner_review=flags["owner_review"],
+            image_unit=integers.get("image_unit"),
+            document_page=integers.get("document_page"),
+            image_rectangle=checked_rectangle(values["image_rectangle"])
+            if "image_rectangle" in values
+            else None,
+            image_view=choices.get("image_view", "presentation"),
+            visual_review_sha256=request_text(values["visual_review_sha256"])
+            if "visual_review_sha256" in values
+            else None,
+            visual_pages=integers.get("visual_pages"),
+            helpers=host_helpers,
+        )
 
     def selection(self) -> IntakeSelection:
         """Build the retention selection for this request, refusing contradictory inputs first.
@@ -113,9 +222,8 @@ class IntakeFileRequest:
         Raises:
             SourceArchiveError: ``source_corrupt`` when an image unit or document page is
                 named without review-only mode; ``scope_denied`` when a renderer, Office
-                converter or Office work folder is supplied without a document page;
-                ``capture_incomplete`` when only one end of the byte range is given; and
-                whatever ``IntakeSelection`` refuses for the remaining values.
+                converter or Office work folder is supplied without a document page.
+                Retention options must also satisfy ``IntakeSelection``.
         """
         # Inactive workflows return before evaluating selection or reading the input.
         if (self.image_unit is not None or self.document_page is not None) and not self.review_only:
@@ -124,8 +232,6 @@ class IntakeFileRequest:
             (self.helpers.renderer, self.helpers.office_converter, self.helpers.office_work_root)
         ):
             raise SourceArchiveError("scope_denied")
-        if (self.byte_start is None) != (self.byte_end is None):
-            raise SourceArchiveError("capture_incomplete")
         return IntakeSelection(
             purpose=self.purpose,
             use_once=self.use_once,
@@ -361,14 +467,14 @@ class IntakeSelection:
         if type(self.use_once) is not bool or type(self.relevant_generated) is not bool:
             raise SourceArchiveError()
         if self.whole_file_reason is not None:
-            if not text(self.whole_file_reason, maximum=512).strip():
+            if not text(self.whole_file_reason, maximum=MAX_WHOLE_FILE_REASON).strip():
                 raise SourceArchiveError()
         if self.byte_range is not None:
             if (
                 type(self.byte_range) is not tuple
                 or len(self.byte_range) != 2
                 or any(type(value) is not int for value in self.byte_range)
-                or not 0 <= self.byte_range[0] < self.byte_range[1] <= (1 << 63) - 1
+                or not 0 <= self.byte_range[0] < self.byte_range[1] <= MAX_BYTE_END
                 or self.whole_file_reason is not None
             ):
                 raise SourceArchiveError("limit_exceeded")

@@ -212,7 +212,9 @@ class SourceOperations:
             connection, self._account, client.client_id, turn.cancelled, confirm
         )
 
-    def _intake_request(self, args: argparse.Namespace, turn: SourceTurn) -> IntakeFileRequest:
+    def _intake_request(
+        self, arguments: list[str] | JsonObject, turn: SourceTurn
+    ) -> IntakeFileRequest:
         """Build a host-owned intake request and check the input against the turn selection.
 
         The turn may permit use of the file while excluding retention. Capture checks
@@ -224,16 +226,25 @@ class SourceOperations:
         """
         from tedd_sources import intake_file_request
 
-        page = args.document_page
-        helpers = replace(
-            self._image_reader,
-            renderer=_path_argument(self._renderer) if page is not None else None,
-            office_converter=_path_argument(self._office_converter) if page is not None else None,
-            office_work_root=_path_argument(self._office_work_root) if page is not None else None,
-        )
-        request = intake_file_request(args, host_helpers=helpers)
-        if page is not None:
+        if isinstance(arguments, dict):
+            request = IntakeFileRequest.from_named(
+                self._config, arguments, host_helpers=self._image_reader
+            )
+        else:
+            request = intake_file_request(
+                self._parse("intake-file", arguments), host_helpers=self._image_reader
+            )
+        if request.document_page is not None:
             self._require_document_reader()
+            request = replace(
+                request,
+                helpers=replace(
+                    self._image_reader,
+                    renderer=_path_argument(self._renderer),
+                    office_converter=_path_argument(self._office_converter),
+                    office_work_root=_path_argument(self._office_work_root),
+                ),
+            )
         turn.authorize_local(request.input)
         return request
 
@@ -528,7 +539,7 @@ class SourceOperations:
         """Build one source command request with the host's configuration and helper policy.
 
         Lookup, image and document rendering, inspection, evidence checking and Google folder
-        listing accept named fields or CLI arguments. Other commands use CLI arguments.
+        listing and file intake accept named fields or CLI arguments. Other commands use CLI arguments.
         File intake also checks the input against this turn's local selection.
 
         Raises:
@@ -558,11 +569,11 @@ class SourceOperations:
             if isinstance(arguments, dict):
                 return ListGoogleRequest.from_named(self._config, arguments)
             return ListGoogleRequest.from_cli(self._parse(command, arguments))
+        if command == "intake-file":
+            return self._intake_request(arguments, turn)
         if isinstance(arguments, dict):
             raise SourceArchiveError("invalid_request")
         args = self._parse(command, arguments)
-        if command == "intake-file":
-            return self._intake_request(args, turn)
         self._apply_helper_policy(command, args)
         return args
 

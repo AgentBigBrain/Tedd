@@ -43,6 +43,7 @@ from tedd_knowledge_graph.source_capture import (
 from tedd_knowledge_graph.source_contracts import (
     DEFAULT_INSPECT_CHARS,
     MANIFEST_BYTES,
+    MAX_PDF_PAGES,
     OFFICE_IMAGE_READERS,
     READING_BYTES,
     ArchiveLimits,
@@ -67,7 +68,7 @@ from tedd_knowledge_graph.source_contracts import (
 from tedd_knowledge_graph.source_documents import DocumentReading, read_document
 from tedd_knowledge_graph.source_host import SourceHost
 from tedd_knowledge_graph.source_images import ImageReading
-from tedd_knowledge_graph.source_intake import IntakeFileRequest, IntakeHelpers
+from tedd_knowledge_graph.source_intake import IntakeFileRequest, IntakeHelpers, intake_path
 from tedd_knowledge_graph.source_macos_host import MacOSWorkerUnavailable, require_worker_boundary
 from tedd_knowledge_graph.source_preview_recovery import IS_LINUX, PreviewRecovery, recovery_report
 from tedd_knowledge_graph.source_read_requests import (
@@ -80,6 +81,7 @@ from tedd_knowledge_graph.source_read_requests import (
     SourceReadRequest,
 )
 from tedd_knowledge_graph.source_reader_contracts import ReaderRequest
+from tedd_knowledge_graph.source_request_fields import checked_rectangle
 from tedd_knowledge_graph.source_review import ReviewRendering, SourceProgress
 from tedd_knowledge_graph.source_svg_host import SvgRenderer
 from tedd_knowledge_graph.v4_application_contracts import (
@@ -249,7 +251,7 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--byte-start", type=int)
             command.add_argument("--byte-end", type=int)
             command.add_argument("--relevant-generated", action="store_true")
-            command.add_argument("--input-root", type=Path)
+            command.add_argument("--input-root")
             command.add_argument("--visual-pages", type=int)
         if name == "lookup":
             command.add_argument("--source-id")
@@ -334,8 +336,8 @@ def intake_file_request(
         ),
         subscription_id=args.subscription_id,
         subject_ids=tuple(args.subject_id),
-        input=Path(args.input),
-        metadata=Path(args.metadata),
+        input=intake_path(args.input),
+        metadata=intake_path(args.metadata),
         acquired_sha256=args.acquired_sha256,
         workflow_state="active" if host_helpers is not None else args.workflow_state,
         purpose=args.purpose,
@@ -344,12 +346,14 @@ def intake_file_request(
         byte_start=args.byte_start,
         byte_end=args.byte_end,
         relevant_generated=args.relevant_generated,
-        input_root=args.input_root,
+        input_root=intake_path(args.input_root) if args.input_root is not None else None,
         review_only=args.review_only,
         owner_review=args.owner_review,
         image_unit=args.image_unit,
         document_page=args.document_page,
-        image_rectangle=tuple(args.image_rectangle) if args.image_rectangle is not None else None,
+        image_rectangle=checked_rectangle(args.image_rectangle)
+        if args.image_rectangle is not None
+        else None,
         image_view=args.image_view,
         visual_review_sha256=args.visual_review_sha256,
         visual_pages=args.visual_pages,
@@ -463,7 +467,7 @@ def check_capture_origin(path: Path, archive: Archive, config: Mapping[str, obje
 class _InvalidImageCrop(SourceArchiveError):
     """Carry a rejected worker crop separately from damage to the saved source.
 
-    Older intake and owner-view calls retain their existing source_corrupt reply.
+    Owner-view calls retain their existing source_corrupt reply.
     """
 
 
@@ -539,7 +543,7 @@ def pdf_reading(
         if host is not None and host.reader is not None
         else host_reading_response(payload, helpers.reader_python, "source_pdf_host.py")
     )
-    count = positive(result.get("page_count"), maximum=256)
+    count = positive(result.get("page_count"), maximum=MAX_PDF_PAGES)
     if count != args.visual_pages or result.get("visual_review_required") is not True:
         raise SourceArchiveError("privacy_rejected")
     return PdfReading(
@@ -765,6 +769,15 @@ def _capture_reservation(
                     raise SourceArchiveError("scope_denied")
 
 
+def _read_local_capture_metadata(path: Path, maximum: int) -> SourceMetadata:
+    """Read a private descriptor, reporting a missing file as source_unavailable."""
+    try:
+        payload = source_files.read_bytes(path, maximum)
+    except FileNotFoundError as error:
+        raise SourceArchiveError("source_unavailable") from error
+    return decode_metadata(parse_json(payload))
+
+
 def capture(
     archive: Archive,
     args: argparse.Namespace | IntakeFileRequest,
@@ -811,9 +824,7 @@ def capture(
         helpers = args
         selection = None
         review_only = owner_review = False
-    metadata: SourceMetadata = decode_metadata(
-        parse_json(source_files.read_bytes(Path(args.metadata), archive.limits.manifest_bytes))
-    )
+    metadata = _read_local_capture_metadata(Path(args.metadata), archive.limits.manifest_bytes)
     if (
         metadata.scope.key != scope.key
         or metadata.task_id != session.task_id
@@ -1535,10 +1546,12 @@ def execute(
         return list_google_command(args, host)
     if isinstance(args, SourceReadRequest):
         return _read_source(args, host)
-    if isinstance(args, IntakeFileRequest):
-        return _execute(args, host=host)
-    if args.command == "intake-file":
-        return _execute(intake_file_request(args), host=host)
+    if isinstance(args, IntakeFileRequest) or args.command == "intake-file":
+        request = args if isinstance(args, IntakeFileRequest) else intake_file_request(args)
+        try:
+            return _execute(request, host=host)
+        except _InvalidImageCrop as error:
+            raise SourceArchiveError("invalid_request") from error
     if args.command == "owner-view":
         return owner_view_command(args, host)
     if args.command == "capture-google":

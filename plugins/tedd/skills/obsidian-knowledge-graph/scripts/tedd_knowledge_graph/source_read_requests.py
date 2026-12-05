@@ -21,7 +21,7 @@ from __future__ import annotations
 from argparse import Namespace
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar, Literal, TypedDict, cast
+from typing import TYPE_CHECKING, ClassVar, Literal
 
 from .source_contracts import (
     DEFAULT_INSPECT_CHARS,
@@ -35,67 +35,20 @@ from .source_contracts import (
     positive,
 )
 from .source_intake import IntakeHelpers
+from .source_request_fields import (
+    ScopeFields,
+    checked_rectangle,
+    cli_scope,
+    named_scope,
+    request_text,
+)
 from .v4_application_contracts import GraphReadSession, JsonObject
 
 if TYPE_CHECKING:
     from .source_archive import Archive
 
 
-REQUIRED_TEXT = (
-    "consumer_id",
-    "producer_agent_id",
-    "task_id",
-    "producer_run_id",
-    "subscription_id",
-)
 OPTIONAL_TEXT = ("source_id", "source_version", "query", "snapshot_sha256")
-MAX_TEXT = 8192
-
-
-def _string(value: object) -> str:
-    if not isinstance(value, str) or len(value) > MAX_TEXT:
-        raise SourceArchiveError("invalid_request")
-    return value
-
-
-class _ScopeFields(TypedDict):
-    config: Path
-    session: GraphReadSession
-    subscription_id: str
-    subject_ids: tuple[str, ...]
-
-
-def _cli_scope(args: Namespace) -> _ScopeFields:
-    return _ScopeFields(
-        config=Path(args.config),
-        session=GraphReadSession(
-            args.producer_agent_id, args.task_id, args.producer_run_id, args.consumer_id
-        ),
-        subscription_id=args.subscription_id,
-        subject_ids=tuple(args.subject_id),
-    )
-
-
-def _named_scope(
-    config: Path, values: JsonObject, *, extra_required: tuple[str, ...], optional: tuple[str, ...]
-) -> _ScopeFields:
-    required = {*REQUIRED_TEXT, "subject_id", *extra_required}
-    if not required <= values.keys() <= required.union(optional):
-        raise SourceArchiveError("invalid_request")
-    subjects = values["subject_id"]
-    if not isinstance(subjects, list) or not 1 <= len(subjects) <= 64:
-        raise SourceArchiveError("invalid_request")
-    return _ScopeFields(
-        config=config,
-        session=GraphReadSession(
-            _string(values["producer_agent_id"]),
-            _string(values["task_id"]),
-            _string(values["producer_run_id"]),
-            _string(values["consumer_id"]),
-        ),
-        subscription_id=_string(values["subscription_id"]),
-        subject_ids=tuple(_string(item) for item in subjects),
-    )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -135,7 +88,7 @@ class LookupRequest(ScopedSourceRequest):
     def from_cli(cls, args: Namespace) -> LookupRequest:
         """Bind parsed lookup filters and pagination to the supplied CLI session and scope."""
         return cls(
-            **_cli_scope(args),
+            **cli_scope(args),
             source_id=args.source_id,
             source_version=args.source_version,
             query=args.query,
@@ -150,11 +103,11 @@ class LookupRequest(ScopedSourceRequest):
         Raise SourceArchiveError with ``invalid_request`` for missing scope fields,
         unexpected fields or an offset whose type is not exactly int.
         """
-        scope = _named_scope(config, values, extra_required=(), optional=(*OPTIONAL_TEXT, "offset"))
+        scope = named_scope(config, values, extra_required=(), optional=(*OPTIONAL_TEXT, "offset"))
         offset = values.get("offset", 0)
         if type(offset) is not int:
             raise SourceArchiveError("invalid_request")
-        optional = {key: _string(values[key]) for key in OPTIONAL_TEXT if key in values}
+        optional = {key: request_text(values[key]) for key in OPTIONAL_TEXT if key in values}
         return cls(
             **scope,
             source_id=optional.get("source_id"),
@@ -205,14 +158,14 @@ class InspectRequest(ScopedSourceRequest):
     max_chars: int
 
     @classmethod
-    def _from_fields(cls, scope: _ScopeFields, uri: str, budget: object) -> InspectRequest:
+    def _from_fields(cls, scope: ScopeFields, uri: str, budget: object) -> InspectRequest:
         max_chars = _request_positive(budget, maximum=MAX_INSPECT_CHARS)
         return cls(**scope, source_ref=_request_ref(uri), max_chars=max_chars)
 
     @classmethod
     def from_cli(cls, args: Namespace) -> InspectRequest:
         """Build an inspection request after checking the source URI and character budget."""
-        return cls._from_fields(_cli_scope(args), args.source_uri, args.max_chars)
+        return cls._from_fields(cli_scope(args), args.source_uri, args.max_chars)
 
     @classmethod
     def from_named(cls, config: Path, values: JsonObject) -> InspectRequest:
@@ -220,11 +173,11 @@ class InspectRequest(ScopedSourceRequest):
 
         Raise SourceArchiveError with ``invalid_request`` for an invalid URI or budget.
         """
-        scope = _named_scope(
-            config, values, extra_required=("source_uri",), optional=("max_chars",)
-        )
+        scope = named_scope(config, values, extra_required=("source_uri",), optional=("max_chars",))
         return cls._from_fields(
-            scope, _string(values["source_uri"]), values.get("max_chars", DEFAULT_INSPECT_CHARS)
+            scope,
+            request_text(values["source_uri"]),
+            values.get("max_chars", DEFAULT_INSPECT_CHARS),
         )
 
 
@@ -250,18 +203,16 @@ class ListGoogleRequest(ScopedSourceRequest):
     @classmethod
     def from_cli(cls, args: Namespace) -> ListGoogleRequest:
         """Build a scoped folder listing for the parsed folder ID and page token."""
-        return cls(**_cli_scope(args), folder_id=args.folder_id, page_token=args.page_token)
+        return cls(**cli_scope(args), folder_id=args.folder_id, page_token=args.page_token)
 
     @classmethod
     def from_named(cls, config: Path, values: JsonObject) -> ListGoogleRequest:
         """Validate a folder listing and select its first page when the token is omitted."""
-        scope = _named_scope(
-            config, values, extra_required=("folder_id",), optional=("page_token",)
-        )
+        scope = named_scope(config, values, extra_required=("folder_id",), optional=("page_token",))
         return cls(
             **scope,
-            folder_id=_string(values["folder_id"]),
-            page_token=_string(values.get("page_token", "")),
+            folder_id=request_text(values["folder_id"]),
+            page_token=request_text(values.get("page_token", "")),
         )
 
 
@@ -285,7 +236,7 @@ class CheckMemoryRequest(ScopedSourceRequest):
     def from_cli(cls, args: Namespace) -> CheckMemoryRequest:
         """Bind the requested record revision and evidence limits to the parsed source scope."""
         return cls(
-            **_cli_scope(args),
+            **cli_scope(args),
             record_id=args.id,
             revision=args.revision,
             max_chars=args.max_chars,
@@ -299,7 +250,7 @@ class CheckMemoryRequest(ScopedSourceRequest):
         A supplied revision or limit whose type is not exactly int raises
         SourceArchiveError with ``invalid_request``.
         """
-        scope = _named_scope(
+        scope = named_scope(
             config,
             values,
             extra_required=("id",),
@@ -313,7 +264,7 @@ class CheckMemoryRequest(ScopedSourceRequest):
 
         return cls(
             **scope,
-            record_id=_string(values["id"]),
+            record_id=request_text(values["id"]),
             revision=integer(values["revision"]) if "revision" in values else None,
             max_chars=integer(values.get("max_chars", 12_000)),
             max_versions=integer(values.get("max_versions", 5)),
@@ -348,9 +299,7 @@ class RenderImageRequest(ScopedSourceRequest):
         Invalid coordinate bounds raise SourceArchiveError with ``invalid_request``.
         """
         if self.image_rectangle is not None:
-            left, top, right, bottom = self.image_rectangle
-            if not (0 <= left < right and 0 <= top < bottom):
-                raise SourceArchiveError("invalid_request")
+            checked_rectangle(self.image_rectangle)
 
     @classmethod
     def from_cli(
@@ -370,7 +319,7 @@ class RenderImageRequest(ScopedSourceRequest):
         if host_helpers is not None and helpers != IntakeHelpers():
             raise SourceArchiveError("scope_denied")
         return cls(
-            **_cli_scope(args),
+            **cli_scope(args),
             source_ref=_request_ref(args.source_uri),
             image_rectangle=tuple(args.image_rectangle)
             if args.image_rectangle is not None
@@ -388,7 +337,7 @@ class RenderImageRequest(ScopedSourceRequest):
         A crop requires four integer coordinates. The view defaults to presentation.
         Unsupported fields or invalid values raise SourceArchiveError with ``invalid_request``.
         """
-        scope = _named_scope(
+        scope = named_scope(
             config,
             values,
             extra_required=("source_uri",),
@@ -397,19 +346,15 @@ class RenderImageRequest(ScopedSourceRequest):
         rectangle = None
         if "image_rectangle" in values:
             coords = values["image_rectangle"]
-            if (
-                not isinstance(coords, list)
-                or len(coords) != 4
-                or any(type(coord) is not int for coord in coords)
-            ):
+            if not isinstance(coords, list):
                 raise SourceArchiveError("invalid_request")
-            rectangle = cast(tuple[int, int, int, int], tuple(coords))
+            rectangle = checked_rectangle(coords)
         view = values.get("image_view", "presentation")
         if not isinstance(view, str) or view not in ("presentation", "reconstruction"):
             raise SourceArchiveError("invalid_request")
         return cls(
             **scope,
-            source_ref=_request_ref(_string(values["source_uri"])),
+            source_ref=_request_ref(request_text(values["source_uri"])),
             image_rectangle=rectangle,
             image_view=view,
             helpers=host_helpers,
@@ -432,7 +377,7 @@ class RenderDocumentRequest(ScopedSourceRequest):
         A malformed source URI or a page outside 1 to 256 raises ``invalid_request``.
         """
         return cls(
-            **_cli_scope(args),
+            **cli_scope(args),
             source_ref=_request_ref(args.source_uri),
             document_page=_request_positive(args.document_page, maximum=MAX_DOCUMENT_PAGE),
             helpers=IntakeHelpers(
@@ -450,12 +395,12 @@ class RenderDocumentRequest(ScopedSourceRequest):
         A malformed URI or a page other than an integer from 1 to 256 raises
         ``invalid_request``. The host supplies the conversion helpers.
         """
-        scope = _named_scope(
+        scope = named_scope(
             config, values, extra_required=("source_uri", "document_page"), optional=()
         )
         return cls(
             **scope,
-            source_ref=_request_ref(_string(values["source_uri"])),
+            source_ref=_request_ref(request_text(values["source_uri"])),
             document_page=_request_positive(values["document_page"], maximum=MAX_DOCUMENT_PAGE),
             helpers=IntakeHelpers(),
         )

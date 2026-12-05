@@ -70,6 +70,9 @@ The notes preserve distinctions that matter:
 | Accepted decision | A choice recorded with `accepted` status. |
 | Resolved commitment | A closed loop with its recorded resolution; it remains part of history. |
 
+The [glossary](../plugins/tedd/skills/tedd/references/glossary.md#what-tedd-remembers)
+explains each record type and the other names it goes by.
+
 When wording matters, ask Tedd, “Are you sure that is what the source says?” Tedd
 should check the selected memory and its exact saved evidence. A challenge does
 not silently rewrite memory; a supported correction uses the normal reviewed

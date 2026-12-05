@@ -175,6 +175,43 @@ send the returned page offset as `offset`<!-- mcp:source.lookup --> and its snap
 `snapshot_sha256`<!-- mcp:source.lookup -->. Older endpoints accept the flag array.
 Send one input form per call.
 
+For a local file selected in the current Codex turn, call `intake_file`<!-- mcp:source -->
+with the six scope fields above, the selected file path in `input`<!-- mcp:source.intake_file -->,
+the private descriptor path in `metadata`<!-- mcp:source.intake_file -->,
+and the digest of the selected bytes in `acquired_sha256`<!-- mcp:source.intake_file -->.
+Named calls omit workflow state. Codex uses its active turn, selected files and
+retention permissions. The older flag array still requires `--workflow-state`
+for compatibility. The standalone CLI uses that flag to determine whether to collect.
+
+Set `purpose`<!-- mcp:source.intake_file --> to `fact` for supporting evidence,
+`context` for task context, or `keep` when the user asks to keep the file.
+For a whole file, give a nonblank `whole_file_reason`<!-- mcp:source.intake_file -->
+of up to 512 characters. To select a byte range instead, give both
+`byte_start`<!-- mcp:source.intake_file --> (zero-based, inclusive) and
+`byte_end`<!-- mcp:source.intake_file --> (exclusive and greater than the start).
+The end must fit in a signed 64-bit integer. A missing endpoint, negative start,
+or end outside those bounds returns `invalid_request`. An empty path or one
+containing a NUL character also returns `invalid_request`.
+For a relevant excerpt from generated or dependency files, also set
+`relevant_generated`<!-- mcp:source.intake_file --> to true. An optional
+`input_root`<!-- mcp:source.intake_file --> confines the selection to files
+inside that absolute directory. Set `use_once`<!-- mcp:source.intake_file -->
+to true to skip preservation.
+
+To review an image, set `review_only`<!-- mcp:source.intake_file --> to true and
+pass its one-based `image_unit`<!-- mcp:source.intake_file -->. Use
+`image_rectangle`<!-- mcp:source.intake_file --> for a crop in full-resolution
+coordinates. Negative origins, empty or reversed rectangles, and crops extending
+outside the oriented image return `invalid_request`. Review and acknowledgment
+are separate from permission to preserve the file. The older flag array also works.
+For private image review by the owner, use `owner_review`<!-- mcp:source.intake_file -->
+with review-only mode on a host with the private viewer. To inspect Office layout,
+set `document_page`<!-- mcp:source.intake_file --> to the one-based page number in
+review-only mode. For PDF intake, `visual_pages`<!-- mcp:source.intake_file --> is
+the number of pages visually reviewed and must match the reader's count. Both
+page fields accept integers from 1 to 256. An image unit below 1 or a page value
+outside those bounds returns `invalid_request` before Tedd reads the file.
+
 To read an excerpt, call `inspect`<!-- mcp:source --> on an endpoint that offers it.
 Use the same six task and scope fields and pass the exact saved
 `source_uri`<!-- mcp:source.inspect --> from a lookup result. You can set
@@ -252,6 +289,9 @@ Google content through the API or reading provider-checked evidence requires the
 configured source endpoint and its provider session.
 
 ## Results and recovery
+
+The [glossary](../../plugins/tedd/skills/tedd/references/glossary.md#results-and-refusals)
+gives each result in plain words; the tables below add the next action.
 
 | Result | Meaning / next action |
 | --- | --- |

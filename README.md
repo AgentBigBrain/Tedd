@@ -395,6 +395,7 @@ procedures, design records, and historical evidence.
 | [Project memory workflow](docs/MEMORY_WORKFLOW.md) | Make memory part of everyday work and recover missing knowledge |
 | [Obsidian connections](docs/OBSIDIAN_CONNECTIONS.md) | Navigate the Obsidian view's notes, tables, decisions, and commitments |
 | [Architecture](docs/ARCHITECTURE.md) | Components, data flow, and storage boundaries |
+| [Glossary](plugins/tedd/skills/tedd/references/glossary.md) | Plain-language definitions of Tedd's terms, the other names each one goes by, and an A-Z index |
 | [Identity and private profile](docs/IDENTITY.md) | Operator identity, profile initialization, and cross-channel matching |
 | [Memory research report](docs/MEMORY_RESEARCH.md) | Scientific methods, results, effect sizes, and limitations |
 | [Knowledge graph scale limits](docs/SCALE.md) | Tested graph sizes and benchmark commands |

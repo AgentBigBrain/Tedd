@@ -24,6 +24,7 @@ from .source_contracts import (
     MAX_DOCUMENT_PAGE,
     MAX_GOOGLE_ID_CHARS,
     MAX_INSPECT_CHARS,
+    MAX_PDF_PAGES,
     SourceArchiveError,
     SourceMetadata,
     decoded_png,
@@ -31,8 +32,10 @@ from .source_contracts import (
     encode,
     identifier,
 )
+from .source_intake import INTAKE_CHOICES, INTAKE_REQUIRED, MAX_BYTE_END, MAX_WHOLE_FILE_REASON
 from .source_macos_host import MacOSWorkerUnavailable
-from .source_read_requests import MAX_TEXT, OPTIONAL_TEXT, REQUIRED_TEXT
+from .source_read_requests import OPTIONAL_TEXT
+from .source_request_fields import MAX_TEXT, REQUIRED_TEXT
 from .source_review import ReviewBook, SourceProgress
 from .v4_application_contracts import JsonObject, JsonValue
 from .v4_mcp_contracts import (
@@ -473,9 +476,10 @@ _ARGV_SCHEMA: JsonObject = {
     "required": ["argv"],
 }
 _TEXT: JsonObject = {"type": "string", "maxLength": MAX_TEXT}
+_INTAKE_PATH: JsonObject = {**_TEXT, "minLength": 1, "pattern": r"^[^\u0000]+$"}
 
 
-def _read_schema(fields: JsonObject, *, required: tuple[str, ...] = ()) -> JsonObject:
+def _scoped_schema(fields: JsonObject, *, required: tuple[str, ...] = ()) -> JsonObject:
     return {
         "type": "object",
         "additionalProperties": False,
@@ -503,8 +507,103 @@ def _read_schema(fields: JsonObject, *, required: tuple[str, ...] = ()) -> JsonO
 
 
 _SOURCE_URI = {**_TEXT, "description": "The saved source URI with the anchor of the unit to read."}
-_READ_SCHEMAS = {
-    "list_google": _read_schema(
+_IMAGE_FIELDS: JsonObject = {
+    "image_rectangle": {
+        "type": "array",
+        "items": {"type": "integer"},
+        "minItems": 4,
+        "maxItems": 4,
+        "description": "Native detail in oriented image coordinates: left, top, right, bottom. Right and bottom are exclusive.",
+    },
+    "image_view": {
+        "type": "string",
+        "enum": ["presentation", "reconstruction"],
+        "default": "presentation",
+        "description": "Use presentation for the displayed image, or reconstruction for a supported uncropped container view.",
+    },
+}
+_NAMED_SCHEMAS = {
+    "intake_file": _scoped_schema(
+        {
+            "input": {**_INTAKE_PATH, "description": "Exact local file selected for this turn."},
+            "metadata": {
+                **_INTAKE_PATH,
+                "description": "Path to the private source metadata descriptor.",
+            },
+            "acquired_sha256": {**_TEXT, "description": "SHA-256 of the selected bytes."},
+            "visual_review_sha256": {
+                **_TEXT,
+                "description": "Original file digest after visual review.",
+            },
+            "whole_file_reason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": MAX_WHOLE_FILE_REASON,
+                "description": "Give a nonblank reason for keeping the complete file. Omit when selecting a byte range.",
+            },
+            "input_root": {
+                **_INTAKE_PATH,
+                "description": "Optional absolute directory that must contain the selected file.",
+            },
+            "review_only": {
+                "type": "boolean",
+                "default": False,
+                "description": "Return a review of the selected image or Office file without saving it.",
+            },
+            "owner_review": {
+                "type": "boolean",
+                "default": False,
+                "description": "Request image review in the private viewer for the owner.",
+            },
+            "use_once": {
+                "type": "boolean",
+                "default": False,
+                "description": "Treat this file as temporary and skip preservation.",
+            },
+            "relevant_generated": {
+                "type": "boolean",
+                "default": False,
+                "description": "Allow a relevant byte range from generated or dependency files.",
+            },
+            "byte_start": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": MAX_BYTE_END - 1,
+                "description": "First byte to keep, counted from zero. Supply byte_end as well.",
+            },
+            "byte_end": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_BYTE_END,
+                "description": "Exclusive end of the selected range. Must be greater than byte_start.",
+            },
+            "image_unit": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "One-based unit from the review inventory. Use with review_only.",
+            },
+            "document_page": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_DOCUMENT_PAGE,
+                "description": "One-based Office layout page to render with review_only.",
+            },
+            "visual_pages": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_PDF_PAGES,
+                "description": "Number of PDF pages visually reviewed. Must match the reader's page count.",
+            },
+            "purpose": {
+                **_TEXT,
+                "enum": list(INTAKE_CHOICES["purpose"]),
+                "description": "Why the file is needed: evidence for a fact, task context, or an explicit request to keep it.",
+            },
+            **_IMAGE_FIELDS,
+        },
+        required=INTAKE_REQUIRED,
+    ),
+    "list_google": _scoped_schema(
         {
             "folder_id": {
                 "type": "string",
@@ -521,7 +620,7 @@ _READ_SCHEMAS = {
         },
         required=("folder_id",),
     ),
-    "lookup": _read_schema(
+    "lookup": _scoped_schema(
         {
             **{key: _TEXT for key in OPTIONAL_TEXT},
             "offset": {
@@ -535,7 +634,7 @@ _READ_SCHEMAS = {
             },
         }
     ),
-    "render_document": _read_schema(
+    "render_document": _scoped_schema(
         {
             "source_uri": {
                 **_TEXT,
@@ -550,26 +649,14 @@ _READ_SCHEMAS = {
         },
         required=("source_uri", "document_page"),
     ),
-    "render_image": _read_schema(
+    "render_image": _scoped_schema(
         {
             "source_uri": _SOURCE_URI,
-            "image_rectangle": {
-                "type": "array",
-                "items": {"type": "integer"},
-                "minItems": 4,
-                "maxItems": 4,
-                "description": "Native detail in oriented image coordinates: left, top, right, bottom. Right and bottom are exclusive.",
-            },
-            "image_view": {
-                "type": "string",
-                "enum": ["presentation", "reconstruction"],
-                "default": "presentation",
-                "description": "Use presentation for the displayed image, or reconstruction for a supported uncropped container view.",
-            },
+            **_IMAGE_FIELDS,
         },
         required=("source_uri",),
     ),
-    "inspect": _read_schema(
+    "inspect": _scoped_schema(
         {
             "source_uri": _SOURCE_URI,
             "max_chars": {
@@ -582,7 +669,7 @@ _READ_SCHEMAS = {
         },
         required=("source_uri",),
     ),
-    "check_memory": _read_schema(
+    "check_memory": _scoped_schema(
         {
             "id": {
                 **_TEXT,
@@ -627,7 +714,7 @@ def command_arguments(name: str, arguments: JsonObject) -> list[str] | JsonObjec
             arguments hold any other key, or ``argv`` is not a list of at most 64
             strings of at most ``MAX_TEXT`` characters each.
     """
-    if name in _READ_SCHEMAS and "argv" not in arguments:
+    if name in _NAMED_SCHEMAS and "argv" not in arguments:
         return arguments
     argv = arguments.get("argv")
     if (
@@ -657,6 +744,8 @@ _IMAGE_SELECTOR_DESCRIPTION = (
     "at most 2048 pixels. An overview does not establish readable inspection of small text."
 )
 _COMMAND_DESCRIPTIONS = {
+    "intake_file": "Review or preserve a local file selected for this turn. Use named inputs "
+    "or the older argv array alone. For named image detail, pass image_rectangle as four integers.",
     "render_document": "Render one page of a saved Office document. Pass its source URI, "
     "page number and task scope as named inputs, or use the older argv array alone.",
     "render_image": "Render the saved standalone or embedded image at the exact unit anchor. "
@@ -709,11 +798,11 @@ TOOLS: tuple[JsonObject, ...] = tuple(
             else ""
         )
         + (
-            " For standalone images, first use --review-only --image-unit N (1-based), inspect "
-            "the returned image, then acknowledge_review with its exact review_id. Review each "
+            " For standalone images, set review_only to true and image_unit to the unit's one-based "
+            "position. Inspect the returned image, then call acknowledge_review with its exact review_id. Review each "
             "unit's full presentation and each available reconstruction before preservation. "
             "Request and acknowledge detail before relying on small wording. Saving the original "
-            "requires a separately authorized intake without --review-only. --owner-review uses "
+            "requires a separately authorized intake with review_only omitted. owner_review uses "
             "the private human viewer; model acknowledgment cannot confirm owner-only review."
             if name == "intake_file"
             else ""
@@ -722,7 +811,7 @@ TOOLS: tuple[JsonObject, ...] = tuple(
         if name == "link_sources"
         else _HOOK_SCHEMA
         if name in _HOOKS
-        else _READ_SCHEMAS.get(name, _ARGV_SCHEMA),
+        else _NAMED_SCHEMAS.get(name, _ARGV_SCHEMA),
     }
     for name in ("begin_turn", "end_turn", "link_sources", *_COMMANDS)
 )

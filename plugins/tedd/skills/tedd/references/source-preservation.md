@@ -181,9 +181,9 @@ static SVG; each retains its format-specific limits. This does not expand the
 older embedded-Office format set. A missing or unqualified helper refuses the
 route; renaming or converting the file is not a way around that refusal.
 
-First call `intake_file`<!-- mcp:source --> with `--review-only` to list the image units. This
-inventory does not mean their pixels were reviewed or the original was saved.
-Then repeat the call with `--review-only --image-unit <position>`, using a
+First call `intake_file`<!-- mcp:source --> with `review_only`<!-- mcp:source.intake_file -->
+set to true to list the image units. Review their pixels before preserving the original.
+Then repeat the review call with `image_unit`<!-- mcp:source.intake_file --> set to a
 one-based position from that inventory. Inspect the returned image, then call
 `acknowledge_review`<!-- mcp:source --> with its exact `review_id`<!-- mcp:source.acknowledge_review -->, not an `argv` array.
 A receipt binds the delivered pixels, original bytes, task, audience
@@ -311,18 +311,19 @@ Animated PNG, TIFF, HEIC/HEIF and SVG remain unsupported. These are embedded-ima
 capabilities, not a standalone-image intake route.
 
 For an authorized Office original, first call `intake_file`<!-- mcp:source --> with the normal
-input, metadata, digest, purpose, whole-file reason and session flags, adding
-`--review-only`. It returns partial text and embedded-frame units without saving
-anything. For every `image_page` unit, repeat that call with
-`--review-only --image-unit <position>` and inspect the returned MCP image.
+input, metadata, digest, purpose, whole-file reason and task scope. Set
+`review_only`<!-- mcp:source.intake_file --> to true. It returns partial text and
+embedded-frame units without saving anything. For every `image_page` unit, repeat that call with
+`image_unit`<!-- mcp:source.intake_file --> set to its position and inspect the returned MCP image.
 The inventory returns all `unit_count` units or fails at its output limit; it is
 not paginated. A truncated tool display is not proof that all images were reviewed.
 Its position is a reading-unit number; its location names a package part and
 frame, not an Office page number. Inspect every frame of an animation. Timing
 remains an explicit gap, so a timing-dependent claim needs further evidence.
 
-Only after this review, remove the review flags and supply the exact original's
-`--visual-review-sha256` to preserve it. Decoding, a digest match or text extraction
+After completing the review and confirming retention is authorized, omit the
+review selectors and pass the original file's digest in
+`visual_review_sha256`<!-- mcp:source.intake_file --> to preserve it. Decoding, a digest match or text extraction
 is not visual approval. If necessary layout or visual context is unavailable,
 refuse capture. Do not strip a refused part or call a converted derivative the
 original. Saved readings retain their context gaps; existing text-only Office
@@ -339,8 +340,9 @@ or text prompt. Sensitive human-only evidence uses `owner_view`<!-- mcp:source -
 
 ### Check a document's layout
 
-On a qualified host, add `--review-only --document-page <number>` to the normal
-Office intake call to inspect one page before saving. Repeat for the pages needed
+On a qualified host, set `review_only`<!-- mcp:source.intake_file --> to true and
+`document_page`<!-- mcp:source.intake_file --> to the one-based layout page in the
+Office intake call. For example, use 2 to inspect the second page. Repeat for the pages needed
 to check the evidence. Rendering alone does not approve preservation; the same
 exact-byte visual review and retention requirements still apply.
 

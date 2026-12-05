@@ -246,7 +246,9 @@ the six task and scope fields from this example and the claim's
 `id`<!-- mcp:source.check_memory -->. For `inspect`<!-- mcp:source -->, pass those
 fields and the saved `source_uri`<!-- mcp:source.inspect -->.
 Both tools also accept the operation flags in `argv`<!-- mcp:source.inspect,check_memory -->.
-For `intake_file`<!-- mcp:source --> and `bind_memory`<!-- mcp:source -->,
-pass the flags in `argv`<!-- mcp:source.intake_file,bind_memory -->.
+For `intake_file`<!-- mcp:source -->, use the
+[named file intake example](setup.md#first-local-source) or send the flags in
+`argv`<!-- mcp:source.intake_file -->. For `bind_memory`<!-- mcp:source -->,
+send the graph capture flags in `argv`<!-- mcp:source.bind_memory -->.
 Leave out the CLI subcommand and `--config` in each flag array.
 Provider-checked Google evidence requires the endpoint's provider session.
