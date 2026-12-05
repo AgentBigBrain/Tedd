@@ -13,6 +13,8 @@ Tedd has a stable public agent identity and a private, installation-local operat
 | Message author | Principal responsible for one provider message | Determined per message | Ephemeral provider/session state |
 | Stakeholder | Recipient or other participant | External evidence, not automatic operator authority | Provider context and bounded graph evidence |
 
+The [glossary](../plugins/tedd/skills/tedd/references/glossary.md#people-and-identities) explains each layer in plain words.
+
 The manifest author and copyright owner are publisher facts. Tedd must never use them to select an operator.
 
 ## Private profile

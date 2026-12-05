@@ -18,6 +18,7 @@ development guidance and historical evidence.
 | [Source reference](sources/reference.md) | Supported formats and limits, selected file intake, inputs for reading saved text, images and Office pages, and how to respond to each result |
 | [Source qualification](sources/qualification.md) | Current versions, source and installation status, verified routes, and platform limits |
 | [Architecture](ARCHITECTURE.md) | How agent instructions, identity, memory, source storage, and generated views fit together |
+| [Glossary](../plugins/tedd/skills/tedd/references/glossary.md) | Plain-language definitions of Tedd's terms, the other names each one goes by, and an A-Z index; it ships inside the plugin so an installed assistant can read it |
 | [Identity and private profile](IDENTITY.md) | Operator setup, authorship, and account matching |
 | [Windows setup](WINDOWS_SETUP.md) | Verify the installed files, graph and source connections, and hooks after an update |
 | [Claude Code setup](CLAUDE_CODE_SETUP.md) | Connect a project, retrieve a known memory, and optionally look up saved source metadata |

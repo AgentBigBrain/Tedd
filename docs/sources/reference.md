@@ -290,6 +290,9 @@ configured source endpoint and its provider session.
 
 ## Results and recovery
 
+The [glossary](../../plugins/tedd/skills/tedd/references/glossary.md#results-and-refusals)
+gives each result in plain words; the tables below add the next action.
+
 | Result | Meaning / next action |
 | --- | --- |
 | `inactive` | Collection is disabled or the workflow does not permit capture; nothing was saved by this attempt |

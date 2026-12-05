@@ -93,6 +93,7 @@ The sibling `orchestrate-work` skill executes a decision made here: lane ownersh
 
 ## Load only the relevant operating references
 
+- Read [references/glossary.md](references/glossary.md) when a Tedd term, tool name, or result code is unclear, or when explaining one to the user. Each entry gives a plain sentence first, then the exact meaning and the other names for the same thing.
 - Read [references/development-workflow.md](references/development-workflow.md) for code, configuration, infrastructure, or release changes. Use the repository's Tedd-native Python standards for Python work when available.
 - Read [references/provider-routing.md](references/provider-routing.md) when a provider or framework needs a specialized workflow.
 - Read [references/support-troubleshooting.md](references/support-troubleshooting.md) before opening, continuing, or monitoring provider support or troubleshooting conversations.
