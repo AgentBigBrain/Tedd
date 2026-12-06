@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import queue
+import sys
 import tempfile
 import threading
 import unittest
@@ -33,6 +34,7 @@ from tedd_knowledge_graph.source_contracts import (
     decode_metadata,
     digest,
     encode,
+    encode_units,
     parse_json,
 )
 from tedd_knowledge_graph.source_host import SourceHost
@@ -1551,37 +1553,173 @@ class SourceHostTests(unittest.TestCase):
             viewer._process.wait(timeout=5)
             viewer.close()
 
-    def test_mcp_owner_view_rejects_caller_chosen_executables_before_private_handoff(self) -> None:
+    def _approved_owner_view_inputs(self) -> tuple[JsonObject, list[str]]:
+        fixture = self.fixture
+        _, ref = self._saved_medical_source()
+        fixture.invoke(
+            "configure-owner-view",
+            "--allow-owner-view",
+            "--sensitivity",
+            "medical",
+            *fixture.session,
+        )
+        named: JsonObject = {
+            "consumer_id": "consumer",
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+            "subscription_id": "subscription",
+            "subject_id": ["entity_task"],
+            "source_uri": ref.as_uri(),
+        }
+        return named, [*fixture.session, "--private-viewer", "--source-uri", ref.as_uri()]
+
+    def test_owner_view_budget_fits_a_whole_encoded_unit(self) -> None:
         from tedd_knowledge_graph.source_mcp import SourceTurn
         from tedd_sources_mcp import SourceOperations
 
-        _, ref = self._saved_medical_source()
-        fixture = self.fixture
-        operation = SourceOperations(
-            fixture.config, fixture.root / "unused.json", "owner@example.com"
-        )
-        self.addCleanup(operation.close)
+        named, flags = self._approved_owner_view_inputs()
+        ops = SourceOperations(self.fixture.config)
+        self.addCleanup(ops.close)
+        with (
+            mock.patch.object(tedd_sources, "QUALIFIED_PRIVATE_VIEWER_PLATFORMS", (sys.platform,)),
+            mock.patch("tedd_knowledge_graph.source_viewer.PrivateViewer") as viewer,
+        ):
+            display = viewer.return_value.display
+            receipt = {"status": "owner_view_dispatched", "human_only": True}
+            self.assertEqual(ops("owner-view", flags, SourceTurn()), receipt)
+            expected = display.call_args.args[0].units
+            self.assertEqual([unit.text for unit in expected], ["Not approved."])
+            size = len(encode_units(expected).decode("utf-8"))
+            for budget in (size - 1, size):
+                forms: tuple[JsonObject | list[str], ...] = (
+                    {**named, "max_chars": budget},
+                    [*flags, "--max-chars", str(budget)],
+                )
+                for form in forms:
+                    with self.subTest(budget=budget, form=type(form).__name__):
+                        display.reset_mock()
+                        if budget < size:
+                            with self.assertRaisesRegex(SourceArchiveError, "limit_exceeded"):
+                                ops("owner-view", form, SourceTurn())
+                            display.assert_not_called()
+                        else:
+                            self.assertEqual(ops("owner-view", form, SourceTurn()), receipt)
+                            display.assert_called_once()
+                            self.assertEqual(display.call_args.args[0].units, expected)
+
+    def test_owner_view_requires_host_helpers_before_opening_an_approved_viewer(self) -> None:
+        from tedd_knowledge_graph.source_mcp import SourceTurn
+        from tedd_sources_mcp import SourceOperations
+
+        named, flags = self._approved_owner_view_inputs()
+        ops = SourceOperations(self.fixture.config)
+        self.addCleanup(ops.close)
         with mock.patch("tedd_knowledge_graph.source_viewer.PrivateViewer") as viewer:
-            for flag in (
-                "--reader-python",
-                "--renderer",
-                "--office-converter",
-                "--office-work-root",
+            for helper in (
+                "reader_python",
+                "renderer",
+                "svg_renderer",
+                "svg_font",
+                "av1_validator",
+                "office_converter",
+                "office_work_root",
             ):
-                with self.subTest(flag=flag), self.assertRaises(SourceArchiveError):
-                    operation(
-                        "owner-view",
-                        [
-                            "--private-viewer",
-                            "--source-uri",
-                            ref.as_uri(),
-                            flag,
-                            str(fixture.root / "untrusted-executable"),
-                            *fixture.session,
-                        ],
-                        SourceTurn(),
-                    )
-            viewer.assert_not_called()
+                overrides: tuple[tuple[JsonObject | list[str], str], ...] = (
+                    ({**named, helper: "caller-path"}, "invalid_request"),
+                    ([*flags, "--" + helper.replace("_", "-"), "caller-path"], "scope_denied"),
+                )
+                for form, code in overrides:
+                    with self.subTest(helper=helper, form=type(form).__name__):
+                        with self.assertRaisesRegex(SourceArchiveError, code):
+                            ops("owner-view", form, SourceTurn())
+                        viewer.assert_not_called()
+
+            modes: tuple[tuple[JsonObject, list[str]], ...] = (
+                ({"image": True}, ["--image"]),
+                ({"page": 1}, ["--page", "1"]),
+                ({"document_page": 1}, ["--document-page", "1"]),
+            )
+            for mode, mode_flags in modes:
+                for form in ({**named, **mode}, [*flags, *mode_flags]):
+                    with self.subTest(mode=mode, form=type(form).__name__):
+                        with self.assertRaisesRegex(SourceArchiveError, "capability_unavailable"):
+                            ops("owner-view", form, SourceTurn())
+                        viewer.assert_not_called()
+
+    def test_named_owner_view_matches_argv_and_keeps_evidence_in_the_viewer(self) -> None:
+        from tedd_knowledge_graph.source_mcp import SourceTurn
+        from tedd_sources_mcp import SourceOperations
+
+        fixture = self.fixture
+        named, original_flags = self._approved_owner_view_inputs()
+        ops = SourceOperations(fixture.config)
+        self.addCleanup(ops.close)
+        with (
+            mock.patch.object(
+                tedd_sources, "QUALIFIED_PRIVATE_VIEWER_PLATFORMS", (tedd_sources.sys.platform,)
+            ),
+            mock.patch("tedd_knowledge_graph.source_viewer.PrivateViewer") as viewer,
+        ):
+            baseline = ops("owner-view", original_flags, SourceTurn())
+            self.assertEqual(ops("owner-view", named, SourceTurn()), baseline)
+            self.assertEqual(baseline, {"status": "owner_view_dispatched", "human_only": True})
+            views = viewer.return_value.display.call_args_list
+            self.assertEqual(len(views), 2)
+            self.assertEqual(views[0], views[1])
+            self.assertEqual([unit.text for unit in views[0].args[0].units], ["Not approved."])
+            invalid: tuple[JsonObject, ...] = (
+                {k: v for k, v in named.items() if k != "source_uri"},
+                {**named, "image": 1},
+                {**named, "image": True, "image_rectangle": [0, 0, True, 1]},
+                {**named, "image": True, "image_view": "bogus"},
+                {**named, "private_viewer": True},
+                {**named, "private_viewer": False},
+                {**named, "page": 1, "image": True},
+                {**named, "office_work_root": "caller-choice"},
+            )
+            for args in invalid:
+                with (
+                    self.subTest(keys=list(args)),
+                    self.assertRaisesRegex(SourceArchiveError, "invalid_request"),
+                ):
+                    ops("owner-view", args, SourceTurn())
+            self.assertEqual(viewer.call_count, 2)
+            with self.assertRaisesRegex(SourceArchiveError, "capability_unavailable"):
+                ops(
+                    "owner-view",
+                    [arg for arg in original_flags if arg != "--private-viewer"],
+                    SourceTurn(),
+                )
+            bad_uri_args = [*fixture.session, "--private-viewer", "--source-uri", "bad-uri"]
+            cli = tedd_sources.parser().parse_args(
+                ["--config", str(fixture.config), "owner-view", *bad_uri_args]
+            )
+            with self.assertRaisesRegex(SourceArchiveError, "invalid_request"):
+                tedd_sources.execute_cli(cli)
+            wrong_flags = original_flags.copy()
+            wrong_flags[wrong_flags.index("--subject-id") + 1] = "other_project"
+            cases: tuple[tuple[str, JsonObject, list[str]], ...] = (
+                ("invalid_request", {**named, "source_uri": "bad-uri"}, bad_uri_args),
+                ("scope_denied", {**named, "subject_id": ["other_project"]}, wrong_flags),
+                (
+                    "scope_denied",
+                    {**named, "subject_id": ["other_project"], "source_uri": "bad-uri"},
+                    [*wrong_flags[:-1], "bad-uri"],
+                ),
+            )
+            for code, named_args, flags in cases:
+                for form in (named_args, flags):
+                    with (
+                        self.subTest(code=code, form=type(form).__name__),
+                        self.assertRaisesRegex(SourceArchiveError, code),
+                    ):
+                        ops("owner-view", form, SourceTurn())
+            fixture.invoke("configure-owner-view", "--deny-owner-view", *fixture.session)
+            for form in (named, original_flags):
+                with self.assertRaisesRegex(SourceArchiveError, "scope_denied"):
+                    ops("owner-view", form, SourceTurn())
+            self.assertEqual(viewer.return_value.display.call_count, 2)
 
     def test_google_sheet_and_slide_routes_reuse_native_readers_without_changing_input(
         self,

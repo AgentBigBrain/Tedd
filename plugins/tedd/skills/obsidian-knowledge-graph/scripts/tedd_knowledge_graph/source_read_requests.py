@@ -9,10 +9,10 @@ The module checks shape only: required and unknown fields, text length, integer
 types, the source URI, the Google folder ID and the order of an image crop's
 coordinates. Apart from ``LookupRequest.discover``, which runs the lookup on an
 archive it is given, nothing here reads the archive, authorizes a read or contacts a
-provider. Callers do that.
+provider. Owner view parses its source URI after the host checks access.
 
 The request classes are ``LookupRequest``, ``InspectRequest``, ``ListGoogleRequest``,
-``CheckMemoryRequest``, ``RenderImageRequest`` and ``RenderDocumentRequest``.
+``CheckMemoryRequest``, ``RenderImageRequest``, ``RenderDocumentRequest`` and ``OwnerViewRequest``.
 ``ScopedSourceRequest`` holds the fields they share.
 """
 
@@ -28,6 +28,7 @@ from .source_contracts import (
     GOOGLE_RESOURCE_ID,
     MAX_DOCUMENT_PAGE,
     MAX_INSPECT_CHARS,
+    MAX_PDF_PAGES,
     SourceArchiveError,
     SourceDiscovery,
     SourceRef,
@@ -402,6 +403,109 @@ class RenderDocumentRequest(ScopedSourceRequest):
             **scope,
             source_ref=_request_ref(request_text(values["source_uri"])),
             document_page=_request_positive(values["document_page"], maximum=MAX_DOCUMENT_PAGE),
+            helpers=IntakeHelpers(),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class OwnerViewRequest(ScopedSourceRequest):
+    """A scoped request to display one source in the owner's private viewer."""
+
+    command: ClassVar[Literal["owner-view"]] = "owner-view"
+    source_uri: str
+    private_viewer: bool
+    max_chars: int
+    page: int | None
+    image: bool
+    document_page: int | None
+    image_rectangle: tuple[int, int, int, int] | None
+    image_view: str
+    helpers: IntakeHelpers
+
+    @property
+    def source_ref(self) -> SourceRef:
+        """Parse the caller's URI after the viewer has checked subscription and owner access."""
+        return _request_ref(self.source_uri)
+
+    @classmethod
+    def from_cli(cls, args: Namespace) -> OwnerViewRequest:
+        """Bind the CLI viewer switch and refuse image-only options outside image mode."""
+        if not args.image and (args.image_view is not None or args.image_rectangle is not None):
+            raise SourceArchiveError("invalid_request")
+        return cls(
+            **cli_scope(args),
+            source_uri=args.source_uri,
+            private_viewer=args.private_viewer,
+            max_chars=_request_positive(args.max_chars, maximum=MAX_INSPECT_CHARS),
+            page=_request_positive(args.page, maximum=MAX_PDF_PAGES)
+            if args.page is not None
+            else None,
+            image=args.image,
+            document_page=_request_positive(args.document_page, maximum=MAX_DOCUMENT_PAGE)
+            if args.document_page is not None
+            else None,
+            image_rectangle=checked_rectangle(args.image_rectangle)
+            if args.image_rectangle is not None
+            else None,
+            image_view=args.image_view or "presentation",
+            helpers=IntakeHelpers(
+                reader_python=args.reader_python,
+                renderer=args.renderer,
+                svg_renderer=args.svg_renderer,
+                svg_font=args.svg_font,
+                av1_validator=args.av1_validator,
+                office_converter=args.office_converter,
+                office_work_root=args.office_work_root,
+            ),
+        )
+
+    @classmethod
+    def from_named(cls, config: Path, values: JsonObject) -> OwnerViewRequest:
+        """Select the private viewer. Unknown or inapplicable fields raise ``invalid_request``."""
+        scope = named_scope(
+            config,
+            values,
+            extra_required=("source_uri",),
+            optional=(
+                "max_chars",
+                "page",
+                "image",
+                "document_page",
+                "image_rectangle",
+                "image_view",
+            ),
+        )
+
+        image = values.get("image", False)
+        view = values.get("image_view", "presentation")
+        if (
+            not isinstance(image, bool)
+            or not isinstance(view, str)
+            or view not in ("presentation", "reconstruction")
+        ):
+            raise SourceArchiveError("invalid_request")
+        if not image and ("image_rectangle" in values or "image_view" in values):
+            raise SourceArchiveError("invalid_request")
+        if int(image) + ("page" in values) + ("document_page" in values) > 1:
+            raise SourceArchiveError("invalid_request")
+        return cls(
+            **scope,
+            source_uri=request_text(values["source_uri"]),
+            private_viewer=True,
+            max_chars=_request_positive(
+                values.get("max_chars", DEFAULT_INSPECT_CHARS), maximum=MAX_INSPECT_CHARS
+            ),
+            page=_request_positive(values["page"], maximum=MAX_PDF_PAGES)
+            if "page" in values
+            else None,
+            document_page=_request_positive(values["document_page"], maximum=MAX_DOCUMENT_PAGE)
+            if "document_page" in values
+            else None,
+            image=image,
+            image_view=view,
+            image_rectangle=checked_rectangle(values["image_rectangle"])
+            if "image_rectangle" in values
+            else None,
             helpers=IntakeHelpers(),
         )
 

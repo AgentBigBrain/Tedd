@@ -279,6 +279,22 @@ request host confirmation. Check the loaded endpoint's tool list before use.
 | Disconnect / prepare Google recovery | `disconnect_google`<!-- mcp:source -->, `reconnect_google`<!-- mcp:source --> | `tedd_sources.py disconnect-google`, `reconnect-google`; explicit account/client/credential bindings and owner confirmation |
 | Restrict / forget / recover | No public MCP tools | `tedd_sources.py restrict`, `forget`, `recover` |
 
+To open text in the private viewer, send the six scope fields and the exact
+`source_uri`<!-- mcp:source.owner_view -->. Flag arrays still require `--private-viewer`.
+For another display mode, choose a PDF `page`<!-- mcp:source.owner_view -->,
+an Office `document_page`<!-- mcp:source.owner_view -->, or set
+`image`<!-- mcp:source.owner_view --> to true. Pages are numbered 1 to 256.
+Only image mode accepts `image_rectangle`<!-- mcp:source.owner_view --> for a crop
+or `image_view`<!-- mcp:source.owner_view --> to select `presentation` (the default)
+or `reconstruction`. The same rule applies to `--image-rectangle` and `--image-view`.
+The `max_chars`<!-- mcp:source.owner_view --> budget is 1 to 48,000 (default 12,000).
+It counts the whole encoded source unit, including its metadata. If the selected
+unit cannot fit, the viewer receives no content and the tool returns `limit_exceeded`.
+The model receives a dispatch receipt, with geometry or page details for
+rendered views. Source text and pixels go only to the private window.
+If an authorized request returns `invalid_request` for the URI, copy the exact
+URI from the lookup result and retry.
+
 The table shows command names. Use each command's `--help` for complete syntax,
 [setup](setup.md) for a first capture, and the
 [packaged procedures](../../plugins/tedd/skills/tedd/references/source-backed-memory.md)
@@ -306,6 +322,7 @@ gives each result in plain words; the tables below add the next action.
 | `source_unavailable` | The selected source or reader is unavailable; check source access and reader recovery state before retrying, without substituting different evidence |
 | `invalid_request` | Check the loaded tool's required fields and their types. When using `argv`<!-- mcp:source.intake_file,import_exports,list_google,capture_google,inspect,render_image,render_document,lookup,owner_view,bind_memory,check_memory -->, send only that field, with up to 64 strings of at most 8,192 characters each. |
 | `source_corrupt` | The source or its metadata failed validation. For direct local file capture, check that `--acquired-sha256` is valid and matches the bytes actually acquired. |
+| `owner_view_dispatched` | The private viewer received the selected content. Reading or approving it is a separate action. |
 | `limit_exceeded` | The operation exceeded a limit; check which one before choosing a smaller permitted operation |
 | `reauthentication_required` | The provider rejected the saved grant; renew consent through the configured route |
 

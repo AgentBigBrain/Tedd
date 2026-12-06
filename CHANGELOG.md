@@ -9,6 +9,14 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Open a saved source in the private owner viewer using named fields or the
+  existing flag array. Named calls select the private viewer automatically.
+  Flag arrays still use `--private-viewer`. Source content goes to the viewer and
+  the caller gets a dispatch receipt. Image crops and view options require image
+  mode, including an explicit `presentation` view. The CLI and both MCP forms
+  return `invalid_request` for these options outside image mode and for malformed
+  source URIs, crop coordinates, character budgets or page numbers.
+
 - Look up any Tedd term in one glossary, `references/glossary.md` in the `tedd`
   skill. Each entry starts with a plain sentence, then gives the exact meaning,
   other names for the same thing and what it is easily confused with. An A-Z

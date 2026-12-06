@@ -76,6 +76,7 @@ from tedd_knowledge_graph.source_read_requests import (
     InspectRequest,
     ListGoogleRequest,
     LookupRequest,
+    OwnerViewRequest,
     RenderDocumentRequest,
     RenderImageRequest,
     SourceReadRequest,
@@ -277,7 +278,9 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--svg-font")
             command.add_argument("--image-rectangle", type=int, nargs=4)
             command.add_argument(
-                "--image-view", choices=("presentation", "reconstruction"), default="presentation"
+                "--image-view",
+                choices=("presentation", "reconstruction"),
+                default=None if name == "owner-view" else "presentation",
             )
         if name == "render-document":
             command.add_argument("--document-page", required=True, type=int)
@@ -464,13 +467,6 @@ def check_capture_origin(path: Path, archive: Archive, config: Mapping[str, obje
         raise SourceArchiveError("scope_denied")
 
 
-class _InvalidImageCrop(SourceArchiveError):
-    """Carry a rejected worker crop separately from damage to the saved source.
-
-    Owner-view calls retain their existing source_corrupt reply.
-    """
-
-
 def host_reading_response(
     payload: bytes, reader_python: object, worker_name: str, *worker_args: str
 ) -> dict[str, object]:
@@ -512,7 +508,7 @@ def host_reading_response(
             and worker_args[:1] == ("image",)
             and "--rectangle" in worker_args
         ):
-            raise _InvalidImageCrop()
+            raise SourceArchiveError("invalid_request")
         if code not in (
             "source_corrupt",
             "privacy_rejected",
@@ -1156,20 +1152,17 @@ def render_image(
         SourceArchiveError: ``invalid_request`` when the worker rejects a crop.
     """
     ref = args.source_ref
-    try:
-        payload, png, selected, preview, gaps = _saved_image(
-            archive,
-            ref,
-            args.helpers.reader_python,
-            args.image_rectangle,
-            operation="render",
-            view=args.image_view,
-            svg=_svg_renderer(args.helpers),
-            av1=_av1_validator(args.helpers),
-            host=host,
-        )
-    except _InvalidImageCrop as error:
-        raise SourceArchiveError("invalid_request") from error
+    payload, png, selected, preview, gaps = _saved_image(
+        archive,
+        ref,
+        args.helpers.reader_python,
+        args.image_rectangle,
+        operation="render",
+        view=args.image_view,
+        svg=_svg_renderer(args.helpers),
+        av1=_av1_validator(args.helpers),
+        host=host,
+    )
     archive.verify_refs((ref,), operation="render")
     return {
         "status": "rendered",
@@ -1225,7 +1218,7 @@ def _render_office_png(payload: bytes, kind: str, selected: SourceUnit, reader: 
 
 def _office_document_page(
     archive: Archive,
-    args: argparse.Namespace | IntakeFileRequest | RenderDocumentRequest,
+    args: argparse.Namespace | IntakeFileRequest | OwnerViewRequest | RenderDocumentRequest,
     payload: bytes,
     kind: str,
     host: SourceHost | None,
@@ -1533,7 +1526,11 @@ def _read_reservation(
 
 
 def execute(
-    args: argparse.Namespace | IntakeFileRequest | SourceReadRequest | ListGoogleRequest,
+    args: argparse.Namespace
+    | IntakeFileRequest
+    | SourceReadRequest
+    | ListGoogleRequest
+    | OwnerViewRequest,
     *,
     host: SourceHost | None = None,
 ) -> dict[str, object]:
@@ -1542,18 +1539,17 @@ def execute(
     Lookup, inspection and rendering recheck local authority before releasing
     results. Other commands use their own capture, maintenance or display checks.
     """
+    if isinstance(args, OwnerViewRequest):
+        return owner_view_command(args, host)
     if isinstance(args, ListGoogleRequest):
         return list_google_command(args, host)
     if isinstance(args, SourceReadRequest):
         return _read_source(args, host)
     if isinstance(args, IntakeFileRequest) or args.command == "intake-file":
         request = args if isinstance(args, IntakeFileRequest) else intake_file_request(args)
-        try:
-            return _execute(request, host=host)
-        except _InvalidImageCrop as error:
-            raise SourceArchiveError("invalid_request") from error
+        return _execute(request, host=host)
     if args.command == "owner-view":
-        return owner_view_command(args, host)
+        return owner_view_command(OwnerViewRequest.from_cli(args), host)
     if args.command == "capture-google":
         return capture_google_command(args, host)
     if args.command == "import-exports":
@@ -2066,7 +2062,7 @@ def capture_google_command(args: argparse.Namespace, host: SourceHost | None) ->
     return asdict(receipt)
 
 
-def owner_view_command(args: argparse.Namespace, host: SourceHost | None) -> dict[str, object]:
+def owner_view_command(args: OwnerViewRequest, host: SourceHost | None) -> dict[str, object]:
     """Dispatch one selected reading to a qualified human-only display, not stdout."""
     if (
         sys.platform
@@ -2086,11 +2082,9 @@ def owner_view_command(args: argparse.Namespace, host: SourceHost | None) -> dic
     config_path = Path(args.config)
     snapshot, config = load_config(config_path)
     store_path = graph.secure_state_path(config.get("store_path"), "Canonical store")
-    session = GraphReadSession(
-        args.producer_agent_id, args.task_id, args.producer_run_id, args.consumer_id
-    )
+    session = args.session
     graph_scope = GraphReadScope(ReadScopeKind.SUBSCRIPTION, args.subscription_id)
-    subjects = tuple(args.subject_id)
+    subjects = args.subject_ids
     with v4.open_store(store_path, readonly=True) as store:
         scope = authorized_scope(store, session, graph_scope, subjects)
     access = decode_access_policy(
@@ -2104,7 +2098,7 @@ def owner_view_command(args: argparse.Namespace, host: SourceHost | None) -> dic
         scope=scope,
         access=access,
     )
-    ref = parse_source_uri(args.source_uri)
+    ref = args.source_ref
     excerpt = archive.read(ref, operation="owner_view", max_chars=args.max_chars)
     if not excerpt.units:
         raise SourceArchiveError("limit_exceeded")
@@ -2130,10 +2124,10 @@ def owner_view_command(args: argparse.Namespace, host: SourceHost | None) -> dic
             "page_count": rendered["page_count"],
             "representation": "libreoffice_rendering",
         }
-    elif args.office_converter is not None or args.office_work_root is not None:
+    elif args.helpers.office_converter is not None or args.helpers.office_work_root is not None:
         raise SourceArchiveError("scope_denied")
     elif args.page is not None:
-        if (host.reader is None) and (not args.reader_python or not args.renderer):
+        if (host.reader is None) and (not args.helpers.reader_python or not args.helpers.renderer):
             raise SourceArchiveError("capability_unavailable")
         payload, page_ref = archive.pdf_page(ref, args.page, operation="owner_view")
         if page_ref != ref:
@@ -2141,28 +2135,30 @@ def owner_view_command(args: argparse.Namespace, host: SourceHost | None) -> dic
         png = _render_pdf_png(
             payload,
             args.page,
-            Path(args.reader_python) if args.reader_python is not None else None,
-            Path(args.renderer) if args.renderer is not None else None,
+            Path(args.helpers.reader_python) if args.helpers.reader_python is not None else None,
+            Path(args.helpers.renderer) if args.helpers.renderer is not None else None,
             host=host,
         )
     elif args.image:
-        if (host.reader is None and not args.reader_python) or args.renderer is not None:
+        if (
+            host.reader is None and not args.helpers.reader_python
+        ) or args.helpers.renderer is not None:
             raise SourceArchiveError("capability_unavailable")
         _, png, _, image_preview, _ = _saved_image(
             archive,
             ref,
-            args.reader_python,
+            args.helpers.reader_python,
             args.image_rectangle,
             operation="owner_view",
             view=args.image_view,
-            svg=_svg_renderer(args),
-            av1=_av1_validator(args),
+            svg=_svg_renderer(args.helpers),
+            av1=_av1_validator(args.helpers),
             host=host,
         )
         if image_preview is not None and host.display_owner_rendering is None:
             raise SourceArchiveError("capability_unavailable")
         document_result = _image_geometry(image_preview)
-    elif args.reader_python is not None or args.renderer is not None:
+    elif args.helpers.reader_python is not None or args.helpers.renderer is not None:
         raise SourceArchiveError("scope_denied")
     # All external authorization runs before the short local release reservation.
     archive.verify_refs((ref,), expected_heads=heads, operation="owner_view")
@@ -3212,13 +3208,14 @@ def execute_cli(args: argparse.Namespace) -> dict[str, object]:
                 )
             )
     if args.command == "owner-view" and args.private_viewer:
+        request = OwnerViewRequest.from_cli(args)
         if sys.platform not in QUALIFIED_PRIVATE_VIEWER_PLATFORMS:
             raise SourceArchiveError("capability_unavailable")
         from tedd_knowledge_graph.source_viewer import PrivateViewer
 
         with closing(PrivateViewer()) as viewer:
             return execute(
-                args,
+                request,
                 host=SourceHost(
                     display_owner=viewer.display,
                     display_owner_image=viewer.display_image,

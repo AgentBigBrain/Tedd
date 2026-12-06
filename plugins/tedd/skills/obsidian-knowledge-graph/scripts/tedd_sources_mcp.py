@@ -39,6 +39,7 @@ from tedd_knowledge_graph.source_read_requests import (
     InspectRequest,
     ListGoogleRequest,
     LookupRequest,
+    OwnerViewRequest,
     RenderDocumentRequest,
     RenderImageRequest,
     ScopedSourceRequest,
@@ -53,7 +54,13 @@ from tedd_knowledge_graph.v4_application_contracts import GraphReadSession, Json
 from tedd_knowledge_graph.v4_mcp_contracts import MAX_RESPONSE_BYTES
 from tedd_knowledge_graph.v4_mcp_stdio import serve, stdio_streams
 
-CommandRequest = argparse.Namespace | IntakeFileRequest | SourceReadRequest | ListGoogleRequest
+CommandRequest = (
+    argparse.Namespace
+    | IntakeFileRequest
+    | SourceReadRequest
+    | ListGoogleRequest
+    | OwnerViewRequest
+)
 
 
 def load_mac_reader(path: Path) -> ReaderCoordinator:
@@ -269,36 +276,6 @@ class SourceOperations:
         except tedd_sources.graph.CLIArgumentError as error:
             raise SourceArchiveError("invalid_request") from error
 
-    def _image_helpers(self, args: argparse.Namespace) -> None:
-        """Reject caller-supplied image helpers and install the host SVG and AV1 settings.
-
-        Raises:
-            SourceArchiveError: ``scope_denied`` if any helper was selected by the caller.
-        """
-        if (
-            args.svg_renderer is not None
-            or args.svg_font is not None
-            or args.av1_validator is not None
-        ):
-            raise SourceArchiveError("scope_denied")
-        args.svg_renderer = self._image_reader.svg_renderer
-        args.svg_font = self._image_reader.svg_font
-        args.av1_validator = self._image_reader.av1_validator
-
-    def _office_helpers(self, args: argparse.Namespace) -> None:
-        """Bind host conversion settings when a document page was requested.
-
-        Raises:
-            SourceArchiveError: ``scope_denied`` for caller-supplied conversion settings,
-                or ``capability_unavailable`` for a page without a reader or conversion pair.
-        """
-        if args.office_converter is not None or args.office_work_root is not None:
-            raise SourceArchiveError("scope_denied")
-        if args.document_page is not None:
-            self._require_document_reader()
-            args.office_converter = _path_argument(self._office_converter)
-            args.office_work_root = _path_argument(self._office_work_root)
-
     def _require_document_reader(self) -> None:
         """Raise ``capability_unavailable`` unless the host has a reader or Office converter."""
         if self._reader is None and self._office_converter is None:
@@ -342,34 +319,46 @@ class SourceOperations:
             raise SourceArchiveError("scope_denied")
         args.reader_python = _path_argument(self._reader_python)
 
-    def _viewer_helpers(self, args: argparse.Namespace) -> None:
-        """Bind the host reader settings required by the selected private viewer operation.
-
-        Raises:
-            SourceArchiveError: ``scope_denied`` for caller-supplied helpers, or
-                ``capability_unavailable`` for an image or page without suitable readers.
-        """
-        if args.reader_python is not None or args.renderer is not None:
+    def _owner_view_request(self, arguments: list[str] | JsonObject) -> OwnerViewRequest:
+        """Reject caller-selected helpers and bind the host helpers for the selected view."""
+        request = (
+            OwnerViewRequest.from_named(self._config, arguments)
+            if isinstance(arguments, dict)
+            else OwnerViewRequest.from_cli(self._parse("owner-view", arguments))
+        )
+        supplied = request.helpers
+        if any(
+            value is not None
+            for value in (
+                supplied.svg_renderer,
+                supplied.svg_font,
+                supplied.av1_validator,
+                supplied.office_converter,
+                supplied.office_work_root,
+            )
+        ):
             raise SourceArchiveError("scope_denied")
-        if args.page is not None or args.document_page is not None:
-            if self._reader is None and (self._reader_python is None or self._renderer is None):
-                raise SourceArchiveError("capability_unavailable")
-            args.reader_python = _path_argument(self._reader_python)
-            args.renderer = _path_argument(self._renderer)
-        elif args.image:
-            if self._reader is None and self._reader_python is None:
-                raise SourceArchiveError("capability_unavailable")
-            args.reader_python = _path_argument(self._reader_python)
-
-    # Apply each command's checks in order so a refusal keeps its original cause.
-    _HELPER_RULES = {
-        "owner-view": (_image_helpers, _office_helpers, _viewer_helpers),
-        "import-exports": (_reader_helper,),
-    }
-
-    def _apply_helper_policy(self, command: str, args: argparse.Namespace) -> None:
-        for apply in self._HELPER_RULES.get(command, ()):
-            apply(self, args)
+        office = request.document_page is not None
+        if office:
+            self._require_document_reader()
+        if supplied.reader_python is not None or supplied.renderer is not None:
+            raise SourceArchiveError("scope_denied")
+        page = request.page is not None or office
+        needs_reader = page or request.image
+        if self._reader is None and (
+            (needs_reader and self._reader_python is None) or (page and self._renderer is None)
+        ):
+            raise SourceArchiveError("capability_unavailable")
+        return replace(
+            request,
+            helpers=replace(
+                self._image_reader,
+                reader_python=_path_argument(self._reader_python) if needs_reader else None,
+                renderer=_path_argument(self._renderer) if page else None,
+                office_converter=_path_argument(self._office_converter) if office else None,
+                office_work_root=_path_argument(self._office_work_root) if office else None,
+            ),
+        )
 
     def _google_session(
         self, command: str, turn: SourceTurn, scope: SourceScope, resource: str
@@ -457,14 +446,14 @@ class SourceOperations:
     ) -> Iterator[SourceHost]:
         """Yield a command host whose access, review and delivery hooks belong to this turn.
 
-        An owner-view request must explicitly select its private viewer. The viewer
-        starts before command execution and is closed on context exit. Its display
+        Named owner-view calls select the private viewer. Flag arrays require --private-viewer.
+        The viewer starts before command execution and closes on context exit. Its display
         callbacks take a turn delivery reservation. Owner review and export consent
         create their own confirmation windows when invoked.
 
         Raises:
-            SourceArchiveError: ``capability_unavailable`` for owner view without an
-                explicit private viewer request.
+            SourceArchiveError: ``capability_unavailable`` for owner-view flags without
+                --private-viewer.
         """
         from tedd_knowledge_graph.source_viewer import PrivateViewer
 
@@ -477,7 +466,7 @@ class SourceOperations:
         with ExitStack() as stack:
             viewer = None
             if command == "owner-view":
-                if not isinstance(args, argparse.Namespace) or not args.private_viewer:
+                if not isinstance(args, OwnerViewRequest) or not args.private_viewer:
                     raise SourceArchiveError("capability_unavailable")
                 viewer = PrivateViewer()
                 stack.callback(viewer.close)
@@ -539,8 +528,8 @@ class SourceOperations:
         """Build one source command request with the host's configuration and helper policy.
 
         Lookup, image and document rendering, inspection, evidence checking and Google folder
-        listing and file intake accept named fields or CLI arguments. Other commands use CLI arguments.
-        File intake also checks the input against this turn's local selection.
+        listing, private viewing and file intake accept named fields or CLI arguments. Other
+        commands use CLI arguments. File intake checks this turn's local selection.
 
         Raises:
             SourceArchiveError: ``invalid_request`` for named arguments to a CLI-only command.
@@ -549,6 +538,8 @@ class SourceOperations:
             return self.lookup_request(arguments)
         if command == "render-document":
             return self._render_document_request(arguments)
+        if command == "owner-view":
+            return self._owner_view_request(arguments)
         if command == "render-image":
             if isinstance(arguments, dict):
                 return RenderImageRequest.from_named(
@@ -574,7 +565,8 @@ class SourceOperations:
         if isinstance(arguments, dict):
             raise SourceArchiveError("invalid_request")
         args = self._parse(command, arguments)
-        self._apply_helper_policy(command, args)
+        if command == "import-exports":
+            self._reader_helper(args)
         return args
 
     def lookup_request(self, arguments: list[str] | JsonObject) -> LookupRequest:

@@ -2180,36 +2180,42 @@ class SourceIntakeCommandTests(unittest.TestCase):
                             {"argv": ["--source-uri", owner_ref.as_uri(), *fixture.session]},
                         ).get("isError")
                     )
-                with mock.patch("tedd_knowledge_graph.source_viewer.PrivateViewer") as viewer:
-                    shown = content(
-                        call(
-                            "owner_view",
-                            {
-                                "argv": [
-                                    "--source-uri",
-                                    owner_ref.as_uri(),
-                                    "--private-viewer",
-                                    "--image",
-                                    "--image-rectangle",
-                                    "1",
-                                    "1",
-                                    "6",
-                                    "3",
-                                    *fixture.session,
-                                ]
-                            },
-                        )
-                    )
-                    viewer.return_value.display_rendering.assert_called_once()
-                    rendering, pixels = viewer.return_value.display_rendering.call_args.args
-                    self.assertEqual(
-                        (rendering.rectangle, rendering.output_size, rendering.audience),
-                        ((1, 1, 6, 3), (5, 2), "owner"),
-                    )
-                    self.assertEqual(digest(pixels), rendering.png_sha256)
-                    self.assertEqual(shown["status"], "owner_view_dispatched")
-                    self.assertNotIn(b"png_base64", encode(shown))
+                self._assert_private_image_display(owner_ref.as_uri())
         self.assertEqual(fixture.store.read_bytes(), original_graph)
+
+    def _assert_private_image_display(self, uri: str) -> None:
+        with mock.patch("tedd_knowledge_graph.source_viewer.PrivateViewer") as viewer:
+            flags = ["--source-uri", uri, "--private-viewer", "--image", *self.fixture.session]
+            named: JsonObject = {
+                **self._source_read_inputs(uri),
+                "image": True,
+            }
+            for rectangle, expected in (
+                ((1, 1, 6, 3), "owner_view_dispatched"),
+                ((0, 0, 7, 4), "invalid_request"),
+            ):
+                requests: tuple[JsonObject, ...] = (
+                    {"argv": [*flags, "--image-rectangle", *map(str, rectangle)]},
+                    {**named, "image_rectangle": list(rectangle)},
+                )
+                for arguments in requests:
+                    reply = self._source_call("owner_view", arguments)
+                    receipt = reply["structuredContent"]
+                    assert isinstance(receipt, dict)
+                    self.assertEqual(receipt["status"], expected)
+                    blocks = reply["content"]
+                    assert isinstance(blocks, list)
+                    self.assertEqual([b["type"] for b in blocks if isinstance(b, dict)], ["text"])
+                    self.assertNotIn(b"png_base64", encode(reply))
+            views = viewer.return_value.display_rendering.call_args_list
+            self.assertEqual(len(views), 2)
+            for view in views:
+                rendering, pixels = view.args
+                self.assertEqual(
+                    (rendering.rectangle, rendering.output_size, rendering.audience),
+                    ((1, 1, 6, 3), (5, 2), "owner"),
+                )
+                self.assertEqual(digest(pixels), rendering.png_sha256)
 
     def _assert_mcp_office_page(
         self, reply: JsonObject, expected: Mapping[str, object], *extra_fields: str
@@ -3297,6 +3303,141 @@ class SourceIntakeCommandTests(unittest.TestCase):
                     self._source_call("list_google", arguments)["structuredContent"],
                     {"status": "invalid_request"},
                 )
+
+    def test_owner_view_binds_helpers_for_the_selected_display(self) -> None:
+        from tedd_knowledge_graph.source_intake import IntakeHelpers
+        from tedd_knowledge_graph.source_read_requests import OwnerViewRequest
+
+        root = self.fixture.root
+        ops = SourceOperations(
+            self.fixture.config,
+            reader_python=root / "python",
+            renderer=root / "pdf",
+            svg_renderer=root / "svg",
+            svg_font=root / "font",
+            av1_validator=root / "av1",
+            office_converter=root / "office",
+            office_work_root=root / "work",
+        )
+        self.addCleanup(ops.close)
+        uri = f"tedd-source://{'a' * 32}/{'b' * 64}/{'c' * 64}#u1"
+        modes: tuple[tuple[JsonObject, list[str], bool, bool, bool], ...] = (
+            ({}, [], False, False, False),
+            ({"image": True}, ["--image"], True, False, False),
+            ({"page": 2}, ["--page", "2"], True, True, False),
+            ({"document_page": 3}, ["--document-page", "3"], True, True, True),
+        )
+        for options, mode_flags, reader, renderer, office in modes:
+            with self.subTest(options=options):
+                request = ops._request(
+                    "owner-view",
+                    {
+                        **self._source_read_inputs(uri),
+                        "subject_id": ["entity_task", "second"],
+                        **options,
+                    },
+                    SourceTurn(),
+                )
+                flags = [
+                    *self.fixture.session,
+                    "--subject-id",
+                    "second",
+                    "--source-uri",
+                    uri,
+                    "--private-viewer",
+                    *mode_flags,
+                ]
+                self.assertEqual(request, ops._request("owner-view", flags, SourceTurn()))
+                assert isinstance(request, OwnerViewRequest)
+                self.assertEqual(request.subject_ids, ("entity_task", "second"))
+                self.assertTrue(request.private_viewer)
+                self.assertEqual((request.max_chars, request.image_view), (12_000, "presentation"))
+                self.assertEqual(
+                    request.helpers,
+                    IntakeHelpers(
+                        reader_python=str(root / "python") if reader else None,
+                        renderer=str(root / "pdf") if renderer else None,
+                        office_converter=str(root / "office") if office else None,
+                        office_work_root=str(root / "work") if office else None,
+                        svg_renderer=str(root / "svg"),
+                        svg_font=str(root / "font"),
+                        av1_validator=str(root / "av1"),
+                    ),
+                )
+
+    def test_owner_view_schema_and_caller_refusals(self) -> None:
+        self._serve(SourceOperations(self.fixture.config))
+        uri = f"tedd-source://{'a' * 32}/{'b' * 64}/{'c' * 64}#u1"
+        named = self._source_read_inputs(uri)
+        flags = [*self.fixture.session, "--private-viewer", "--source-uri", uri]
+        schema = self._tool_schema("owner_view")
+        props, forms = schema["properties"], schema["oneOf"]
+        assert isinstance(props, dict) and isinstance(forms, list) and isinstance(forms[0], dict)
+        self.assertEqual(
+            set(props),
+            named.keys()
+            | {
+                "argv",
+                "page",
+                "document_page",
+                "image",
+                "image_view",
+                "image_rectangle",
+                "max_chars",
+            },
+        )
+        required = forms[0]["required"]
+        assert isinstance(required, list)
+        self.assertCountEqual(required, named)
+        self.assertEqual(forms[1], {"required": ["argv"], "maxProperties": 1})
+        self.assertIs(schema["additionalProperties"], False)
+        for field, maximum in (("page", 256), ("document_page", 256), ("max_chars", 48_000)):
+            prop = props[field]
+            assert isinstance(prop, dict)
+            self.assertEqual((prop["minimum"], prop["maximum"]), (1, maximum))
+            for invalid in (0, maximum + 1):
+                requests: tuple[JsonObject, ...] = (
+                    {**named, field: invalid},
+                    {"argv": [*flags, "--" + field.replace("_", "-"), str(invalid)]},
+                )
+                for request in requests:
+                    with self.subTest(field=field, invalid=invalid, form=list(request)):
+                        self.assertEqual(
+                            self._source_call("owner_view", request)["structuredContent"],
+                            {"status": "invalid_request"},
+                        )
+        budget = props["max_chars"]
+        assert isinstance(budget, dict)
+        self.assertEqual(budget["default"], 12_000)
+        image_view = props["image_view"]
+        assert isinstance(image_view, dict)
+        self.assertNotIn("default", image_view)
+        modes: tuple[tuple[JsonObject, list[str]], ...] = (
+            ({}, []),
+            ({"page": 1}, ["--page", "1"]),
+            ({"document_page": 1}, ["--document-page", "1"]),
+        )
+        image_options: tuple[tuple[JsonObject, list[str]], ...] = (
+            ({"image_rectangle": [0, 0, 1, 1]}, ["--image-rectangle", "0", "0", "1", "1"]),
+            ({"image_view": "presentation"}, ["--image-view", "presentation"]),
+            ({"image_view": "reconstruction"}, ["--image-view", "reconstruction"]),
+        )
+        for mode, mode_flags in modes:
+            for option, option_flags in image_options:
+                requests = (
+                    {**named, **mode, **option},
+                    {"argv": [*flags, *mode_flags, *option_flags]},
+                )
+                for request in requests:
+                    with self.subTest(mode=mode, option=option, form=list(request)):
+                        self.assertEqual(
+                            self._source_call("owner_view", request)["structuredContent"],
+                            {"status": "invalid_request"},
+                        )
+        self.assertEqual(
+            self._source_call("owner_view", {**named, "argv": [*flags]})["structuredContent"],
+            {"status": "invalid_request"},
+        )
 
     def test_render_document_advertises_its_page_and_refuses_malformed_fields(self) -> None:
         import tedd_sources
