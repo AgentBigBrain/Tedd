@@ -125,13 +125,13 @@ task, run and subscription IDs as strings, and the subject IDs as an array. Use
 `query`<!-- mcp:source.lookup --> to search metadata. A caller using the older flag array
 sends it alone. In either form the host supplies the active turn through call metadata.
 
-| Source MCP tool | Existing command flags to supply |
+| Source MCP tool | Inputs to supply |
 | --- | --- |
 | `intake_file`<!-- mcp:source --> | Pass the six scope fields, selected `input`<!-- mcp:source.intake_file --> path, `metadata`<!-- mcp:source.intake_file --> path and `acquired_sha256`<!-- mcp:source.intake_file -->. Use JSON booleans for review or use-once options. The host supplies the workflow state and reader helpers and enforces its retention policy. The older flag array still requires `--workflow-state`. |
 | `import_exports`<!-- mcp:source --> | Supply the private batch descriptor as `input`<!-- mcp:source.import_exports --> with the six task and scope fields, or send the existing flags. The host supplies the export root and reader and asks the owner to confirm. |
 | `list_google`<!-- mcp:source --> | Pass the task and scope fields and the `folder_id`<!-- mcp:source.list_google --> of a user-linked Google Drive folder or its descendant. Omit `page_token`<!-- mcp:source.list_google --> for the first page, then use the returned `next_page` when nonempty. The existing `list-google` flags also work. A host-configured reusable Google connection is required. One page contains metadata for up to 100 entries. |
 | `capture_google`<!-- mcp:source --> | Use the task and scope fields, `metadata`<!-- mcp:source.capture_google --> (private metadata file path), and `workflow_state`<!-- mcp:source.capture_google -->. Optionally supply the expected digest in `acquired_sha256`<!-- mcp:source.capture_google -->. The host acquires the bytes and checks the actual turn, retention permission and provider access. The existing `capture-google` flags also work. |
-| `bind_memory`<!-- mcp:source --> | Graph `capture`: private `--input`, producer/consumer flags, `--source-subscription-id`, `--source-subject-id`, and the normal reviewed dry-run/apply flags. Only an archived `source.uri` is accepted. |
+| `bind_memory`<!-- mcp:source --> | Send the private packet path in `input`<!-- mcp:source.bind_memory -->, graph capture provenance, `source_subscription_id`<!-- mcp:source.bind_memory --> and the authorized IDs in `source_subject_id`<!-- mcp:source.bind_memory -->. The packet must cite an archived source URI. |
 | `check_memory`<!-- mcp:source --> | Pass the memory ID, the six lookup scope fields, and optionally a revision, total character budget, or source version limit. The existing flag array maps to the graph's `source-evidence` command. |
 | `lookup`<!-- mcp:source --> / `inspect`<!-- mcp:source --> | For inspection, pass the same task and scope fields as lookup plus the exact saved `source_uri`<!-- mcp:source.inspect -->. Optional `max_chars`<!-- mcp:source.inspect --> sets the reply budget (default 12,000). Both tools also accept their existing flags in a single array. |
 | `render_image`<!-- mcp:source --> | Use the six task and scope fields plus the exact saved image-unit `source_uri`<!-- mcp:source.render_image -->. Optional `image_rectangle`<!-- mcp:source.render_image --> takes four integers in left, top, right, bottom order. Optional `image_view`<!-- mcp:source.render_image --> accepts `presentation` (default) or `reconstruction`. The older flag array also works. The host pins the qualified helpers and delivers the PNG as an MCP image block. |
@@ -146,10 +146,10 @@ and, when needed, `--av1-validator`, `--svg-renderer` and `--svg-font`. Model
 arguments cannot choose executables. The [image procedure](source-preservation.md#review-a-standalone-image-before-keeping-it)
 separates rendering from acknowledgment and preservation.
 
-For memory linking, first call `bind_memory`<!-- mcp:source --> with `--dry-run --plan-output` to a
-new private plan file. Review the result, then call it with the same packet/scope,
-`--expect-fingerprint` and `--expect-plan-file`. Keep `review_safe`; stdin and
-`operator_full` are not accepted by this endpoint. To challenge the Google-backed
+For memory linking, first call `bind_memory`<!-- mcp:source --> with `dry_run`<!-- mcp:source.bind_memory --> set
+to true and `plan_output`<!-- mcp:source.bind_memory --> set to a new private file path.
+Review the result. Apply the same packet and scope with `expect_fingerprint`<!-- mcp:source.bind_memory -->
+and `expect_plan_file`<!-- mcp:source.bind_memory -->. Both forms use a file input and `review_safe` mode. To challenge the Google-backed
 memory, use `check_memory`<!-- mcp:source --> on the same endpoint, not a shell command with no provider
 session. Reacquire a later version with `capture_google`<!-- mcp:source -->, then check the original
 memory again. This never rewrites the earlier evidence or corrects a claim automatically.

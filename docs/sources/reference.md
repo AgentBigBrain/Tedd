@@ -271,6 +271,20 @@ The host supplies the Office reader and returns the page as a PNG. An invalid UR
 or a page outside this range returns `invalid_request`. A valid page number beyond
 the end of the document returns `source_unavailable` on the conversion route.
 
+To link a memory to an archived source, call `bind_memory`<!-- mcp:source --> with the
+private packet path in `input`<!-- mcp:source.bind_memory -->. The packet cites the
+exact archived source URI. Include the consumer, producer, task, run, discovery kind,
+and read watermark from your graph capture, plus `source_subscription_id`<!-- mcp:source.bind_memory -->
+and the authorized subjects in `source_subject_id`<!-- mcp:source.bind_memory -->.
+
+For a preview, set `dry_run`<!-- mcp:source.bind_memory --> to true and give
+`plan_output`<!-- mcp:source.bind_memory --> a new private file path. Review the
+proposed changes. To apply them, send the same packet and scope with the returned
+`expect_fingerprint`<!-- mcp:source.bind_memory --> and the signed plan's path
+in `expect_plan_file`<!-- mcp:source.bind_memory -->. Omit the two preview fields.
+The default mode is `review_safe`. Both forms require a file for the packet.
+On an older endpoint, send the graph capture flags in the single flag array.
+
 Configuration and helper executables are fixed
 by the host. `acknowledge_review`<!-- mcp:source --> instead takes a
 `review_id`<!-- mcp:source.acknowledge_review -->; `disconnect_google`<!-- mcp:source --> and `reconnect_google`<!-- mcp:source --> take empty objects and

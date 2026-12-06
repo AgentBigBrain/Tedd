@@ -9,6 +9,10 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Link a memory to an archived source using named `bind_memory` fields or the
+  existing `argv` flags. Both forms use the graph's reviewed capture procedure
+  and check the task's access to the cited source.
+
 - Report `source_unavailable` when an export batch descriptor or Google capture
   metadata file cannot be opened. Named calls and existing flag arrays return the
   same tool response, so callers can correct the file path and retry.

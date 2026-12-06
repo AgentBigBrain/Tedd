@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import cast
 
 from tedd_knowledge_graph.source_authority import AccessDecision
+from tedd_knowledge_graph.source_bind_memory import bind_memory_flags
 from tedd_knowledge_graph.source_contracts import (
     MANIFEST_BYTES,
     SourceArchiveError,
@@ -535,7 +536,7 @@ class SourceOperations:
         also checks the local files selected for this turn.
 
         Raises:
-            SourceArchiveError: ``invalid_request`` for named arguments to a CLI-only command.
+            SourceArchiveError: ``invalid_request`` for malformed arguments or unsupported named fields.
         """
         if command == "lookup":
             return self.lookup_request(arguments)
@@ -572,7 +573,9 @@ class SourceOperations:
         if command == "intake-file":
             return self._intake_request(arguments, turn)
         if isinstance(arguments, dict):
-            raise SourceArchiveError("invalid_request")
+            if command != "capture":
+                raise SourceArchiveError("invalid_request")
+            arguments = bind_memory_flags(arguments)
         return self._parse(command, arguments)
 
     def lookup_request(self, arguments: list[str] | JsonObject) -> LookupRequest:

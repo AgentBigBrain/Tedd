@@ -1283,6 +1283,231 @@ class SourceIntakeCommandTests(unittest.TestCase):
                     {"status": "invalid_request"},
                 )
 
+    def test_bind_memory_advertises_graph_capture_fields_and_flag_alternative(self) -> None:
+        import knowledge_graph
+
+        self._start_source_endpoint()
+        schema = self._tool_schema("bind_memory")
+        props = schema["properties"]
+        assert isinstance(props, dict)
+        parser = knowledge_graph.build_parser()
+        commands = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+        actions = {
+            a.dest: a
+            for a in commands.choices["capture"]._actions
+            if a.dest not in {"help", "store"}
+        }
+        self.assertEqual(props.keys(), actions.keys() | {"argv"})
+        self.assertIs(schema["additionalProperties"], False)
+        alternatives = schema["oneOf"]
+        assert isinstance(alternatives, list)
+        self.assertIn({"required": ["input"], "not": {"required": ["argv"]}}, alternatives)
+        self.assertIn({"required": ["argv"], "maxProperties": 1}, alternatives)
+        assert isinstance(props["argv"], dict)
+        self.assertIs(props["argv"]["deprecated"], True)
+        for name in ("input", "plan_output", "expect_plan_file"):
+            path = props[name]
+            assert isinstance(path, dict)
+            self.assertEqual((path["minLength"], path["maxLength"]), (1, 4096))
+        for name, action in actions.items():
+            field = props[name]
+            assert isinstance(field, dict)
+            with self.subTest(field=name):
+                if isinstance(action, argparse._AppendAction):
+                    self.assertEqual(field["type"], "array")
+                    self.assertEqual(field["items"], {"type": "string", "maxLength": 8192})
+                    self.assertEqual(field["maxItems"], 64)
+                elif isinstance(action, argparse._StoreTrueAction):
+                    self.assertEqual(field["type"], "boolean")
+                    self.assertIs(field["default"], action.default)
+                else:
+                    self.assertEqual(field["type"], "integer" if action.type is int else "string")
+                if action.choices:
+                    choices = field["enum"]
+                    assert isinstance(choices, list)
+                    self.assertCountEqual(choices, action.choices)
+
+    def test_bind_memory_defaults_and_option_values_match_the_cli_parser(self) -> None:
+        ops = SourceOperations(self.fixture.config)
+        turn = SourceTurn()
+        minimal: JsonObject = {"input": "packet.json"}
+        populated: JsonObject = {
+            **minimal,
+            "dry_run": True,
+            "handoff": False,
+            "expect_watermark": 0,
+            "allow_replace": True,
+            "allow_redirect": True,
+            "project": True,
+            "expect_revision": ["claim_a=1", "claim_b=2"],
+            "expect_absent": ["--dry-run", "other"],
+            "parent_task_id": "--project",
+            "source_subject_id": ["entity_task", "entity_other"],
+        }
+        for fields, flags in (
+            (minimal, ["--input", "packet.json"]),
+            (
+                populated,
+                [
+                    "--input=packet.json",
+                    "--dry-run",
+                    "--expect-watermark=0",
+                    "--allow-replace",
+                    "--allow-redirect",
+                    "--project",
+                    "--expect-revision=claim_a=1",
+                    "--expect-revision=claim_b=2",
+                    "--expect-absent=--dry-run",
+                    "--expect-absent=other",
+                    "--parent-task-id=--project",
+                    "--source-subject-id=entity_task",
+                    "--source-subject-id=entity_other",
+                ],
+            ),
+        ):
+            with self.subTest(fields=tuple(fields)):
+                self.assertEqual(
+                    ops._request("capture", fields, turn), ops._parse("capture", flags)
+                )
+
+    def test_bind_memory_rejects_malformed_named_calls(self) -> None:
+        self._start_source_endpoint()
+        malformed: tuple[JsonObject, ...] = (
+            {},
+            {"input": ""},
+            {"input": "packet\x00.json"},
+            {"input": "-", "plan_output": ""},
+            {"input": "-", "expect_plan_file": "plan\x00.json"},
+            {"input": None},
+            {"input": "x" * 4097},
+            {"input": "-", "consumer_id": "x" * 8193},
+            {"consumer_id": "consumer"},
+            {"input": "-", "expect_watermark": True},
+            {"input": "-", "based_on_watermark": "1"},
+            {"input": "-", "source_subject_id": "entity_task"},
+            {"input": "-", "expect_absent": [1]},
+            {"input": "-", "expect_revision": ["x"] * 65},
+            {"input": "-", "allow_replace": 1},
+            {"input": "-", "mode": "unknown"},
+            {"input": "-", "authority_ceiling": "unknown"},
+            {"input": "-", "discovery_kind": "unknown"},
+            {"input": "-", "store": "elsewhere"},
+            {"input": "-", "config": "elsewhere"},
+            {"input": "-", "argv": []},
+            {"input": "-", "reader_python": "elsewhere"},
+        )
+        for arguments in malformed:
+            with self.subTest(keys=tuple(arguments)):
+                reply = self._source_call("bind_memory", arguments)
+                self.assertEqual(reply["structuredContent"], {"status": "invalid_request"})
+
+    def test_bind_memory_named_and_argv_match_graph_preview_and_reviewed_apply(self) -> None:
+        import knowledge_graph_v4 as v4
+        from tedd_knowledge_graph.v4_cli_contracts import V4CLIError
+
+        from tests.knowledge_graph.test_source_host import SourceHostTests
+
+        fixture = self.fixture
+        fixture._capture_chat_fixture()
+        self._start_source_endpoint()
+        sources = fixture.invoke("lookup", *fixture.session)["sources"]
+        assert isinstance(sources, list)
+        ref = parse_source_uri(sources[0]["source_uri"])
+        packet = SourceHostTests._memory_packet(ref)
+        packet_path, plan = fixture.root / "packet.json", fixture.root / "plan.json"
+        source_files.write_bytes(packet_path, encode(packet))
+        named: JsonObject = {
+            "input": str(packet_path),
+            "consumer_id": "consumer",
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+            "discovery_kind": "verification",
+            "based_on_watermark": 1,
+            "source_subscription_id": "subscription",
+            "source_subject_id": ["entity_task"],
+            "authority_ceiling": "validated_structured_candidate",
+        }
+        flags = [
+            "--input",
+            str(packet_path),
+            "--consumer-id=consumer",
+            "--producer-agent-id=agent",
+            "--task-id=task",
+            "--producer-run-id=run",
+            "--discovery-kind=verification",
+            "--based-on-watermark=1",
+            "--source-subscription-id=subscription",
+            "--source-subject-id=entity_task",
+            "--authority-ceiling=validated_structured_candidate",
+        ]
+        preview = fixture.invoke(
+            "capture", *flags, "--dry-run", script=fixture.cli.with_name("knowledge_graph.py")
+        )
+        call, content = self._source_call, self._source_content
+        previews: tuple[JsonObject, ...] = (
+            {"argv": [*flags, "--dry-run"]},
+            {**named, "dry_run": True},
+        )
+        for form in previews:
+            with self.subTest(preview=tuple(form)):
+                self.assertEqual(content(call("bind_memory", form)), preview)
+        denied: tuple[JsonObject, ...] = (
+            {**named, "dry_run": True, "source_subject_id": ["entity_task", "another_task"]},
+            {"argv": [*flags, "--dry-run", "--source-subject-id", "another_task"]},
+            {**named, "dry_run": True, "mode": "operator_full"},
+            {**named, "dry_run": True, "input": "-"},
+            {**named, "dry_run": True, "source_subscription_id": "unselected"},
+        )
+        for arguments in denied:
+            with self.subTest(denied=arguments):
+                result = call("bind_memory", arguments)
+                self.assertEqual(result["structuredContent"], {"status": "scope_denied"})
+        manifest = next(fixture.archive_root.rglob(ref.manifest_sha256))
+        original = manifest.read_bytes()
+        source_files.write_bytes(manifest, b"damaged synthetic manifest", overwrite=True)
+        for form in previews:
+            with self.subTest(damaged_manifest=tuple(form)):
+                refused = call("bind_memory", form)
+                self.assertEqual(refused["structuredContent"], {"status": "source_corrupt"})
+        source_files.write_bytes(manifest, original, overwrite=True)
+        reviewed = content(
+            call("bind_memory", {**named, "dry_run": True, "plan_output": str(plan)})
+        )
+        self.assertEqual(reviewed["fingerprint"], preview["fingerprint"])
+        operation = self._source_server._operation
+        with self.assertRaises(V4CLIError):
+            operation("capture", named, SourceTurn())
+        with self.assertRaises(v4.PlanTokenError):
+            operation(
+                "capture", {**named, "expect_fingerprint": reviewed["fingerprint"]}, SourceTurn()
+            )
+        with self.assertRaises(V4CLIError):
+            operation(
+                "capture",
+                {**named, "expect_fingerprint": "stale", "expect_plan_file": str(plan)},
+                SourceTurn(),
+            )
+        with v4.open_store(fixture.store, readonly=True) as store:
+            self.assertEqual(store.current_claims(("approval",)), [])
+        applied = content(
+            call(
+                "bind_memory",
+                {
+                    **named,
+                    "expect_fingerprint": reviewed["fingerprint"],
+                    "expect_plan_file": str(plan),
+                },
+            )
+        )
+        self.assertEqual((applied["status"], applied["stage"]), ("captured", "bound"))
+        with v4.open_store(fixture.store, readonly=True) as store:
+            (claim,) = store.current_claims(("approval",))
+        self.assertEqual(
+            applied["bound_memories"],
+            [{"stage": "bound", "ref": asdict(ref), "memory_id": claim["record_id"]}],
+        )
+
     def test_memory_tools_report_malformed_arguments_as_invalid_requests(self) -> None:
         self._start_source_endpoint()
         for tool, option in (
@@ -4361,6 +4586,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
                     self.assertEqual(field["items"], {"type": "string", "maxLength": 8192})
                 elif isinstance(action, argparse._StoreTrueAction):
                     self.assertEqual(field["type"], "boolean")
+                    self.assertIs(field["default"], action.default)
                 else:
                     self.assertEqual(field["type"], "integer" if action.type is int else "string")
                 if name in ("subject_id", "argv"):

@@ -18,6 +18,7 @@ from typing import cast
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
+from .source_bind_memory import bind_memory_fields
 from .source_contracts import (
     COLLECTION_STATES,
     DEFAULT_INSPECT_CHARS,
@@ -468,23 +469,29 @@ _HOOK_SCHEMA: JsonObject = {
     "properties": {"session_id": {"type": "string"}, "turn_id": {"type": "string"}},
     "required": ["session_id", "turn_id"],
 }
-_ARGV_SCHEMA: JsonObject = {
-    "type": "object",
-    "additionalProperties": False,
-    "properties": {
-        "argv": {"type": "array", "maxItems": 64, "items": {"type": "string", "maxLength": 8192}}
-    },
-    "required": ["argv"],
-}
 _TEXT: JsonObject = {"type": "string", "maxLength": MAX_TEXT}
 _INTAKE_PATH: JsonObject = {**_TEXT, "minLength": 1, "pattern": r"^[^\u0000]+$"}
 
 
-def _scoped_schema(fields: JsonObject, *, required: tuple[str, ...] = ()) -> JsonObject:
+def _command_schema(fields: JsonObject, required: tuple[str, ...]) -> JsonObject:
+    """Advertise mutually exclusive named fields and the compatible flag array."""
     return {
         "type": "object",
         "additionalProperties": False,
         "properties": {
+            **fields,
+            "argv": {"type": "array", "maxItems": 64, "items": _TEXT, "deprecated": True},
+        },
+        "oneOf": [
+            {"required": list(required), "not": {"required": ["argv"]}},
+            {"required": ["argv"], "maxProperties": 1},
+        ],
+    }
+
+
+def _scoped_schema(fields: JsonObject, *, required: tuple[str, ...] = ()) -> JsonObject:
+    return _command_schema(
+        {
             **{key: _TEXT for key in REQUIRED_TEXT},
             "subscription_id": {
                 **_TEXT,
@@ -498,13 +505,9 @@ def _scoped_schema(fields: JsonObject, *, required: tuple[str, ...] = ()) -> Jso
                 "description": "The exact entity IDs in the subscription's approved source scope.",
             },
             **fields,
-            "argv": {"type": "array", "maxItems": 64, "items": _TEXT, "deprecated": True},
         },
-        "oneOf": [
-            {"required": [*REQUIRED_TEXT, "subject_id", *required], "not": {"required": ["argv"]}},
-            {"required": ["argv"], "maxProperties": 1},
-        ],
-    }
+        (*REQUIRED_TEXT, "subject_id", *required),
+    )
 
 
 _SOURCE_URI = {**_TEXT, "description": "The saved source URI with the anchor of the unit to read."}
@@ -524,6 +527,7 @@ _IMAGE_FIELDS: JsonObject = {
     "image_view": {**_IMAGE_VIEW, "default": "presentation"},
 }
 _NAMED_SCHEMAS = {
+    "bind_memory": _command_schema(bind_memory_fields(), ("input",)),
     "capture_google": _scoped_schema(
         {
             "metadata": {
@@ -830,7 +834,8 @@ _COMMAND_DESCRIPTIONS = {
     "check_memory": "Check a saved memory against its cited source evidence. Use named inputs or "
     "pass the graph source-evidence flags in argv alone.",
     "bind_memory": "Bind a saved source to graph memory using the graph capture command in "
-    "review_safe mode. Pass only its subcommand flags in argv. The host supplies the configuration.",
+    "review_safe mode. Send named fields or its capture flags in argv alone. Review a dry run "
+    "before applying the same packet and scope. The host supplies the configuration.",
     "import_exports": "Import copies from the configured export folder after private owner "
     "confirmation. Send the batch path and task scope as named fields or pass the flags in argv alone. "
     "Cleanup attempts to remove each verified copy even if a later import fails.",
@@ -880,7 +885,7 @@ TOOLS: tuple[JsonObject, ...] = tuple(
         if name == "link_sources"
         else _HOOK_SCHEMA
         if name in _HOOKS
-        else _NAMED_SCHEMAS.get(name, _ARGV_SCHEMA),
+        else _NAMED_SCHEMAS[name],
     }
     for name in ("begin_turn", "end_turn", "link_sources", *_COMMANDS)
 )
