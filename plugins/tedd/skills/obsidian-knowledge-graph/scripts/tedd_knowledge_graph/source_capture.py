@@ -15,6 +15,7 @@ from typing import TypeVar
 from .source_archive import Archive
 from .source_chat import decode_chat
 from .source_contracts import (
+    COLLECTION_STATES,
     MAX_PDF_PAGES,
     CaptureReceipt,
     SourceArchiveError,
@@ -37,13 +38,7 @@ def run_if_collecting(
     operation: Callable[[], Result], *, state: str, enabled: bool
 ) -> Result | None:
     """Consume the host workflow's current state, without maintaining another one."""
-    if type(enabled) is not bool or state not in (
-        "active",
-        "waiting",
-        "paused",
-        "closed",
-        "excluded",
-    ):
+    if type(enabled) is not bool or state not in COLLECTION_STATES:
         raise SourceArchiveError("scope_denied")
     if not enabled or state in ("paused", "closed", "excluded"):
         return None

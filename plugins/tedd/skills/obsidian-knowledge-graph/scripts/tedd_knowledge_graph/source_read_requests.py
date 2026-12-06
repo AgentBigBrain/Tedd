@@ -13,7 +13,7 @@ provider. Owner view parses its source URI after the host checks access.
 
 The request classes are ``LookupRequest``, ``InspectRequest``, ``ListGoogleRequest``,
 ``CheckMemoryRequest``, ``RenderImageRequest``, ``RenderDocumentRequest`` and ``OwnerViewRequest``.
-``ImportExportsRequest`` describes an export batch. ``ScopedSourceRequest`` holds the shared scope.
+``ImportExportsRequest`` and ``CaptureGoogleRequest`` describe source captures. ``ScopedSourceRequest`` holds the shared scope.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Literal
 
 from .source_contracts import (
+    COLLECTION_STATES,
     DEFAULT_INSPECT_CHARS,
     GOOGLE_RESOURCE_ID,
     MAX_DOCUMENT_PAGE,
@@ -65,6 +66,46 @@ class ScopedSourceRequest:
     session: GraphReadSession
     subscription_id: str
     subject_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
+class CaptureGoogleRequest(ScopedSourceRequest):
+    """One Google observation selected for capture in the current workflow."""
+
+    metadata: Path
+    workflow_state: str
+    acquired_sha256: str | None
+
+    @classmethod
+    def from_cli(cls, args: Namespace) -> CaptureGoogleRequest:
+        """Bind CLI flags to the same scope and metadata as a named request."""
+        return cls(
+            **cli_scope(args),
+            metadata=intake_path(args.metadata),
+            workflow_state=args.workflow_state,
+            acquired_sha256=args.acquired_sha256,
+        )
+
+    @classmethod
+    def from_named(cls, config: Path, values: JsonObject) -> CaptureGoogleRequest:
+        """Check the field types, metadata path, and workflow state at the MCP boundary."""
+        scope = named_scope(
+            config,
+            values,
+            extra_required=("metadata", "workflow_state"),
+            optional=("acquired_sha256",),
+        )
+        state = request_text(values["workflow_state"])
+        if state not in COLLECTION_STATES:
+            raise SourceArchiveError("invalid_request")
+        return cls(
+            **scope,
+            metadata=intake_path(request_text(values["metadata"])),
+            workflow_state=state,
+            acquired_sha256=request_text(values["acquired_sha256"])
+            if "acquired_sha256" in values
+            else None,
+        )
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -3129,6 +3129,74 @@ class SourceIntakeCommandTests(unittest.TestCase):
         self.assertEqual(self.archive_bytes(), before)
         self.assertTrue(path.exists())
 
+    def test_capture_google_schema_and_both_forms_honor_the_workflow(self) -> None:
+        fixture = self.fixture
+        named: JsonObject = {
+            "consumer_id": "consumer",
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+            "subscription_id": "subscription",
+            "subject_id": ["entity_task"],
+            "metadata": "unused",
+            "workflow_state": "paused",
+        }
+        self._start_source_endpoint()
+        self.assertEqual(
+            self._source_call("capture_google", named)["structuredContent"],
+            {"status": "capability_unavailable"},
+        )
+        self._serve(
+            SourceOperations(fixture.config, fixture.root / "client.json", "owner@example.com")
+        )
+        schema = self._tool_schema("capture_google")
+        properties, forms = schema["properties"], schema["oneOf"]
+        assert isinstance(properties, dict) and isinstance(forms, list)
+        self.assertEqual(set(properties), named.keys() | {"acquired_sha256", "argv"})
+        form = forms[0]
+        assert isinstance(form, dict)
+        required = form["required"]
+        assert isinstance(required, list)
+        self.assertCountEqual(required, named)
+        state, legacy = properties["workflow_state"], properties["argv"]
+        assert isinstance(state, dict) and isinstance(legacy, dict)
+        choices = state["enum"]
+        assert isinstance(choices, list)
+        self.assertCountEqual(choices, ("active", "waiting", "paused", "closed", "excluded"))
+        self.assertIs(legacy["deprecated"], True)
+        argv = [*fixture.session, "--metadata", "unused", "--workflow-state", "paused"]
+        expected = fixture.invoke("capture-google", *argv)
+        self.assertEqual(expected, {"status": "inactive"})
+        self.assertEqual(self._source_content(self._source_call("capture_google", named)), expected)
+        self.assertEqual(
+            self._source_content(self._source_call("capture_google", {"argv": [*argv]})), expected
+        )
+        malformed: list[JsonObject] = [
+            {k: v for k, v in named.items() if k != key} for key in named
+        ]
+        invalid_fields: tuple[tuple[str, JsonValue], ...] = (
+            ("metadata", 1),
+            ("metadata", ""),
+            ("metadata", "bad\x00path"),
+            ("workflow_state", "started"),
+            ("acquired_sha256", None),
+            ("subject_id", []),
+            ("input", "unowned"),
+            ("google_client", "unowned"),
+            ("argv", []),
+        )
+        malformed.extend({**named, key: value} for key, value in invalid_fields)
+        malformed.extend(
+            {"argv": [*fixture.session, "--metadata", path, "--workflow-state", workflow]}
+            for path, workflow in (("", "paused"), ("bad\x00path", "paused"), ("unused", "started"))
+        )
+        for arguments in malformed:
+            with self.subTest(fields=list(arguments)):
+                self.assertEqual(
+                    self._source_call("capture_google", arguments)["structuredContent"],
+                    {"status": "invalid_request"},
+                )
+
     def _serve_linked_google_folder(self, folder: str) -> None:
         from tedd_knowledge_graph.source_credentials import CredentialStore
 

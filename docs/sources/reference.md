@@ -151,6 +151,14 @@ The CLI requires `--config` before its subcommand. Scoped commands require
 omit those session flags. Connection-level Google controls instead
 bind the explicitly selected account, client and private credential root.
 
+For `capture_google`<!-- mcp:source -->, send the task scope, the private
+`metadata`<!-- mcp:source.capture_google --> file path, and the current
+`workflow_state`<!-- mcp:source.capture_google -->. Active and waiting workflows can capture a
+linked source. Paused, closed, and excluded workflows return `inactive`. The host checks
+retention and provider access before saving. To verify the downloaded bytes against an
+expected digest, include `acquired_sha256`<!-- mcp:source.capture_google -->.
+The existing Google capture flags also work in a single argument array.
+
 Source MCP command tools accept an `argv`<!-- mcp:source.intake_file,import_exports,list_google,capture_google,inspect,render_image,render_document,lookup,owner_view,bind_memory,check_memory --> array
 of operation flags. On endpoints that advertise named inputs for
 `lookup`<!-- mcp:source -->, you can search saved source metadata directly.

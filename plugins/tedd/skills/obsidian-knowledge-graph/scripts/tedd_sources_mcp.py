@@ -35,6 +35,7 @@ from tedd_knowledge_graph.source_host import SourceHost
 from tedd_knowledge_graph.source_intake import IntakeFileRequest, IntakeHelpers
 from tedd_knowledge_graph.source_mcp import SOURCE_COMMANDS, SourceMcpServer, SourceTurn
 from tedd_knowledge_graph.source_read_requests import (
+    CaptureGoogleRequest,
     CheckMemoryRequest,
     ImportExportsRequest,
     InspectRequest,
@@ -58,6 +59,7 @@ from tedd_knowledge_graph.v4_mcp_stdio import serve, stdio_streams
 CommandRequest = (
     argparse.Namespace
     | IntakeFileRequest
+    | CaptureGoogleRequest
     | ImportExportsRequest
     | SourceReadRequest
     | ListGoogleRequest
@@ -560,6 +562,10 @@ class SourceOperations:
             if isinstance(arguments, dict):
                 return CheckMemoryRequest.from_named(self._config, arguments)
             return CheckMemoryRequest.from_cli(self._parse(command, arguments))
+        if command == "capture-google":
+            if isinstance(arguments, dict):
+                return CaptureGoogleRequest.from_named(self._config, arguments)
+            return CaptureGoogleRequest.from_cli(self._parse(command, arguments))
         if command == "list-google":
             if isinstance(arguments, dict):
                 return ListGoogleRequest.from_named(self._config, arguments)

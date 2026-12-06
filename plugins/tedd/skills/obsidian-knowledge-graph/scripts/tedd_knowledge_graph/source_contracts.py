@@ -31,6 +31,7 @@ MAX_INSPECT_CHARS = 48_000
 SOURCE_TITLE_CHARS = 256
 MAX_GOOGLE_ID_CHARS = 256
 GOOGLE_RESOURCE_ID = re.compile(rf"[A-Za-z0-9_-]{{1,{MAX_GOOGLE_ID_CHARS}}}")
+COLLECTION_STATES = ("active", "waiting", "paused", "closed", "excluded")
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _HASH = re.compile(r"[a-f0-9]{64}")
 _ANCHOR = re.compile(r"u[1-9][0-9]{0,8}")
