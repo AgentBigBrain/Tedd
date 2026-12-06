@@ -507,6 +507,11 @@ def _scoped_schema(fields: JsonObject, *, required: tuple[str, ...] = ()) -> Jso
 
 
 _SOURCE_URI = {**_TEXT, "description": "The saved source URI with the anchor of the unit to read."}
+_IMAGE_VIEW: JsonObject = {
+    "type": "string",
+    "enum": ["presentation", "reconstruction"],
+    "description": "Use presentation for the displayed image, or reconstruction for a supported uncropped container view.",
+}
 _IMAGE_FIELDS: JsonObject = {
     "image_rectangle": {
         "type": "array",
@@ -515,12 +520,7 @@ _IMAGE_FIELDS: JsonObject = {
         "maxItems": 4,
         "description": "Native detail in oriented image coordinates: left, top, right, bottom. Right and bottom are exclusive.",
     },
-    "image_view": {
-        "type": "string",
-        "enum": ["presentation", "reconstruction"],
-        "default": "presentation",
-        "description": "Use presentation for the displayed image, or reconstruction for a supported uncropped container view.",
-    },
+    "image_view": {**_IMAGE_VIEW, "default": "presentation"},
 }
 _NAMED_SCHEMAS = {
     "owner_view": _scoped_schema(
@@ -529,17 +529,12 @@ _NAMED_SCHEMAS = {
                 **_TEXT,
                 "description": "Exact archived source URI for the owner's viewer.",
             },
-            "private_viewer": {
-                "type": "boolean",
-                "default": False,
-                "description": "Set true to dispatch to the local private viewer.",
-            },
             "max_chars": {
                 "type": "integer",
                 "minimum": 1,
                 "maximum": MAX_INSPECT_CHARS,
                 "default": DEFAULT_INSPECT_CHARS,
-                "description": "Character budget for the selected reading.",
+                "description": "Character budget for whole encoded source units.",
             },
             "page": {
                 "type": "integer",
@@ -559,6 +554,10 @@ _NAMED_SCHEMAS = {
                 "description": "Display an image in the owner's viewer.",
             },
             **_IMAGE_FIELDS,
+            "image_view": {
+                **_IMAGE_VIEW,
+                "description": "Only with image set to true. Omit for presentation or select reconstruction for a supported uncropped view.",
+            },
         },
         required=("source_uri",),
     ),
@@ -784,7 +783,8 @@ _IMAGE_SELECTOR_DESCRIPTION = (
 )
 _COMMAND_DESCRIPTIONS = {
     "owner_view": "Display an exact saved source in the owner's private viewer. Use named fields "
-    "or argv alone. The reply contains a dispatch receipt; content goes to the viewer.",
+    "or pass argv alone with --private-viewer. Set image to true to use image_rectangle "
+    "(left, top, right, bottom) or image_view. The reply is a receipt. Content goes to the viewer.",
     "intake_file": "Review or preserve a local file selected for this turn. Use named inputs "
     "or the older argv array alone. For named image detail, pass image_rectangle as four integers.",
     "render_document": "Render one page of a saved Office document. Pass its source URI, "

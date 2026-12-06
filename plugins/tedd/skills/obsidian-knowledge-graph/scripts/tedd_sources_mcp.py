@@ -446,14 +446,14 @@ class SourceOperations:
     ) -> Iterator[SourceHost]:
         """Yield a command host whose access, review and delivery hooks belong to this turn.
 
-        An owner-view request must explicitly select its private viewer. The viewer
-        starts before command execution and is closed on context exit. Its display
+        Named owner-view calls select the private viewer. Flag arrays require --private-viewer.
+        The viewer starts before command execution and closes on context exit. Its display
         callbacks take a turn delivery reservation. Owner review and export consent
         create their own confirmation windows when invoked.
 
         Raises:
-            SourceArchiveError: ``capability_unavailable`` for owner view without an
-                explicit private viewer request.
+            SourceArchiveError: ``capability_unavailable`` for owner-view flags without
+                --private-viewer.
         """
         from tedd_knowledge_graph.source_viewer import PrivateViewer
 

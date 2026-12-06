@@ -32,9 +32,10 @@ unit to `display_owner`, or one rendered PDF page to `display_owner_image` when
 `--page`, `--reader-python` and `--renderer` are supplied. The page must match the
 selected reference. The human display receives inert evidence, not executable
 source instructions. It must make a bounded private handoff, not log the content
-or wait for user input while holding a storage lock. The command returns only
-`owner_view_dispatched` and `human_only: true`; it creates no ordinary vault copy.
-Dispatch is not proof that the user read the evidence. The private route has been
+or wait for user input while holding a storage lock. The command returns
+`owner_view_dispatched` and `human_only: true`. Rendered views can also include
+page or image details. Only the private window receives the evidence.
+The receipt records delivery to the viewer. The private route has been
 exercised with neutral native Windows/Linux text and PNG windows. It requires a
 working Python Tk installation and local desktop; Mac remains unqualified.
 Evidence travels through anonymous pipes, not files, browser storage, a vault,
@@ -43,12 +44,12 @@ administrator, or unrestricted software running as the same user. No HTML,
 links, macros, or source instructions execute. Missing Tk or a failed handoff
 refuses the display rather than printing its content. Close the window when done.
 
-For a named `owner_view`<!-- mcp:source --> call, send the six scope fields, the exact
-`source_uri`<!-- mcp:source.owner_view --> and `private_viewer`<!-- mcp:source.owner_view -->
-set to true. For text, these fields are sufficient. Choose at most one of
-`page`<!-- mcp:source.owner_view --> (PDF), `document_page`<!-- mcp:source.owner_view -->
-(Office), or `image`<!-- mcp:source.owner_view -->. Both input forms use the
-host's viewer and helper programs.
+For text, call `owner_view`<!-- mcp:source --> with the six scope fields and the exact
+`source_uri`<!-- mcp:source.owner_view -->. The tool opens the private viewer.
+Flag arrays use `--private-viewer`. For a PDF, select `page`<!-- mcp:source.owner_view -->
+(`--page`). For Office, select `document_page`<!-- mcp:source.owner_view -->
+(`--document-page`). For an image, set `image`<!-- mcp:source.owner_view --> to true
+(`--image`). Select one mode per call. The host supplies the helper programs for both forms.
 
 For a saved Office embedded-frame anchor, add `--image` instead of `--page`.
 The CLI also needs the qualified `--reader-python`; source MCP `owner_view`<!-- mcp:source --> uses
@@ -56,8 +57,10 @@ its host-pinned reader. No PDF renderer is needed. Only the selected frame reach
 the private window; it does not enter the tool response or grant model access.
 
 For a standalone image, use the same owner-view command with its exact saved
-image-unit reference. It accepts `--image-rectangle` for
-native detail and `--image-view reconstruction` for an available uncropped view.
+image-unit reference. For a crop, pass four full-resolution coordinates (left, top,
+right, bottom) in `image_rectangle`<!-- mcp:source.owner_view --> (`--image-rectangle`).
+For an available uncropped reconstruction, set `image_view`<!-- mcp:source.owner_view -->
+to `reconstruction` (`--image-view reconstruction`). Both options require image mode.
 Follow the [image procedure](source-preservation.md#review-a-standalone-image-before-keeping-it)
 and qualify the actual format helper first. Pre-publication owner review requires
 the viewer's explicit confirmation; an `owner_view_dispatched` response from later

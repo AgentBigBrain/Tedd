@@ -9,10 +9,10 @@ The module checks shape only: required and unknown fields, text length, integer
 types, the source URI, the Google folder ID and the order of an image crop's
 coordinates. Apart from ``LookupRequest.discover``, which runs the lookup on an
 archive it is given, nothing here reads the archive, authorizes a read or contacts a
-provider. Callers do that.
+provider. Owner view parses its source URI after the host checks access.
 
 The request classes are ``LookupRequest``, ``InspectRequest``, ``ListGoogleRequest``,
-``CheckMemoryRequest``, ``RenderImageRequest`` ``RenderDocumentRequest`` and ``OwnerViewRequest``.
+``CheckMemoryRequest``, ``RenderImageRequest``, ``RenderDocumentRequest`` and ``OwnerViewRequest``.
 ``ScopedSourceRequest`` holds the fields they share.
 """
 
@@ -429,7 +429,9 @@ class OwnerViewRequest(ScopedSourceRequest):
 
     @classmethod
     def from_cli(cls, args: Namespace) -> OwnerViewRequest:
-        """Bind parsed flags, including any explicit CLI helper paths."""
+        """Bind the CLI viewer switch and refuse image-only options outside image mode."""
+        if not args.image and (args.image_view is not None or args.image_rectangle is not None):
+            raise SourceArchiveError("invalid_request")
         return cls(
             **cli_scope(args),
             source_uri=args.source_uri,
@@ -445,7 +447,7 @@ class OwnerViewRequest(ScopedSourceRequest):
             image_rectangle=checked_rectangle(args.image_rectangle)
             if args.image_rectangle is not None
             else None,
-            image_view=args.image_view,
+            image_view=args.image_view or "presentation",
             helpers=IntakeHelpers(
                 reader_python=args.reader_python,
                 renderer=args.renderer,
@@ -459,13 +461,12 @@ class OwnerViewRequest(ScopedSourceRequest):
 
     @classmethod
     def from_named(cls, config: Path, values: JsonObject) -> OwnerViewRequest:
-        """Decode named display options. Unknown fields, including helper paths, are invalid."""
+        """Select the private viewer. Unknown or inapplicable fields raise ``invalid_request``."""
         scope = named_scope(
             config,
             values,
             extra_required=("source_uri",),
             optional=(
-                "private_viewer",
                 "max_chars",
                 "page",
                 "image",
@@ -475,22 +476,22 @@ class OwnerViewRequest(ScopedSourceRequest):
             ),
         )
 
-        private = values.get("private_viewer", False)
         image = values.get("image", False)
         view = values.get("image_view", "presentation")
         if (
             not isinstance(image, bool)
-            or not isinstance(private, bool)
             or not isinstance(view, str)
             or view not in ("presentation", "reconstruction")
         ):
+            raise SourceArchiveError("invalid_request")
+        if not image and ("image_rectangle" in values or "image_view" in values):
             raise SourceArchiveError("invalid_request")
         if int(image) + ("page" in values) + ("document_page" in values) > 1:
             raise SourceArchiveError("invalid_request")
         return cls(
             **scope,
             source_uri=request_text(values["source_uri"]),
-            private_viewer=private,
+            private_viewer=True,
             max_chars=_request_positive(
                 values.get("max_chars", DEFAULT_INSPECT_CHARS), maximum=MAX_INSPECT_CHARS
             ),

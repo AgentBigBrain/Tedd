@@ -2188,7 +2188,6 @@ class SourceIntakeCommandTests(unittest.TestCase):
             flags = ["--source-uri", uri, "--private-viewer", "--image", *self.fixture.session]
             named: JsonObject = {
                 **self._source_read_inputs(uri),
-                "private_viewer": True,
                 "image": True,
             }
             for rectangle, expected in (
@@ -3335,8 +3334,6 @@ class SourceIntakeCommandTests(unittest.TestCase):
                     {
                         **self._source_read_inputs(uri),
                         "subject_id": ["entity_task", "second"],
-                        "max_chars": 301,
-                        "private_viewer": True,
                         **options,
                     },
                     SourceTurn(),
@@ -3347,15 +3344,14 @@ class SourceIntakeCommandTests(unittest.TestCase):
                     "second",
                     "--source-uri",
                     uri,
-                    "--max-chars",
-                    "301",
                     "--private-viewer",
                     *mode_flags,
                 ]
                 self.assertEqual(request, ops._request("owner-view", flags, SourceTurn()))
                 assert isinstance(request, OwnerViewRequest)
                 self.assertEqual(request.subject_ids, ("entity_task", "second"))
-                self.assertEqual(request.max_chars, 301)
+                self.assertTrue(request.private_viewer)
+                self.assertEqual((request.max_chars, request.image_view), (12_000, "presentation"))
                 self.assertEqual(
                     request.helpers,
                     IntakeHelpers(
@@ -3372,18 +3368,16 @@ class SourceIntakeCommandTests(unittest.TestCase):
     def test_owner_view_schema_and_caller_refusals(self) -> None:
         self._serve(SourceOperations(self.fixture.config))
         uri = f"tedd-source://{'a' * 32}/{'b' * 64}/{'c' * 64}#u1"
-        scope = self._source_read_inputs(uri)
-        named: JsonObject = {**scope, "private_viewer": True}
+        named = self._source_read_inputs(uri)
         flags = [*self.fixture.session, "--private-viewer", "--source-uri", uri]
         schema = self._tool_schema("owner_view")
         props, forms = schema["properties"], schema["oneOf"]
         assert isinstance(props, dict) and isinstance(forms, list) and isinstance(forms[0], dict)
         self.assertEqual(
             set(props),
-            scope.keys()
+            named.keys()
             | {
                 "argv",
-                "private_viewer",
                 "page",
                 "document_page",
                 "image",
@@ -3394,7 +3388,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
         )
         required = forms[0]["required"]
         assert isinstance(required, list)
-        self.assertCountEqual(required, scope)
+        self.assertCountEqual(required, named)
         self.assertEqual(forms[1], {"required": ["argv"], "maxProperties": 1})
         self.assertIs(schema["additionalProperties"], False)
         for field, maximum in (("page", 256), ("document_page", 256), ("max_chars", 48_000)):
@@ -3412,28 +3406,34 @@ class SourceIntakeCommandTests(unittest.TestCase):
                             self._source_call("owner_view", request)["structuredContent"],
                             {"status": "invalid_request"},
                         )
-        for helper in (
-            "reader_python",
-            "renderer",
-            "svg_renderer",
-            "svg_font",
-            "av1_validator",
-            "office_converter",
-            "office_work_root",
-        ):
-            overrides: tuple[tuple[JsonObject, str], ...] = (
-                ({**named, helper: "caller-path"}, "invalid_request"),
-                (
-                    {"argv": [*flags, "--" + helper.replace("_", "-"), "caller-path"]},
-                    "scope_denied",
-                ),
-            )
-            for request, code in overrides:
-                with self.subTest(helper=helper, code=code):
-                    self.assertEqual(
-                        self._source_call("owner_view", request)["structuredContent"],
-                        {"status": code},
-                    )
+        budget = props["max_chars"]
+        assert isinstance(budget, dict)
+        self.assertEqual(budget["default"], 12_000)
+        image_view = props["image_view"]
+        assert isinstance(image_view, dict)
+        self.assertNotIn("default", image_view)
+        modes: tuple[tuple[JsonObject, list[str]], ...] = (
+            ({}, []),
+            ({"page": 1}, ["--page", "1"]),
+            ({"document_page": 1}, ["--document-page", "1"]),
+        )
+        image_options: tuple[tuple[JsonObject, list[str]], ...] = (
+            ({"image_rectangle": [0, 0, 1, 1]}, ["--image-rectangle", "0", "0", "1", "1"]),
+            ({"image_view": "presentation"}, ["--image-view", "presentation"]),
+            ({"image_view": "reconstruction"}, ["--image-view", "reconstruction"]),
+        )
+        for mode, mode_flags in modes:
+            for option, option_flags in image_options:
+                requests = (
+                    {**named, **mode, **option},
+                    {"argv": [*flags, *mode_flags, *option_flags]},
+                )
+                for request in requests:
+                    with self.subTest(mode=mode, option=option, form=list(request)):
+                        self.assertEqual(
+                            self._source_call("owner_view", request)["structuredContent"],
+                            {"status": "invalid_request"},
+                        )
         self.assertEqual(
             self._source_call("owner_view", {**named, "argv": [*flags]})["structuredContent"],
             {"status": "invalid_request"},

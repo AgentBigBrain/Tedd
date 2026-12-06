@@ -278,7 +278,9 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--svg-font")
             command.add_argument("--image-rectangle", type=int, nargs=4)
             command.add_argument(
-                "--image-view", choices=("presentation", "reconstruction"), default="presentation"
+                "--image-view",
+                choices=("presentation", "reconstruction"),
+                default=None if name == "owner-view" else "presentation",
             )
         if name == "render-document":
             command.add_argument("--document-page", required=True, type=int)
@@ -3206,13 +3208,14 @@ def execute_cli(args: argparse.Namespace) -> dict[str, object]:
                 )
             )
     if args.command == "owner-view" and args.private_viewer:
+        request = OwnerViewRequest.from_cli(args)
         if sys.platform not in QUALIFIED_PRIVATE_VIEWER_PLATFORMS:
             raise SourceArchiveError("capability_unavailable")
         from tedd_knowledge_graph.source_viewer import PrivateViewer
 
         with closing(PrivateViewer()) as viewer:
             return execute(
-                args,
+                request,
                 host=SourceHost(
                     display_owner=viewer.display,
                     display_owner_image=viewer.display_image,
