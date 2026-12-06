@@ -73,6 +73,7 @@ from tedd_knowledge_graph.source_macos_host import MacOSWorkerUnavailable, requi
 from tedd_knowledge_graph.source_preview_recovery import IS_LINUX, PreviewRecovery, recovery_report
 from tedd_knowledge_graph.source_read_requests import (
     CheckMemoryRequest,
+    ImportExportsRequest,
     InspectRequest,
     ListGoogleRequest,
     LookupRequest,
@@ -555,7 +556,7 @@ def pdf_reading(
 def office_reading(
     payload: bytes,
     kind: str,
-    args: argparse.Namespace | IntakeHelpers,
+    args: argparse.Namespace | IntakeHelpers | ImportExportsRequest,
     *,
     sheet_excerpt: bool = False,
     host: SourceHost | None = None,
@@ -1528,6 +1529,7 @@ def _read_reservation(
 def execute(
     args: argparse.Namespace
     | IntakeFileRequest
+    | ImportExportsRequest
     | SourceReadRequest
     | ListGoogleRequest
     | OwnerViewRequest,
@@ -1539,6 +1541,8 @@ def execute(
     Lookup, inspection and rendering recheck local authority before releasing
     results. Other commands use their own capture, maintenance or display checks.
     """
+    if isinstance(args, ImportExportsRequest):
+        return import_exports_command(args, host)
     if isinstance(args, OwnerViewRequest):
         return owner_view_command(args, host)
     if isinstance(args, ListGoogleRequest):
@@ -1553,7 +1557,7 @@ def execute(
     if args.command == "capture-google":
         return capture_google_command(args, host)
     if args.command == "import-exports":
-        return import_exports_command(args, host)
+        return import_exports_command(ImportExportsRequest.from_cli(args), host)
     if args.command == "list-google":
         return list_google_command(ListGoogleRequest.from_cli(args), host)
     if args.command == "forget":
@@ -1729,7 +1733,9 @@ def requested_limits(args: argparse.Namespace, existing: ArchiveLimits) -> Archi
     return replace(existing, **changes)
 
 
-def import_exports_command(args: argparse.Namespace, host: SourceHost | None) -> dict[str, object]:
+def import_exports_command(
+    args: ImportExportsRequest, host: SourceHost | None
+) -> dict[str, object]:
     """Owner-confirmed retained copies, not an authenticated provider acquisition.
 
     Validate and read the bounded batch before any publication. Each archive write
@@ -1737,7 +1743,7 @@ def import_exports_command(args: argparse.Namespace, host: SourceHost | None) ->
     """
     from tedd_knowledge_graph.source_intake import owner_export_batch, owner_export_description
 
-    snapshot, config = load_config(Path(args.config))
+    snapshot, config = load_config(args.config)
     if config.get("source_capture_enabled") is not True:
         return {"status": "inactive"}
     if (
@@ -1750,11 +1756,9 @@ def import_exports_command(args: argparse.Namespace, host: SourceHost | None) ->
     ):
         raise SourceArchiveError("capability_unavailable")
     store_path = graph.secure_state_path(config.get("store_path"), "Canonical store")
-    session = GraphReadSession(
-        args.producer_agent_id, args.task_id, args.producer_run_id, args.consumer_id
-    )
+    session = args.session
     graph_scope = GraphReadScope(ReadScopeKind.SUBSCRIPTION, args.subscription_id)
-    subjects = tuple(args.subject_id)
+    subjects = args.subject_ids
     with v4.open_store(store_path, readonly=True) as store:
         scope = authorized_scope(store, session, graph_scope, subjects)
     archive = open_archive(
@@ -1766,7 +1770,7 @@ def import_exports_command(args: argparse.Namespace, host: SourceHost | None) ->
     if archive.access is None or not archive.access.local_retention:
         raise SourceArchiveError("scope_denied")
     batch = owner_export_batch(
-        parse_json(source_files.read_bytes(Path(args.input), MANIFEST_BYTES)), host.export_root
+        parse_json(source_files.read_bytes(args.input, MANIFEST_BYTES)), host.export_root
     )
     metadata = tuple(
         item.metadata(scope, text(session.task_id), text(session.run_id), graph.utc_now())
@@ -1853,8 +1857,8 @@ def import_exports_command(args: argparse.Namespace, host: SourceHost | None) ->
             bound = bind_document_reading(source, payload, reading)
             archive.access.authorize(bound, item.payload_sha256, "capture")
             readings.append((payload, bound, reading))
-        with graph.store_lock(Path(args.config), 5):
-            if load_config(Path(args.config))[0] != snapshot:
+        with graph.store_lock(args.config, 5):
+            if load_config(args.config)[0] != snapshot:
                 raise SourceArchiveError("scope_denied")
             with (
                 publication_reservation(store_path),
@@ -1876,7 +1880,7 @@ def import_exports_command(args: argparse.Namespace, host: SourceHost | None) ->
         failure = "source_unavailable"
     finally:
         cleanup_result = _cleanup_export_copies(
-            Path(args.config), config, scope, host.export_root, cleanup
+            args.config, config, scope, host.export_root, cleanup
         )
     return {
         "status": "preserved" if failure is None else "partial" if receipts else "not_preserved",

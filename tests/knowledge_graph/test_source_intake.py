@@ -2747,6 +2747,11 @@ class SourceIntakeCommandTests(unittest.TestCase):
                     "import_exports", {"argv": ["--input", str(batch), *fixture.session]}
                 )
             )
+            source_files.write_bytes(path, payload, overwrite=path.exists())
+            named_replay = self._source_content(
+                self._source_call("import_exports", self._named_export(batch))
+            )
+            self.assertEqual(named_replay, replay)
         if sys.platform == "darwin":
             self.assert_macos_export_refusal(result, archive_before, graph_before)
             self.assert_macos_export_refusal(replay, archive_before, graph_before)
@@ -3040,12 +3045,42 @@ class SourceIntakeCommandTests(unittest.TestCase):
             )
         )
 
+    @staticmethod
+    def _named_export(batch: Path) -> JsonObject:
+        return {
+            "input": str(batch),
+            "consumer_id": "consumer",
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+            "subscription_id": "subscription",
+            "subject_id": ["entity_task"],
+        }
+
     def test_import_exports_cli_and_mcp_honor_the_same_owner_decision(self) -> None:
         batch, path, _payload = self.export_batch()
         argv = ["--input", str(batch), *self.fixture.session]
+        named = self._named_export(batch)
         before = self.archive_bytes()
         self.assert_unconfigured_host_refusal("import_exports", "import-exports", argv)
+        self.assertEqual(
+            self._source_call("import_exports", named)["structuredContent"],
+            {"status": "capability_unavailable"},
+        )
         self._serve_export_import(path.parent)
+        schema = self._tool_schema("import_exports")
+        props, forms = schema["properties"], schema["oneOf"]
+        assert isinstance(props, dict) and isinstance(forms, list) and isinstance(forms[0], dict)
+        self.assertEqual(set(props), named.keys() | {"argv"})
+        required = forms[0]["required"]
+        assert isinstance(required, list)
+        self.assertCountEqual(required, named)
+        path_schema = props["input"]
+        assert isinstance(path_schema, dict)
+        self.assertEqual(
+            (path_schema["type"], path_schema["minLength"], path_schema["maxLength"]),
+            ("string", 1, 8192),
+        )
         with (
             mock.patch.object(
                 source_files, "read_input", side_effect=AssertionError("Unapproved read")
@@ -3056,6 +3091,37 @@ class SourceIntakeCommandTests(unittest.TestCase):
             expected = self.run_export_batch(batch, path, SourceTurn(), decline)
             viewer.return_value.confirm.return_value = False
             actual = self._source_content(self._source_call("import_exports", {"argv": [*argv]}))
+            self.assertEqual(
+                self._source_content(self._source_call("import_exports", named)), actual
+            )
+            malformed: tuple[JsonObject, ...] = (
+                {k: v for k, v in named.items() if k != "input"},
+                {**named, "reader_python": "caller-choice"},
+                {**named, "input": True},
+                {**named, "input": ""},
+                {"argv": ["--input", "a\x00b", *self.fixture.session]},
+                {**named, "argv": [*argv]},
+            )
+            for invalid in malformed:
+                with self.subTest(keys=list(invalid)):
+                    self.assertEqual(
+                        self._source_call("import_exports", invalid)["structuredContent"],
+                        {"status": "invalid_request"},
+                    )
+            wrong_flags = argv.copy()
+            wrong_flags[wrong_flags.index("--subject-id") + 1] = "another-project"
+            denied: tuple[JsonObject, ...] = (
+                {**named, "subject_id": ["another-project"]},
+                {"argv": [*wrong_flags]},
+                {"argv": [*argv, "--reader-python", sys.executable]},
+            )
+            for arguments in denied:
+                with self.subTest(arguments=arguments):
+                    self.assertEqual(
+                        self._source_call("import_exports", arguments)["structuredContent"],
+                        {"status": "scope_denied"},
+                    )
+            self.assertEqual(viewer.return_value.confirm.call_count, 2)
         self.assertEqual(actual, expected)
         self.assertEqual(actual, {"status": "not_preserved", "reason": "confirmation_not_accepted"})
         decline.assert_called_once()

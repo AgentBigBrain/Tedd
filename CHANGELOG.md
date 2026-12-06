@@ -9,6 +9,11 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Import a browser export batch with named fields or the existing `argv` flags.
+  The host supplies the reader and asks the owner to confirm before preserving
+  the selected files. An empty descriptor path or a path containing NUL returns
+  `invalid_request`.
+
 - Open a saved source in the private owner viewer using named fields or the
   existing flag array. Named calls select the private viewer automatically.
   Flag arrays still use `--private-viewer`. Source content goes to the viewer and

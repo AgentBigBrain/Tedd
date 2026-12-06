@@ -268,7 +268,7 @@ request host confirmation. Check the loaded endpoint's tool list before use.
 | Task | Source MCP | CLI equivalent |
 | --- | --- | --- |
 | Preserve selected local evidence | `intake_file`<!-- mcp:source --> | `tedd_sources.py intake-file` |
-| Import an owner-reviewed export batch | `import_exports`<!-- mcp:source --> | Use the configured endpoint; standalone CLI has no owner-confirmation adapter |
+| Import an owner-reviewed export batch | `import_exports`<!-- mcp:source --> | Use the configured endpoint. Send the batch path in `input`<!-- mcp:source.import_exports --> and the six scope fields, or use the existing flag array. The standalone CLI has no owner-confirmation adapter. |
 | Find / inspect saved evidence | `lookup`<!-- mcp:source -->, `inspect`<!-- mcp:source --> | `tedd_sources.py lookup`, `inspect` |
 | Link evidence to a reviewed graph memory | `bind_memory`<!-- mcp:source --> | `knowledge_graph.py capture` with source bindings |
 | Check a memory's evidence | `check_memory`<!-- mcp:source --> | `knowledge_graph.py source-evidence` |

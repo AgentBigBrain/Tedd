@@ -523,6 +523,10 @@ _IMAGE_FIELDS: JsonObject = {
     "image_view": {**_IMAGE_VIEW, "default": "presentation"},
 }
 _NAMED_SCHEMAS = {
+    "import_exports": _scoped_schema(
+        {"input": {**_INTAKE_PATH, "description": "Path to the private export batch descriptor."}},
+        required=("input",),
+    ),
     "owner_view": _scoped_schema(
         {
             "source_uri": {
@@ -804,8 +808,8 @@ _COMMAND_DESCRIPTIONS = {
     "bind_memory": "Bind a saved source to graph memory using the graph capture command in "
     "review_safe mode. Pass only its subcommand flags in argv. The host supplies the configuration.",
     "import_exports": "Import copies from the configured export folder after private owner "
-    "confirmation. Cleanup attempts to remove each verified copy even if a later import fails. "
-    "Pass the import-exports subcommand flags in argv alone.",
+    "confirmation. Send the batch path and task scope as named fields or pass the flags in argv alone. "
+    "Cleanup attempts to remove each verified copy even if a later import fails.",
 }
 TOOLS: tuple[JsonObject, ...] = tuple(
     {

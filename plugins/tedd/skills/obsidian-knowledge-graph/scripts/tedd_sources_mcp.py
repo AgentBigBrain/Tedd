@@ -36,6 +36,7 @@ from tedd_knowledge_graph.source_intake import IntakeFileRequest, IntakeHelpers
 from tedd_knowledge_graph.source_mcp import SOURCE_COMMANDS, SourceMcpServer, SourceTurn
 from tedd_knowledge_graph.source_read_requests import (
     CheckMemoryRequest,
+    ImportExportsRequest,
     InspectRequest,
     ListGoogleRequest,
     LookupRequest,
@@ -57,6 +58,7 @@ from tedd_knowledge_graph.v4_mcp_stdio import serve, stdio_streams
 CommandRequest = (
     argparse.Namespace
     | IntakeFileRequest
+    | ImportExportsRequest
     | SourceReadRequest
     | ListGoogleRequest
     | OwnerViewRequest
@@ -309,15 +311,15 @@ class SourceOperations:
             ),
         )
 
-    def _reader_helper(self, args: argparse.Namespace) -> None:
-        """Bind the host reader interpreter or raise SourceArchiveError with ``scope_denied``.
-
-        Refuse an interpreter supplied in the request even when it matches the host's.
-        """
-        # A model cannot select an executable or substitute its workflow state.
-        if args.reader_python is not None:
-            raise SourceArchiveError("scope_denied")
-        args.reader_python = _path_argument(self._reader_python)
+    def _import_exports_request(self, arguments: list[str] | JsonObject) -> ImportExportsRequest:
+        """Bind the host reader. A caller-selected reader in argv raises ``scope_denied``."""
+        if isinstance(arguments, dict):
+            request = ImportExportsRequest.from_named(self._config, arguments)
+        else:
+            request = ImportExportsRequest.from_cli(self._parse("import-exports", arguments))
+            if request.reader_python is not None:
+                raise SourceArchiveError("scope_denied")
+        return replace(request, reader_python=_path_argument(self._reader_python))
 
     def _owner_view_request(self, arguments: list[str] | JsonObject) -> OwnerViewRequest:
         """Reject caller-selected helpers and bind the host helpers for the selected view."""
@@ -538,6 +540,8 @@ class SourceOperations:
             return self.lookup_request(arguments)
         if command == "render-document":
             return self._render_document_request(arguments)
+        if command == "import-exports":
+            return self._import_exports_request(arguments)
         if command == "owner-view":
             return self._owner_view_request(arguments)
         if command == "render-image":
@@ -564,10 +568,7 @@ class SourceOperations:
             return self._intake_request(arguments, turn)
         if isinstance(arguments, dict):
             raise SourceArchiveError("invalid_request")
-        args = self._parse(command, arguments)
-        if command == "import-exports":
-            self._reader_helper(args)
-        return args
+        return self._parse(command, arguments)
 
     def lookup_request(self, arguments: list[str] | JsonObject) -> LookupRequest:
         """Parse named or CLI lookup arguments against the host configuration."""
