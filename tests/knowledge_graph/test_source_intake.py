@@ -2747,6 +2747,11 @@ class SourceIntakeCommandTests(unittest.TestCase):
                     "import_exports", {"argv": ["--input", str(batch), *fixture.session]}
                 )
             )
+            source_files.write_bytes(path, payload, overwrite=path.exists())
+            named_replay = self._source_content(
+                self._source_call("import_exports", {**self._capture_scope(), "input": str(batch)})
+            )
+            self.assertEqual(named_replay, replay)
         if sys.platform == "darwin":
             self.assert_macos_export_refusal(result, archive_before, graph_before)
             self.assert_macos_export_refusal(replay, archive_before, graph_before)
@@ -3040,12 +3045,41 @@ class SourceIntakeCommandTests(unittest.TestCase):
             )
         )
 
+    @staticmethod
+    def _capture_scope() -> JsonObject:
+        return {
+            "consumer_id": "consumer",
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+            "subscription_id": "subscription",
+            "subject_id": ["entity_task"],
+        }
+
     def test_import_exports_cli_and_mcp_honor_the_same_owner_decision(self) -> None:
         batch, path, _payload = self.export_batch()
         argv = ["--input", str(batch), *self.fixture.session]
+        named = {**self._capture_scope(), "input": str(batch)}
         before = self.archive_bytes()
         self.assert_unconfigured_host_refusal("import_exports", "import-exports", argv)
+        self.assertEqual(
+            self._source_call("import_exports", named)["structuredContent"],
+            {"status": "capability_unavailable"},
+        )
         self._serve_export_import(path.parent)
+        schema = self._tool_schema("import_exports")
+        props, forms = schema["properties"], schema["oneOf"]
+        assert isinstance(props, dict) and isinstance(forms, list) and isinstance(forms[0], dict)
+        self.assertEqual(set(props), named.keys() | {"argv"})
+        required = forms[0]["required"]
+        assert isinstance(required, list)
+        self.assertCountEqual(required, named)
+        path_schema = props["input"]
+        assert isinstance(path_schema, dict)
+        self.assertEqual(
+            (path_schema["type"], path_schema["minLength"], path_schema["maxLength"]),
+            ("string", 1, 8192),
+        )
         with (
             mock.patch.object(
                 source_files, "read_input", side_effect=AssertionError("Unapproved read")
@@ -3056,12 +3090,177 @@ class SourceIntakeCommandTests(unittest.TestCase):
             expected = self.run_export_batch(batch, path, SourceTurn(), decline)
             viewer.return_value.confirm.return_value = False
             actual = self._source_content(self._source_call("import_exports", {"argv": [*argv]}))
+            self.assertEqual(
+                self._source_content(self._source_call("import_exports", named)), actual
+            )
+            malformed: tuple[JsonObject, ...] = (
+                {k: v for k, v in named.items() if k != "input"},
+                {**named, "reader_python": "caller-choice"},
+                {**named, "input": True},
+                {**named, "input": ""},
+                {"argv": ["--input", "a\x00b", *self.fixture.session]},
+                {**named, "argv": [*argv]},
+            )
+            for invalid in malformed:
+                with self.subTest(keys=list(invalid)):
+                    self.assertEqual(
+                        self._source_call("import_exports", invalid)["structuredContent"],
+                        {"status": "invalid_request"},
+                    )
+            wrong_flags = argv.copy()
+            wrong_flags[wrong_flags.index("--subject-id") + 1] = "another-project"
+            denied: tuple[JsonObject, ...] = (
+                {**named, "subject_id": ["another-project"]},
+                {"argv": [*wrong_flags]},
+                {"argv": [*argv, "--reader-python", sys.executable]},
+            )
+            for arguments in denied:
+                with self.subTest(arguments=arguments):
+                    self.assertEqual(
+                        self._source_call("import_exports", arguments)["structuredContent"],
+                        {"status": "scope_denied"},
+                    )
+            self.assertEqual(viewer.return_value.confirm.call_count, 2)
         self.assertEqual(actual, expected)
         self.assertEqual(actual, {"status": "not_preserved", "reason": "confirmation_not_accepted"})
         decline.assert_called_once()
         self.assertEqual(viewer.return_value.confirm.call_args.args[0], decline.call_args.args[0])
         self.assertEqual(self.archive_bytes(), before)
         self.assertTrue(path.exists())
+
+    def test_capture_tools_report_descriptor_errors_within_the_authorized_scope(self) -> None:
+        fixture = self.fixture
+        _, export_file, _ = self.export_batch()
+        self._serve(
+            SourceOperations(
+                fixture.config,
+                fixture.root / "client.json",
+                "owner@example.invalid",
+                reader_python=Path(sys.executable),
+                browser_export_root=export_file.parent,
+            )
+        )
+        malformed = fixture.root / "malformed.json"
+        source_files.write_bytes(malformed, b"{")
+        missing = fixture.root / "missing.json"
+        # On POSIX, walking through a regular file raises ENOTDIR. Win32 rejects this filename.
+        unreadable = (
+            fixture.root / "bad|name?.json"
+            if os.name == "nt"
+            else malformed / "child" / "descriptor.json"
+        )
+        before = self.archive_bytes()
+        with (
+            mock.patch("tedd_knowledge_graph.source_viewer.PrivateViewer") as viewer,
+            mock.patch("tedd_knowledge_graph.source_google_oauth.sign_in") as sign_in,
+        ):
+            for tool, field in (("import_exports", "input"), ("capture_google", "metadata")):
+                for path, extra_subject, status in (
+                    (missing, False, "source_unavailable"),
+                    (unreadable, False, "source_unavailable"),
+                    (malformed, False, "source_corrupt"),
+                    (fixture.root, False, "privacy_rejected"),
+                    (missing, True, "scope_denied"),
+                ):
+                    named: JsonObject = {**self._capture_scope(), field: str(path)}
+                    flags = [*fixture.session, "--" + field, str(path)]
+                    if extra_subject:
+                        named["subject_id"] = ["entity_task", "another-project"]
+                        flags.extend(["--subject-id", "another-project"])
+                    if tool == "capture_google":
+                        named["workflow_state"] = "active"
+                        flags.extend(["--workflow-state", "active"])
+                    forms: tuple[JsonObject, ...] = (named, {"argv": [*flags]})
+                    for form in forms:
+                        with self.subTest(
+                            tool=tool, path=path.name, expected=status, argv="argv" in form
+                        ):
+                            self.assertEqual(
+                                self._source_call(tool, form)["structuredContent"],
+                                {"status": status},
+                            )
+            viewer.return_value.confirm.assert_not_called()
+            sign_in.assert_not_called()
+        self.assertEqual(self.archive_bytes(), before)
+
+    def test_capture_google_schema_and_both_forms_honor_the_workflow(self) -> None:
+        fixture = self.fixture
+        named: JsonObject = {
+            **self._capture_scope(),
+            "metadata": "unused",
+            "workflow_state": "paused",
+        }
+        self._start_source_endpoint()
+        self.assertEqual(
+            self._source_call("capture_google", named)["structuredContent"],
+            {"status": "capability_unavailable"},
+        )
+        self._serve(
+            SourceOperations(fixture.config, fixture.root / "client.json", "owner@example.com")
+        )
+        schema = self._tool_schema("capture_google")
+        properties, forms = schema["properties"], schema["oneOf"]
+        assert isinstance(properties, dict) and isinstance(forms, list)
+        self.assertEqual(set(properties), named.keys() | {"acquired_sha256", "argv"})
+        form = forms[0]
+        assert isinstance(form, dict)
+        required = form["required"]
+        assert isinstance(required, list)
+        self.assertCountEqual(required, named)
+        for field, minimum, maximum, pattern in (
+            ("metadata", 1, 8192, r"^[^\u0000]+$"),
+            ("acquired_sha256", 64, 64, "^[a-f0-9]{64}$"),
+        ):
+            with self.subTest(field=field):
+                schema_field = properties[field]
+                assert isinstance(schema_field, dict)
+                self.assertEqual(
+                    (
+                        schema_field["type"],
+                        schema_field["minLength"],
+                        schema_field["maxLength"],
+                        schema_field["pattern"],
+                    ),
+                    ("string", minimum, maximum, pattern),
+                )
+        state, legacy = properties["workflow_state"], properties["argv"]
+        assert isinstance(state, dict) and isinstance(legacy, dict)
+        choices = state["enum"]
+        assert isinstance(choices, list)
+        self.assertCountEqual(choices, ("active", "waiting", "paused", "closed", "excluded"))
+        self.assertIs(legacy["deprecated"], True)
+        argv = [*fixture.session, "--metadata", "unused", "--workflow-state", "paused"]
+        expected = fixture.invoke("capture-google", *argv)
+        self.assertEqual(expected, {"status": "inactive"})
+        self.assertEqual(self._source_content(self._source_call("capture_google", named)), expected)
+        self.assertEqual(
+            self._source_content(self._source_call("capture_google", {"argv": [*argv]})), expected
+        )
+        malformed: list[JsonObject] = [
+            {k: v for k, v in named.items() if k != key} for key in named
+        ]
+        invalid_fields: tuple[tuple[str, JsonValue], ...] = (
+            ("metadata", 1),
+            ("metadata", ""),
+            ("metadata", "bad\x00path"),
+            ("workflow_state", "started"),
+            ("acquired_sha256", None),
+            ("subject_id", []),
+            ("input", "unowned"),
+            ("google_client", "unowned"),
+            ("argv", []),
+        )
+        malformed.extend({**named, key: value} for key, value in invalid_fields)
+        malformed.extend(
+            {"argv": [*fixture.session, "--metadata", path, "--workflow-state", workflow]}
+            for path, workflow in (("", "paused"), ("bad\x00path", "paused"), ("unused", "started"))
+        )
+        for arguments in malformed:
+            with self.subTest(fields=list(arguments)):
+                self.assertEqual(
+                    self._source_call("capture_google", arguments)["structuredContent"],
+                    {"status": "invalid_request"},
+                )
 
     def _serve_linked_google_folder(self, folder: str) -> None:
         from tedd_knowledge_graph.source_credentials import CredentialStore

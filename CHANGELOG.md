@@ -9,6 +9,19 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Report `source_unavailable` when an export batch descriptor or Google capture
+  metadata file cannot be opened. Named calls and existing flag arrays return the
+  same tool response, so callers can correct the file path and retry.
+
+- Accept named fields for `capture_google` alongside its existing flag array. Both forms
+  use the selected task scope, workflow state, and host Google connection. Empty paths
+  and paths containing NUL are refused as `invalid_request`.
+
+- Import a browser export batch with named fields or the existing `argv` flags.
+  The host supplies the reader and asks the owner to confirm before preserving
+  the selected files. An empty descriptor path or a path containing NUL returns
+  `invalid_request`.
+
 - Open a saved source in the private owner viewer using named fields or the
   existing flag array. Named calls select the private viewer automatically.
   Flag arrays still use `--private-viewer`. Source content goes to the viewer and

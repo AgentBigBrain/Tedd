@@ -128,9 +128,9 @@ sends it alone. In either form the host supplies the active turn through call me
 | Source MCP tool | Existing command flags to supply |
 | --- | --- |
 | `intake_file`<!-- mcp:source --> | Pass the six scope fields, selected `input`<!-- mcp:source.intake_file --> path, `metadata`<!-- mcp:source.intake_file --> path and `acquired_sha256`<!-- mcp:source.intake_file -->. Use JSON booleans for review or use-once options. The host supplies the workflow state and reader helpers and enforces its retention policy. The older flag array still requires `--workflow-state`. |
-| `import_exports`<!-- mcp:source --> | `import-exports`: private batch `--input` and session/scope flags. Requires the host-pinned root, reader and real owner confirmation described below. |
+| `import_exports`<!-- mcp:source --> | Supply the private batch descriptor as `input`<!-- mcp:source.import_exports --> with the six task and scope fields, or send the existing flags. The host supplies the export root and reader and asks the owner to confirm. |
 | `list_google`<!-- mcp:source --> | Pass the task and scope fields and the `folder_id`<!-- mcp:source.list_google --> of a user-linked Google Drive folder or its descendant. Omit `page_token`<!-- mcp:source.list_google --> for the first page, then use the returned `next_page` when nonempty. The existing `list-google` flags also work. A host-configured reusable Google connection is required. One page contains metadata for up to 100 entries. |
-| `capture_google`<!-- mcp:source --> | `capture-google`: `--metadata <private metadata> --workflow-state active` and capture session/scope flags. No `--input`; the adapter binds the acquired hash itself. |
+| `capture_google`<!-- mcp:source --> | Use the task and scope fields, `metadata`<!-- mcp:source.capture_google --> (private metadata file path), and `workflow_state`<!-- mcp:source.capture_google -->. Optionally supply the expected digest in `acquired_sha256`<!-- mcp:source.capture_google -->. The host acquires the bytes and checks the actual turn, retention permission and provider access. The existing `capture-google` flags also work. |
 | `bind_memory`<!-- mcp:source --> | Graph `capture`: private `--input`, producer/consumer flags, `--source-subscription-id`, `--source-subject-id`, and the normal reviewed dry-run/apply flags. Only an archived `source.uri` is accepted. |
 | `check_memory`<!-- mcp:source --> | Pass the memory ID, the six lookup scope fields, and optionally a revision, total character budget, or source version limit. The existing flag array maps to the graph's `source-evidence` command. |
 | `lookup`<!-- mcp:source --> / `inspect`<!-- mcp:source --> | For inspection, pass the same task and scope fields as lookup plus the exact saved `source_uri`<!-- mcp:source.inspect -->. Optional `max_chars`<!-- mcp:source.inspect --> sets the reply budget (default 12,000). Both tools also accept their existing flags in a single array. |
@@ -168,8 +168,9 @@ For an ordinary, needed batch, write a private JSON array with one object per
 export: `path`, `origin`, `account`, `kind` (`docx`, `xlsx`, `pptx`), `sha256`,
 `purpose`, `whole_file_reason`, `sensitivity` (`ordinary` only), and
 `visual_review_sha256` (null unless the exact original's embedded images were
-reviewed). Pass that file as `import_exports`<!-- mcp:source -->'s `--input`, with the existing scoped
-session flags. The host, not tool arguments, chooses the export root and reader.
+reviewed). For a named `import_exports`<!-- mcp:source --> call, send the descriptor path in
+`input`<!-- mcp:source.import_exports --> with the six task and scope fields. In the flag array,
+use `--input` and the session flags. The host chooses the export root and reader.
 The batch is limited to eight files and the existing document acquisition ceiling
 in aggregate. The native window identifies the proposed files, account, sources,
 digests and purpose. Let the owner accept it; do not click for them, simulate an

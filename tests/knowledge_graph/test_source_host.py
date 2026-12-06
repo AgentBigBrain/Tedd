@@ -362,7 +362,20 @@ class SourceHostTests(unittest.TestCase):
             viewer.return_value.confirm.return_value = not cancel_confirmation
             try:
                 if recovery_boundary == "owner":
-                    send("capture_google", 0, capture_arguments)
+                    send(
+                        "capture_google",
+                        0,
+                        {
+                            "consumer_id": "consumer",
+                            "producer_agent_id": "agent",
+                            "task_id": "task",
+                            "producer_run_id": "run",
+                            "subscription_id": "subscription",
+                            "subject_id": ["entity_task"],
+                            "metadata": str(fixture.root / "document-metadata.json"),
+                            "workflow_state": "active",
+                        },
+                    )
                     saved_result = replies.get(timeout=5)["result"]
                     assert isinstance(saved_result, dict)
                     saved_content = saved_result["structuredContent"]
@@ -959,7 +972,7 @@ class SourceHostTests(unittest.TestCase):
         from tedd_knowledge_graph.source_mcp import SourceTurn
         from tedd_sources_mcp import SourceOperations
 
-        _, metadata, payload = self._google_capture()
+        cli, metadata, payload = self._google_capture()
         fixture = self.fixture
         argv = [
             "--metadata",
@@ -975,12 +988,30 @@ class SourceHostTests(unittest.TestCase):
         session = GoogleSourceSession(
             "neutral", "google:123", frozenset({metadata.source_id}), metadata.scope, 10**12
         )
+        named: JsonObject = {
+            "consumer_id": "consumer",
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+            "subscription_id": "subscription",
+            "subject_id": ["entity_task"],
+            "metadata": str(cli.metadata),
+            "workflow_state": "active",
+        }
         with mock.patch(
             "tedd_knowledge_graph.source_google_oauth.sign_in", return_value=session
         ) as login:
             self.assertEqual(
                 operation("capture-google", argv, SourceTurn()), {"status": "inactive"}
             )
+            for state in ("paused", "closed", "excluded"):
+                with self.subTest(state=state):
+                    self.assertEqual(
+                        operation(
+                            "capture-google", {**named, "workflow_state": state}, SourceTurn()
+                        ),
+                        {"status": "inactive"},
+                    )
             login.assert_not_called()
             argv[3] = "active"
             with (
@@ -989,6 +1020,36 @@ class SourceHostTests(unittest.TestCase):
                 mock.patch.object(session, "check", side_effect=self.permitted),
             ):
                 result = operation("capture-google", argv, SourceTurn())
+                replay = operation(
+                    "capture-google", {**named, "acquired_sha256": digest(payload)}, SourceTurn()
+                )
+                self.assertEqual(
+                    operation(
+                        "capture-google", {**named, "workflow_state": "waiting"}, SourceTurn()
+                    ),
+                    replay,
+                )
+                with self.assertRaisesRegex(SourceArchiveError, "capture_incomplete"):
+                    operation(
+                        "capture-google", {**named, "acquired_sha256": "0" * 64}, SourceTurn()
+                    )
+                with self.assertRaisesRegex(SourceArchiveError, "scope_denied"):
+                    operation("capture-google", {**named, "subject_id": ["other"]}, SourceTurn())
+                denied = SourceTurn(google_denials=frozenset({metadata.source_id}))
+                with self.assertRaisesRegex(SourceArchiveError, "scope_denied"):
+                    operation("capture-google", named, denied)
+        cli_replay = tedd_sources.execute(
+            cli,
+            host=SourceHost(
+                prepare_google=lambda source: source,
+                provider_check=self.permitted,
+                acquire_google=lambda source, maximum: payload,
+                collecting=self.collecting,
+            ),
+        )
+        self.assertEqual(replay["status"], "duplicate")
+        self.assertEqual(replay["ref"], result["ref"])
+        self.assertEqual(replay, parse_json(encode(cli_replay)))
         self.assertEqual(result["status"], "preserved")
         self.assertEqual(login.call_args.kwargs["account"], "owner@example.com")
 

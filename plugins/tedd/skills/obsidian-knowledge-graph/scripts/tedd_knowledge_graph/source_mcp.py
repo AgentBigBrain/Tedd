@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 from .source_contracts import (
+    COLLECTION_STATES,
     DEFAULT_INSPECT_CHARS,
     GOOGLE_RESOURCE_ID,
     MAX_DOCUMENT_PAGE,
@@ -523,6 +524,31 @@ _IMAGE_FIELDS: JsonObject = {
     "image_view": {**_IMAGE_VIEW, "default": "presentation"},
 }
 _NAMED_SCHEMAS = {
+    "capture_google": _scoped_schema(
+        {
+            "metadata": {
+                **_INTAKE_PATH,
+                "description": "Path to the private metadata for this Google source and task.",
+            },
+            "workflow_state": {
+                "type": "string",
+                "enum": list(COLLECTION_STATES),
+                "description": "The current workflow state. The host separately checks turn and retention permissions.",
+            },
+            "acquired_sha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$",
+                "minLength": 64,
+                "maxLength": 64,
+                "description": "Optional SHA-256 digest of the expected provider bytes.",
+            },
+        },
+        required=("metadata", "workflow_state"),
+    ),
+    "import_exports": _scoped_schema(
+        {"input": {**_INTAKE_PATH, "description": "Path to the private export batch descriptor."}},
+        required=("input",),
+    ),
     "owner_view": _scoped_schema(
         {
             "source_uri": {
@@ -782,6 +808,8 @@ _IMAGE_SELECTOR_DESCRIPTION = (
     "at most 2048 pixels. An overview does not establish readable inspection of small text."
 )
 _COMMAND_DESCRIPTIONS = {
+    "capture_google": "Capture a linked Google source using named fields or the existing flags in argv alone. "
+    "The host checks permission and obtains the provider bytes.",
     "owner_view": "Display an exact saved source in the owner's private viewer. Use named fields "
     "or pass argv alone with --private-viewer. Set image to true to use image_rectangle "
     "(left, top, right, bottom) or image_view. The reply is a receipt. Content goes to the viewer.",
@@ -804,8 +832,8 @@ _COMMAND_DESCRIPTIONS = {
     "bind_memory": "Bind a saved source to graph memory using the graph capture command in "
     "review_safe mode. Pass only its subcommand flags in argv. The host supplies the configuration.",
     "import_exports": "Import copies from the configured export folder after private owner "
-    "confirmation. Cleanup attempts to remove each verified copy even if a later import fails. "
-    "Pass the import-exports subcommand flags in argv alone.",
+    "confirmation. Send the batch path and task scope as named fields or pass the flags in argv alone. "
+    "Cleanup attempts to remove each verified copy even if a later import fails.",
 }
 TOOLS: tuple[JsonObject, ...] = tuple(
     {

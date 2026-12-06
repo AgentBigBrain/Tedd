@@ -345,6 +345,11 @@ user's default file-based Keychain. There is no plaintext token fallback. Keep
 client configuration, tokens and consent callback URLs out of terminal output,
 model messages and logs.
 
+When calling `capture_google`<!-- mcp:source -->, pass the current
+[workflow state](../../plugins/tedd/skills/tedd/references/glossary.md#workflow-state)
+so a paused, closed, or excluded task skips capture before sign-in. For named file intake,
+Codex supplies the active turn and the selected files.
+
 The Mac backend binds credentials to the configured root, account and client.
 It preserves the system's item access controls, disables interaction for each
 operation, and neither creates nor unlocks a keychain. If Keychain access is

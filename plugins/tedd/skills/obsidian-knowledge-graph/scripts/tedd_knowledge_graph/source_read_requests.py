@@ -1,6 +1,6 @@
-"""Inputs shared by command-line and hosted source reads.
+"""Typed inputs shared by source commands and the MCP host.
 
-Each request class holds the inputs of one read command and can be built two ways:
+Each request class holds the inputs of one source command and can be built two ways:
 ``from_cli`` from parsed command-line arguments and ``from_named`` from a JSON object
 of named inputs. Both build the same class, so the code that runs a request does not
 depend on how the inputs arrived.
@@ -13,7 +13,7 @@ provider. Owner view parses its source URI after the host checks access.
 
 The request classes are ``LookupRequest``, ``InspectRequest``, ``ListGoogleRequest``,
 ``CheckMemoryRequest``, ``RenderImageRequest``, ``RenderDocumentRequest`` and ``OwnerViewRequest``.
-``ScopedSourceRequest`` holds the fields they share.
+``ImportExportsRequest`` and ``CaptureGoogleRequest`` describe source captures. ``ScopedSourceRequest`` holds the shared scope.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Literal
 
 from .source_contracts import (
+    COLLECTION_STATES,
     DEFAULT_INSPECT_CHARS,
     GOOGLE_RESOURCE_ID,
     MAX_DOCUMENT_PAGE,
@@ -35,7 +36,7 @@ from .source_contracts import (
     parse_source_uri,
     positive,
 )
-from .source_intake import IntakeHelpers
+from .source_intake import IntakeHelpers, intake_path
 from .source_request_fields import (
     ScopeFields,
     checked_rectangle,
@@ -65,6 +66,67 @@ class ScopedSourceRequest:
     session: GraphReadSession
     subscription_id: str
     subject_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
+class CaptureGoogleRequest(ScopedSourceRequest):
+    """One Google observation selected for capture in the current workflow."""
+
+    metadata: Path
+    workflow_state: str
+    acquired_sha256: str | None
+
+    @classmethod
+    def from_cli(cls, args: Namespace) -> CaptureGoogleRequest:
+        """Bind CLI flags to the same scope and metadata as a named request."""
+        return cls(
+            **cli_scope(args),
+            metadata=intake_path(args.metadata),
+            workflow_state=args.workflow_state,
+            acquired_sha256=args.acquired_sha256,
+        )
+
+    @classmethod
+    def from_named(cls, config: Path, values: JsonObject) -> CaptureGoogleRequest:
+        """Check the field types, metadata path, and workflow state at the MCP boundary."""
+        scope = named_scope(
+            config,
+            values,
+            extra_required=("metadata", "workflow_state"),
+            optional=("acquired_sha256",),
+        )
+        state = request_text(values["workflow_state"])
+        if state not in COLLECTION_STATES:
+            raise SourceArchiveError("invalid_request")
+        return cls(
+            **scope,
+            metadata=intake_path(request_text(values["metadata"])),
+            workflow_state=state,
+            acquired_sha256=request_text(values["acquired_sha256"])
+            if "acquired_sha256" in values
+            else None,
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ImportExportsRequest(ScopedSourceRequest):
+    """One private export batch to present for owner confirmation."""
+
+    input: Path
+    reader_python: str | None = None
+
+    @classmethod
+    def from_cli(cls, args: Namespace) -> ImportExportsRequest:
+        """Bind the batch descriptor and any reader supplied at the CLI."""
+        return cls(
+            **cli_scope(args), input=intake_path(args.input), reader_python=args.reader_python
+        )
+
+    @classmethod
+    def from_named(cls, config: Path, values: JsonObject) -> ImportExportsRequest:
+        """Accept only the task scope and the descriptor path."""
+        scope = named_scope(config, values, extra_required=("input",), optional=())
+        return cls(**scope, input=intake_path(request_text(values["input"])))
 
 
 @dataclass(frozen=True, kw_only=True)

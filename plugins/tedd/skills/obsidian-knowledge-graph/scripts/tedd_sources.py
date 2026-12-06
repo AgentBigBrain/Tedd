@@ -41,6 +41,7 @@ from tedd_knowledge_graph.source_capture import (
     validate_document_capture,
 )
 from tedd_knowledge_graph.source_contracts import (
+    COLLECTION_STATES,
     DEFAULT_INSPECT_CHARS,
     MANIFEST_BYTES,
     MAX_PDF_PAGES,
@@ -72,7 +73,9 @@ from tedd_knowledge_graph.source_intake import IntakeFileRequest, IntakeHelpers,
 from tedd_knowledge_graph.source_macos_host import MacOSWorkerUnavailable, require_worker_boundary
 from tedd_knowledge_graph.source_preview_recovery import IS_LINUX, PreviewRecovery, recovery_report
 from tedd_knowledge_graph.source_read_requests import (
+    CaptureGoogleRequest,
     CheckMemoryRequest,
+    ImportExportsRequest,
     InspectRequest,
     ListGoogleRequest,
     LookupRequest,
@@ -227,7 +230,7 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument(
                 "--workflow-state",
                 required=True,
-                choices=("active", "waiting", "paused", "closed", "excluded"),
+                choices=COLLECTION_STATES,
             )
         if name == "capture-pdf":
             command.add_argument("--reader-python", required=True)
@@ -555,7 +558,7 @@ def pdf_reading(
 def office_reading(
     payload: bytes,
     kind: str,
-    args: argparse.Namespace | IntakeHelpers,
+    args: argparse.Namespace | IntakeHelpers | ImportExportsRequest,
     *,
     sheet_excerpt: bool = False,
     host: SourceHost | None = None,
@@ -765,13 +768,13 @@ def _capture_reservation(
                     raise SourceArchiveError("scope_denied")
 
 
-def _read_local_capture_metadata(path: Path, maximum: int) -> SourceMetadata:
-    """Read a private descriptor, reporting a missing file as source_unavailable."""
+def _read_capture_descriptor(path: Path, maximum: int) -> object:
+    """Read bounded private JSON, reporting file I/O failures as source_unavailable."""
     try:
         payload = source_files.read_bytes(path, maximum)
-    except FileNotFoundError as error:
+    except OSError as error:
         raise SourceArchiveError("source_unavailable") from error
-    return decode_metadata(parse_json(payload))
+    return parse_json(payload)
 
 
 def capture(
@@ -820,7 +823,9 @@ def capture(
         helpers = args
         selection = None
         review_only = owner_review = False
-    metadata = _read_local_capture_metadata(Path(args.metadata), archive.limits.manifest_bytes)
+    metadata = decode_metadata(
+        _read_capture_descriptor(Path(args.metadata), archive.limits.manifest_bytes)
+    )
     if (
         metadata.scope.key != scope.key
         or metadata.task_id != session.task_id
@@ -1528,6 +1533,8 @@ def _read_reservation(
 def execute(
     args: argparse.Namespace
     | IntakeFileRequest
+    | CaptureGoogleRequest
+    | ImportExportsRequest
     | SourceReadRequest
     | ListGoogleRequest
     | OwnerViewRequest,
@@ -1539,6 +1546,10 @@ def execute(
     Lookup, inspection and rendering recheck local authority before releasing
     results. Other commands use their own capture, maintenance or display checks.
     """
+    if isinstance(args, CaptureGoogleRequest):
+        return capture_google_command(args, host)
+    if isinstance(args, ImportExportsRequest):
+        return import_exports_command(args, host)
     if isinstance(args, OwnerViewRequest):
         return owner_view_command(args, host)
     if isinstance(args, ListGoogleRequest):
@@ -1551,9 +1562,9 @@ def execute(
     if args.command == "owner-view":
         return owner_view_command(OwnerViewRequest.from_cli(args), host)
     if args.command == "capture-google":
-        return capture_google_command(args, host)
+        return capture_google_command(CaptureGoogleRequest.from_cli(args), host)
     if args.command == "import-exports":
-        return import_exports_command(args, host)
+        return import_exports_command(ImportExportsRequest.from_cli(args), host)
     if args.command == "list-google":
         return list_google_command(ListGoogleRequest.from_cli(args), host)
     if args.command == "forget":
@@ -1729,7 +1740,9 @@ def requested_limits(args: argparse.Namespace, existing: ArchiveLimits) -> Archi
     return replace(existing, **changes)
 
 
-def import_exports_command(args: argparse.Namespace, host: SourceHost | None) -> dict[str, object]:
+def import_exports_command(
+    args: ImportExportsRequest, host: SourceHost | None
+) -> dict[str, object]:
     """Owner-confirmed retained copies, not an authenticated provider acquisition.
 
     Validate and read the bounded batch before any publication. Each archive write
@@ -1737,7 +1750,7 @@ def import_exports_command(args: argparse.Namespace, host: SourceHost | None) ->
     """
     from tedd_knowledge_graph.source_intake import owner_export_batch, owner_export_description
 
-    snapshot, config = load_config(Path(args.config))
+    snapshot, config = load_config(args.config)
     if config.get("source_capture_enabled") is not True:
         return {"status": "inactive"}
     if (
@@ -1750,11 +1763,9 @@ def import_exports_command(args: argparse.Namespace, host: SourceHost | None) ->
     ):
         raise SourceArchiveError("capability_unavailable")
     store_path = graph.secure_state_path(config.get("store_path"), "Canonical store")
-    session = GraphReadSession(
-        args.producer_agent_id, args.task_id, args.producer_run_id, args.consumer_id
-    )
+    session = args.session
     graph_scope = GraphReadScope(ReadScopeKind.SUBSCRIPTION, args.subscription_id)
-    subjects = tuple(args.subject_id)
+    subjects = args.subject_ids
     with v4.open_store(store_path, readonly=True) as store:
         scope = authorized_scope(store, session, graph_scope, subjects)
     archive = open_archive(
@@ -1766,7 +1777,7 @@ def import_exports_command(args: argparse.Namespace, host: SourceHost | None) ->
     if archive.access is None or not archive.access.local_retention:
         raise SourceArchiveError("scope_denied")
     batch = owner_export_batch(
-        parse_json(source_files.read_bytes(Path(args.input), MANIFEST_BYTES)), host.export_root
+        _read_capture_descriptor(args.input, MANIFEST_BYTES), host.export_root
     )
     metadata = tuple(
         item.metadata(scope, text(session.task_id), text(session.run_id), graph.utc_now())
@@ -1853,8 +1864,8 @@ def import_exports_command(args: argparse.Namespace, host: SourceHost | None) ->
             bound = bind_document_reading(source, payload, reading)
             archive.access.authorize(bound, item.payload_sha256, "capture")
             readings.append((payload, bound, reading))
-        with graph.store_lock(Path(args.config), 5):
-            if load_config(Path(args.config))[0] != snapshot:
+        with graph.store_lock(args.config, 5):
+            if load_config(args.config)[0] != snapshot:
                 raise SourceArchiveError("scope_denied")
             with (
                 publication_reservation(store_path),
@@ -1876,7 +1887,7 @@ def import_exports_command(args: argparse.Namespace, host: SourceHost | None) ->
         failure = "source_unavailable"
     finally:
         cleanup_result = _cleanup_export_copies(
-            Path(args.config), config, scope, host.export_root, cleanup
+            args.config, config, scope, host.export_root, cleanup
         )
     return {
         "status": "preserved" if failure is None else "partial" if receipts else "not_preserved",
@@ -1955,9 +1966,11 @@ def _cleanup_export_copies(
     return output
 
 
-def capture_google_command(args: argparse.Namespace, host: SourceHost | None) -> dict[str, object]:
+def capture_google_command(
+    request: CaptureGoogleRequest, host: SourceHost | None
+) -> dict[str, object]:
     """Acquire one authorized provider observation; never accept a JSON access grant."""
-    config_path = Path(args.config)
+    config_path = request.config
     snapshot, config = load_config(config_path)
     enabled = config.get("source_capture_enabled", False)
     if not isinstance(enabled, bool):
@@ -1965,7 +1978,7 @@ def capture_google_command(args: argparse.Namespace, host: SourceHost | None) ->
     if (
         run_if_collecting(
             lambda: True,
-            state=args.workflow_state,
+            state=request.workflow_state,
             enabled=enabled,
         )
         is None
@@ -1979,11 +1992,9 @@ def capture_google_command(args: argparse.Namespace, host: SourceHost | None) ->
     ):
         raise SourceArchiveError("capability_unavailable")
     store_path = graph.secure_state_path(config.get("store_path"), "Canonical store")
-    session = GraphReadSession(
-        args.producer_agent_id, args.task_id, args.producer_run_id, args.consumer_id
-    )
-    graph_scope = GraphReadScope(ReadScopeKind.SUBSCRIPTION, args.subscription_id)
-    subjects = tuple(args.subject_id)
+    session = request.session
+    graph_scope = GraphReadScope(ReadScopeKind.SUBSCRIPTION, request.subscription_id)
+    subjects = request.subject_ids
     with v4.open_store(store_path, readonly=True) as store:
         scope = authorized_scope(store, session, graph_scope, subjects)
     archive = open_archive(
@@ -1994,7 +2005,7 @@ def capture_google_command(args: argparse.Namespace, host: SourceHost | None) ->
         provider_check=host.provider_check,
     )
     metadata = decode_metadata(
-        parse_json(source_files.read_bytes(Path(args.metadata), archive.limits.manifest_bytes))
+        _read_capture_descriptor(request.metadata, archive.limits.manifest_bytes)
     )
     if (
         metadata.scope != scope
@@ -2011,7 +2022,7 @@ def capture_google_command(args: argparse.Namespace, host: SourceHost | None) ->
         or archive.access is None
     ):
         raise SourceArchiveError("capability_unavailable")
-    acquired = sha256(args.acquired_sha256) if args.acquired_sha256 is not None else None
+    acquired = sha256(request.acquired_sha256) if request.acquired_sha256 is not None else None
     maximum = archive.limits.for_kind(metadata.kind)
     with host.collecting(session, scope):
         pass
