@@ -154,10 +154,13 @@ bind the explicitly selected account, client and private credential root.
 For `capture_google`<!-- mcp:source -->, send the task scope, the private
 `metadata`<!-- mcp:source.capture_google --> file path, and the current
 `workflow_state`<!-- mcp:source.capture_google -->. Active and waiting workflows can capture a
-linked source. Paused, closed, and excluded workflows return `inactive`. The host checks
-retention and provider access before saving. To verify the downloaded bytes against an
+linked source. For a paused, closed, or excluded workflow, the tool returns `inactive`
+before Google sign-in. The host checks retention and provider access before saving. To verify the downloaded bytes against an
 expected digest, include `acquired_sha256`<!-- mcp:source.capture_google -->.
 The existing Google capture flags also work in a single argument array.
+
+If an export batch descriptor or Google metadata file is missing or cannot be opened,
+the tool returns `source_unavailable`. Check the descriptor path and file access before retrying.
 
 Source MCP command tools accept an `argv`<!-- mcp:source.intake_file,import_exports,list_google,capture_google,inspect,render_image,render_document,lookup,owner_view,bind_memory,check_memory --> array
 of operation flags. On endpoints that advertise named inputs for
@@ -187,7 +190,7 @@ For a local file selected in the current Codex turn, call `intake_file`<!-- mcp:
 with the six scope fields above, the selected file path in `input`<!-- mcp:source.intake_file -->,
 the private descriptor path in `metadata`<!-- mcp:source.intake_file -->,
 and the digest of the selected bytes in `acquired_sha256`<!-- mcp:source.intake_file -->.
-Named calls omit workflow state. Codex uses its active turn, selected files and
+Named file intake calls omit workflow state. Codex uses its active turn, selected files and
 retention permissions. The older flag array still requires `--workflow-state`
 for compatibility. The standalone CLI uses that flag to determine whether to collect.
 

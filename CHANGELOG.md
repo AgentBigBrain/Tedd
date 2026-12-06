@@ -9,6 +9,10 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Report `source_unavailable` when an export batch descriptor or Google capture
+  metadata file cannot be opened. Named calls and existing flag arrays return the
+  same tool response, so callers can correct the file path and retry.
+
 - Accept named fields for `capture_google` alongside its existing flag array. Both forms
   use the selected task scope, workflow state, and host Google connection. Empty paths
   and paths containing NUL are refused as `invalid_request`.

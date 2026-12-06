@@ -67,7 +67,7 @@ Every entry and every other name for it, in alphabetical order. A name followed 
 
 **V** v3 (see [Storage format](#storage-format)); v4 (see [Storage format](#storage-format)); v4 store (see [Knowledge graph](#knowledge-graph)); `validate` (see [doctor and validate](#doctor-and-validate)); `validated_structured_candidate` (see [Source tier](#source-tier)); vault (see [Obsidian view](#obsidian-view)); verification receipt (see [Receipt](#receipt)); [Version](#version); VM (see [General technical words](#general-technical-words))
 
-**W** waiting counts (see [Waiting summary](#waiting-summary)); [Waiting summary](#waiting-summary); waiting work (see [Waiting summary](#waiting-summary)); WAL (see [General technical words](#general-technical-words)); [Watermark](#watermark); whole-file reason (see [Byte range](#byte-range)); work handoff (see [Memory handoff](#memory-handoff)); WSL (see [General technical words](#general-technical-words))
+**W** waiting counts (see [Waiting summary](#waiting-summary)); [Waiting summary](#waiting-summary); waiting work (see [Waiting summary](#waiting-summary)); WAL (see [General technical words](#general-technical-words)); [Watermark](#watermark); whole-file reason (see [Byte range](#byte-range)); work handoff (see [Memory handoff](#memory-handoff)); [Workflow state](#workflow-state); WSL (see [General technical words](#general-technical-words))
 
 ## Start here
 
@@ -737,6 +737,13 @@ A record that something happened. Tedd uses the word for five things:
 - **In plain words:** on macOS, PDF, Office and image files are opened inside a separate Linux virtual machine, not directly.
 - **Exactly:** a Linux ARM64 runtime, approved through a private enrollment file. It can already be running, or be started on demand, which guides call a cold start. Its reader containers have networking switched off, and Tedd never creates, downloads or rebuilds the machine.
 - **More:** [optional isolated Mac reader](source-host-integration.md#optional-isolated-mac-reader).
+
+### Workflow state
+
+The current stage of the task requesting a Google capture. In `capture_google`<!-- mcp:source -->,
+the caller supplies `workflow_state`<!-- mcp:source.capture_google -->. An `active` or
+`waiting` task can proceed to the host's permission checks. When a task is `paused`,
+`closed`, or `excluded`, the tool returns `inactive` before sign-in.
 
 ### Provider-checked source
 

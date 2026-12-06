@@ -768,13 +768,13 @@ def _capture_reservation(
                     raise SourceArchiveError("scope_denied")
 
 
-def _read_local_capture_metadata(path: Path, maximum: int) -> SourceMetadata:
-    """Read a private descriptor, reporting a missing file as source_unavailable."""
+def _read_capture_descriptor(path: Path, maximum: int) -> object:
+    """Read bounded private JSON, reporting file I/O failures as source_unavailable."""
     try:
         payload = source_files.read_bytes(path, maximum)
-    except FileNotFoundError as error:
+    except OSError as error:
         raise SourceArchiveError("source_unavailable") from error
-    return decode_metadata(parse_json(payload))
+    return parse_json(payload)
 
 
 def capture(
@@ -823,7 +823,9 @@ def capture(
         helpers = args
         selection = None
         review_only = owner_review = False
-    metadata = _read_local_capture_metadata(Path(args.metadata), archive.limits.manifest_bytes)
+    metadata = decode_metadata(
+        _read_capture_descriptor(Path(args.metadata), archive.limits.manifest_bytes)
+    )
     if (
         metadata.scope.key != scope.key
         or metadata.task_id != session.task_id
@@ -1775,7 +1777,7 @@ def import_exports_command(
     if archive.access is None or not archive.access.local_retention:
         raise SourceArchiveError("scope_denied")
     batch = owner_export_batch(
-        parse_json(source_files.read_bytes(args.input, MANIFEST_BYTES)), host.export_root
+        _read_capture_descriptor(args.input, MANIFEST_BYTES), host.export_root
     )
     metadata = tuple(
         item.metadata(scope, text(session.task_id), text(session.run_id), graph.utc_now())
@@ -2003,7 +2005,7 @@ def capture_google_command(
         provider_check=host.provider_check,
     )
     metadata = decode_metadata(
-        parse_json(source_files.read_bytes(request.metadata, archive.limits.manifest_bytes))
+        _read_capture_descriptor(request.metadata, archive.limits.manifest_bytes)
     )
     if (
         metadata.scope != scope

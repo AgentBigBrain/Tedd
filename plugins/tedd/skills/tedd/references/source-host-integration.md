@@ -168,8 +168,9 @@ For an ordinary, needed batch, write a private JSON array with one object per
 export: `path`, `origin`, `account`, `kind` (`docx`, `xlsx`, `pptx`), `sha256`,
 `purpose`, `whole_file_reason`, `sensitivity` (`ordinary` only), and
 `visual_review_sha256` (null unless the exact original's embedded images were
-reviewed). Pass that file to `import_exports`<!-- mcp:source --> as `input`<!-- mcp:source.import_exports --> (or `--input` with the flags), with the existing scoped
-session flags. The host, not tool arguments, chooses the export root and reader.
+reviewed). For a named `import_exports`<!-- mcp:source --> call, send the descriptor path in
+`input`<!-- mcp:source.import_exports --> with the six task and scope fields. In the flag array,
+use `--input` and the session flags. The host chooses the export root and reader.
 The batch is limited to eight files and the existing document acquisition ceiling
 in aggregate. The native window identifies the proposed files, account, sources,
 digests and purpose. Let the owner accept it; do not click for them, simulate an

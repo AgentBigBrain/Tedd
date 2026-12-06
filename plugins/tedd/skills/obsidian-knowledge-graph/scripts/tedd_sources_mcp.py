@@ -531,9 +531,8 @@ class SourceOperations:
     ) -> CommandRequest | CheckMemoryRequest:
         """Build one source command request with the host's configuration and helper policy.
 
-        Lookup, image and document rendering, inspection, evidence checking and Google folder
-        listing, private viewing and file intake accept named fields or CLI arguments. Other
-        commands use CLI arguments. File intake checks this turn's local selection.
+        The published schema identifies the input forms each command accepts. File intake
+        also checks the local files selected for this turn.
 
         Raises:
             SourceArchiveError: ``invalid_request`` for named arguments to a CLI-only command.

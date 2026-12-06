@@ -2749,7 +2749,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
             )
             source_files.write_bytes(path, payload, overwrite=path.exists())
             named_replay = self._source_content(
-                self._source_call("import_exports", self._named_export(batch))
+                self._source_call("import_exports", {**self._capture_scope(), "input": str(batch)})
             )
             self.assertEqual(named_replay, replay)
         if sys.platform == "darwin":
@@ -3046,9 +3046,8 @@ class SourceIntakeCommandTests(unittest.TestCase):
         )
 
     @staticmethod
-    def _named_export(batch: Path) -> JsonObject:
+    def _capture_scope() -> JsonObject:
         return {
-            "input": str(batch),
             "consumer_id": "consumer",
             "producer_agent_id": "agent",
             "task_id": "task",
@@ -3060,7 +3059,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
     def test_import_exports_cli_and_mcp_honor_the_same_owner_decision(self) -> None:
         batch, path, _payload = self.export_batch()
         argv = ["--input", str(batch), *self.fixture.session]
-        named = self._named_export(batch)
+        named = {**self._capture_scope(), "input": str(batch)}
         before = self.archive_bytes()
         self.assert_unconfigured_host_refusal("import_exports", "import-exports", argv)
         self.assertEqual(
@@ -3129,15 +3128,65 @@ class SourceIntakeCommandTests(unittest.TestCase):
         self.assertEqual(self.archive_bytes(), before)
         self.assertTrue(path.exists())
 
+    def test_capture_tools_report_descriptor_errors_within_the_authorized_scope(self) -> None:
+        fixture = self.fixture
+        _, export_file, _ = self.export_batch()
+        self._serve(
+            SourceOperations(
+                fixture.config,
+                fixture.root / "client.json",
+                "owner@example.invalid",
+                reader_python=Path(sys.executable),
+                browser_export_root=export_file.parent,
+            )
+        )
+        malformed = fixture.root / "malformed.json"
+        source_files.write_bytes(malformed, b"{")
+        missing = fixture.root / "missing.json"
+        # On POSIX, walking through a regular file raises ENOTDIR. Win32 rejects this filename.
+        unreadable = (
+            fixture.root / "bad|name?.json"
+            if os.name == "nt"
+            else malformed / "child" / "descriptor.json"
+        )
+        before = self.archive_bytes()
+        with (
+            mock.patch("tedd_knowledge_graph.source_viewer.PrivateViewer") as viewer,
+            mock.patch("tedd_knowledge_graph.source_google_oauth.sign_in") as sign_in,
+        ):
+            for tool, field in (("import_exports", "input"), ("capture_google", "metadata")):
+                for path, extra_subject, status in (
+                    (missing, False, "source_unavailable"),
+                    (unreadable, False, "source_unavailable"),
+                    (malformed, False, "source_corrupt"),
+                    (fixture.root, False, "privacy_rejected"),
+                    (missing, True, "scope_denied"),
+                ):
+                    named: JsonObject = {**self._capture_scope(), field: str(path)}
+                    flags = [*fixture.session, "--" + field, str(path)]
+                    if extra_subject:
+                        named["subject_id"] = ["entity_task", "another-project"]
+                        flags.extend(["--subject-id", "another-project"])
+                    if tool == "capture_google":
+                        named["workflow_state"] = "active"
+                        flags.extend(["--workflow-state", "active"])
+                    forms: tuple[JsonObject, ...] = (named, {"argv": [*flags]})
+                    for form in forms:
+                        with self.subTest(
+                            tool=tool, path=path.name, expected=status, argv="argv" in form
+                        ):
+                            self.assertEqual(
+                                self._source_call(tool, form)["structuredContent"],
+                                {"status": status},
+                            )
+            viewer.return_value.confirm.assert_not_called()
+            sign_in.assert_not_called()
+        self.assertEqual(self.archive_bytes(), before)
+
     def test_capture_google_schema_and_both_forms_honor_the_workflow(self) -> None:
         fixture = self.fixture
         named: JsonObject = {
-            "consumer_id": "consumer",
-            "producer_agent_id": "agent",
-            "task_id": "task",
-            "producer_run_id": "run",
-            "subscription_id": "subscription",
-            "subject_id": ["entity_task"],
+            **self._capture_scope(),
             "metadata": "unused",
             "workflow_state": "paused",
         }
@@ -3158,6 +3207,22 @@ class SourceIntakeCommandTests(unittest.TestCase):
         required = form["required"]
         assert isinstance(required, list)
         self.assertCountEqual(required, named)
+        for field, minimum, maximum, pattern in (
+            ("metadata", 1, 8192, r"^[^\u0000]+$"),
+            ("acquired_sha256", 64, 64, "^[a-f0-9]{64}$"),
+        ):
+            with self.subTest(field=field):
+                schema_field = properties[field]
+                assert isinstance(schema_field, dict)
+                self.assertEqual(
+                    (
+                        schema_field["type"],
+                        schema_field["minLength"],
+                        schema_field["maxLength"],
+                        schema_field["pattern"],
+                    ),
+                    ("string", minimum, maximum, pattern),
+                )
         state, legacy = properties["workflow_state"], properties["argv"]
         assert isinstance(state, dict) and isinstance(legacy, dict)
         choices = state["enum"]
