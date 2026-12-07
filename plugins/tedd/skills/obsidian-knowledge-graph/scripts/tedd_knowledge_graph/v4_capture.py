@@ -23,7 +23,7 @@ from typing import Protocol, TypedDict, cast
 from tedd_knowledge_graph.handoff_receipts import validate_prompt_id
 from tedd_knowledge_graph.preferences import is_preference_scope, validate_preference_record
 from tedd_knowledge_graph.v4_capture_hints import capture_suggestions
-from tedd_knowledge_graph.v4_cli_contracts import CaptureRequest
+from tedd_knowledge_graph.v4_cli_contracts import CaptureRequest, V4CLIError
 
 MAX_CAPTURE_SLICE_RECORDS = 2_000
 MAX_CAPTURE_RELATED_RECORDS = 2_000
@@ -972,6 +972,22 @@ def _existing_fingerprint(store: CaptureStore, fingerprint: str) -> dict[str, ob
     return result
 
 
+def _validated_packet(request: CaptureRequest) -> dict[str, object]:
+    """Refuse malformed caller-supplied records before they reach the stored graph."""
+    try:
+        raw_packet = _packet(request.input_path, getattr(request, "input_bytes", None))
+        source_record = raw_packet.get("source")
+        if isinstance(source_record, Mapping):
+            validate_preference_record("sources", source_record)
+        for collection, records in _packet_records(raw_packet).items():
+            if collection != "claims":
+                for record in records:
+                    validate_preference_record(collection, record)
+    except ValueError as error:
+        raise V4CLIError(str(error)) from error
+    return raw_packet
+
+
 def _execute_capture(
     store: object,
     request: CaptureRequest,
@@ -1009,20 +1025,13 @@ def _execute_capture(
             "Global watermark differs from the explicitly requested strict boundary"
         )
     if request.expected_absent:
-        raise ValueError(
+        raise V4CLIError(
             "Use the signed v4 plan's identity/semantic absence predicates; "
             "free-form --expect-absent is not accepted by semantic capture"
         )
     if not 0 <= int(request.envelope.based_on_watermark) <= int(capture_store.watermark):
-        raise ValueError("based_on_watermark exceeds current committed state")
-    raw_packet = _packet(request.input_path, getattr(request, "input_bytes", None))
-    source_record = raw_packet.get("source")
-    if isinstance(source_record, Mapping):
-        validate_preference_record("sources", source_record)
-    for collection, records in _packet_records(raw_packet).items():
-        if collection != "claims":
-            for record in records:
-                validate_preference_record(collection, record)
+        raise V4CLIError("based_on_watermark exceeds current committed state")
+    raw_packet = _validated_packet(request)
     # The reserved archive scheme needs exact current authorization even on an
     # idempotent replay. Ordinary sources do not open configuration or archives.
     source = raw_packet.get("source")
@@ -1040,8 +1049,10 @@ def _execute_capture(
         "parent_task_id": request.envelope.parent_task_id,
         "run_id": request.envelope.producer_run_id,
     }
-    fingerprint_result = _object_dict(
-        _legacy().capture_packet(
+    # This pass validates the caller's packet against an empty graph. Failures in
+    # the subsequent stored-graph pass must keep their own diagnosis.
+    try:
+        fingerprint_result = _legacy().capture_packet(
             fingerprint_graph,
             raw_packet,
             authority_ceiling=request.authority_ceiling,
@@ -1050,10 +1061,12 @@ def _execute_capture(
             producer=producer,
             based_on_watermark=request.envelope.based_on_watermark,
             discovery_kind=request.envelope.discovery_kind,
-        ),
-        label="Capture fingerprint planning result",
-    )
-    preliminary_fingerprint = fingerprint_result.get("fingerprint")
+        )
+    except ValueError as error:
+        raise V4CLIError(str(error)) from error
+    preliminary_fingerprint = _object_dict(
+        fingerprint_result, label="Capture fingerprint planning result"
+    ).get("fingerprint")
     if not isinstance(preliminary_fingerprint, str) or not preliminary_fingerprint:
         raise ValueError("Capture fingerprint must be a nonempty string")
     expected = request.expected_fingerprint

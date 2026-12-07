@@ -294,6 +294,14 @@ signed plan's path in `expect_plan_file`<!-- mcp:source.bind_memory -->. Omit th
 preview fields. The endpoint uses `review_safe` mode. Existing callers can still
 send the graph capture flags in `argv`<!-- mcp:source.bind_memory --> alone.
 
+If the tool returns `review_required`, refresh the task's graph context, preview the
+packet again, and review the new plan before applying it. For `invalid_request`,
+check the capture fields and the records in the packet. For `source_unavailable`,
+check the packet and signed plan paths. A preview needs a **new** plan output
+filename in a private directory. Keep any existing plan file intact. If file I/O
+fails during an apply, check whether the memory was saved before retrying.
+A `scope_denied` response means the task lacks access to perform the binding.
+
 Configuration and helper executables are fixed
 by the host. `acknowledge_review`<!-- mcp:source --> instead takes a
 `review_id`<!-- mcp:source.acknowledge_review -->; `disconnect_google`<!-- mcp:source --> and `reconnect_google`<!-- mcp:source --> take empty objects and

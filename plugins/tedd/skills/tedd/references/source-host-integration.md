@@ -149,7 +149,10 @@ separates rendering from acknowledgment and preservation.
 For memory linking, first call `bind_memory`<!-- mcp:source --> with `dry_run`<!-- mcp:source.bind_memory --> set
 to true and `plan_output`<!-- mcp:source.bind_memory --> set to a new private file path.
 Review the result. Apply the same packet and scope, using the returned `fingerprint` as
-`expect_fingerprint`<!-- mcp:source.bind_memory --> and the signed file as `expect_plan_file`<!-- mcp:source.bind_memory -->. Both forms use a file input and `review_safe` mode. To challenge the Google-backed
+`expect_fingerprint`<!-- mcp:source.bind_memory --> and the signed file as `expect_plan_file`<!-- mcp:source.bind_memory -->. Both forms use a file input and `review_safe` mode. If a binding returns
+`review_required`, refresh the task context and review a new preview. If the plan
+output is unavailable, choose a new file in the private directory.
+To challenge the Google-backed
 memory, use `check_memory`<!-- mcp:source --> on the same endpoint, not a shell command with no provider
 session. Reacquire a later version with `capture_google`<!-- mcp:source -->, then check the original
 memory again. This never rewrites the earlier evidence or corrects a claim automatically.

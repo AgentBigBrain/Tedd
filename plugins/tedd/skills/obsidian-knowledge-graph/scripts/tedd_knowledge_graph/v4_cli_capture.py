@@ -152,7 +152,9 @@ def _read_plan_file(value: str, fingerprint: str | None, services: CommandServic
             parse_constant=_plan_integer,
         )
     except (ValueError, UnicodeError, RecursionError) as error:
-        raise V4CLIError("capture plan is not valid bounded JSON") from error
+        raise V4CLIError(
+            "capture plan is not valid bounded JSON", code="review_required"
+        ) from error
     if (
         not isinstance(plan, dict)
         or set(plan) != {"version", "fingerprint", "plan_token"}
@@ -161,9 +163,11 @@ def _read_plan_file(value: str, fingerprint: str | None, services: CommandServic
         or not isinstance(plan["fingerprint"], str)
         or not isinstance(plan["plan_token"], str)
     ):
-        raise V4CLIError("capture plan has an unsupported shape or version")
+        raise V4CLIError("capture plan has an unsupported shape or version", code="review_required")
     if plan["fingerprint"] != fingerprint:
-        raise V4CLIError("capture plan differs from the reviewed --expect-fingerprint")
+        raise V4CLIError(
+            "capture plan differs from the reviewed --expect-fingerprint", code="review_required"
+        )
     return services.bounded_text(plan["plan_token"], "expected plan token", MAX_CAPTURE_PLAN_BYTES)
 
 
@@ -216,7 +220,9 @@ def handle_capture_command(
     if plan_input and (expected_plan_token or legacy_plan_token):
         raise V4CLIError("--expect-plan-file cannot be combined with a plan token option")
     if not dry_run and not fingerprint:
-        raise V4CLIError("capture apply requires --expect-fingerprint from dry-run")
+        raise V4CLIError(
+            "capture apply requires --expect-fingerprint from dry-run", code="review_required"
+        )
     if expected_plan_token and legacy_plan_token and expected_plan_token != legacy_plan_token:
         raise V4CLIError("--expect-plan-token and --plan-token disagree")
     plan_token = expected_plan_token or legacy_plan_token
@@ -225,7 +231,8 @@ def handle_capture_command(
         if plan_token == "[redacted secret]":
             raise V4CLIError(
                 "A redacted placeholder is not a plan token; review a dry run with "
-                "--plan-output, then apply with --expect-plan-file and --expect-fingerprint"
+                "--plan-output, then apply with --expect-plan-file and --expect-fingerprint",
+                code="review_required",
             )
     if plan_input:
         plan_token = _read_plan_file(plan_input, fingerprint, services)

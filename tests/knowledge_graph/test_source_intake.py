@@ -24,6 +24,7 @@ from tedd_knowledge_graph.source_contracts import (
     SourceArchiveError,
     SourceDetails,
     SourceMetadata,
+    SourceRef,
     SourceScope,
     decode_metadata,
     digest,
@@ -1459,11 +1460,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
                 reply = self._source_call("bind_memory", {**valid, **override})
                 self.assertEqual(reply["structuredContent"], {"status": "invalid_request"})
 
-    def test_bind_memory_named_and_argv_match_graph_preview_and_reviewed_apply(self) -> None:
-        import knowledge_graph_v4 as v4
-        from tedd_knowledge_graph import handoff_receipts
-        from tedd_knowledge_graph.v4_cli_contracts import V4CLIError
-
+    def _start_binding_fixture(self) -> tuple[SourceRef, JsonObject, list[str]]:
         from tests.knowledge_graph.test_source_host import SourceHostTests
 
         fixture = self.fixture
@@ -1473,7 +1470,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
         assert isinstance(sources, list)
         ref = parse_source_uri(sources[0]["source_uri"])
         packet = SourceHostTests._memory_packet(ref)
-        packet_path, plan = fixture.root / "packet.json", fixture.root / "plan.json"
+        packet_path = fixture.root / "packet.json"
         source_files.write_bytes(packet_path, encode(packet))
         named: JsonObject = {
             **self._binding_inputs(str(packet_path)),
@@ -1492,6 +1489,127 @@ class SourceIntakeCommandTests(unittest.TestCase):
             "--source-subject-id=entity_task",
             "--authority-ceiling=validated_structured_candidate",
         ]
+        return ref, named, flags
+
+    def test_bind_memory_returns_actionable_capture_refusals(self) -> None:
+        import knowledge_graph_v4 as v4
+        import knowledge_graph_v4_cli as graph_cli
+
+        from tests.knowledge_graph.test_source_host import SourceHostTests
+
+        ref, named, flags = self._start_binding_fixture()
+        fixture = self.fixture
+        plan = fixture.root / "reviewed.json"
+        preview = self._source_content(
+            self._source_call("bind_memory", {**named, "dry_run": True, "plan_output": str(plan)})
+        )
+        saved_plan = plan.read_bytes()
+        fingerprint = preview["fingerprint"]
+        assert isinstance(fingerprint, str)
+        missing = str(fixture.root / "no-such-packet.json")
+        bad_packet = fixture.root / "invalid-packet.json"
+        packet = SourceHostTests._memory_packet(ref)
+        packet["claims"] = "not a collection"
+        source_files.write_bytes(bad_packet, encode(packet))
+        cases: tuple[tuple[JsonObject, list[str], str], ...] = (
+            (
+                {"dry_run": True, "input": str(bad_packet)},
+                ["--dry-run", "--input", str(bad_packet)],
+                "invalid_request",
+            ),
+            (
+                {"expect_fingerprint": fingerprint, "expect_plan_file": missing},
+                ["--expect-fingerprint", fingerprint, "--expect-plan-file", missing],
+                "source_unavailable",
+            ),
+            ({}, [], "review_required"),
+            (
+                {"expect_fingerprint": fingerprint},
+                ["--expect-fingerprint", fingerprint],
+                "review_required",
+            ),
+            (
+                {"expect_fingerprint": "stale", "expect_plan_file": str(plan)},
+                ["--expect-fingerprint", "stale", "--expect-plan-file", str(plan)],
+                "review_required",
+            ),
+            (
+                {"dry_run": True, "expect_watermark": 123456},
+                ["--dry-run", "--expect-watermark", "123456"],
+                "review_required",
+            ),
+            (
+                {"dry_run": True, "plan_output": str(plan)},
+                ["--dry-run", "--plan-output", str(plan)],
+                "source_unavailable",
+            ),
+            (
+                {"dry_run": True, "input": missing},
+                ["--dry-run", "--input", missing],
+                "source_unavailable",
+            ),
+            (
+                {"dry_run": True, "producer_agent_id": "another_agent"},
+                ["--dry-run", "--producer-agent-id", "another_agent"],
+                "scope_denied",
+            ),
+            ({"dry_run": True, "handoff": True}, ["--dry-run", "--handoff"], "invalid_request"),
+            (
+                {"handoff": True, "handoff_prompt_id": "invalid prompt"},
+                ["--handoff", "--handoff-prompt-id", "invalid prompt"],
+                "invalid_request",
+            ),
+            (
+                {"dry_run": True, "based_on_watermark": 123456},
+                ["--dry-run", "--based-on-watermark", "123456"],
+                "invalid_request",
+            ),
+            (
+                {"dry_run": True, "input": missing, "source_subscription_id": "unselected"},
+                ["--dry-run", "--input", missing, "--source-subscription-id", "unselected"],
+                "scope_denied",
+            ),
+            (
+                {"dry_run": True, "input": "no\x00file"},
+                ["--dry-run", "--input", "no\x00file"],
+                "invalid_request",
+            ),
+        )
+        for changes, extra_flags, status in cases:
+            forms: tuple[JsonObject, JsonObject] = (
+                {**named, **changes},
+                {"argv": [*flags, *extra_flags]},
+            )
+            for form in forms:
+                with self.subTest(changes=changes, argv="argv" in form):
+                    result = self._source_call("bind_memory", form)
+                    self.assertIs(result["isError"], True)
+                    self.assertEqual(result["structuredContent"], {"status": status})
+                    self.assertNotIn(str(fixture.root), str(result["content"]))
+        with mock.patch.object(
+            graph_cli, "_write_plan_file", side_effect=OSError("private detail")
+        ):
+            result = self._source_call(
+                "bind_memory", {**named, "dry_run": True, "plan_output": str(plan)}
+            )
+            self.assertEqual(result["structuredContent"], {"status": "source_unavailable"})
+            self.assertNotIn("private detail", str(result["content"]))
+        unexpected = ValueError("unexpected backend failure")
+        with mock.patch.object(graph_cli, "handle_v4_command", side_effect=unexpected):
+            with self.assertRaises(ValueError) as caught:
+                self._source_server._operation("capture", {**named, "dry_run": True}, SourceTurn())
+        self.assertIs(caught.exception, unexpected)
+        self.assertEqual(plan.read_bytes(), saved_plan)
+        with v4.open_store(fixture.store, readonly=True) as store:
+            self.assertEqual(store.current_claims(("approval",)), [])
+
+    def test_bind_memory_named_and_argv_match_graph_preview_and_reviewed_apply(self) -> None:
+        import knowledge_graph_v4 as v4
+        from tedd_knowledge_graph import handoff_receipts
+
+        ref, named, flags = self._start_binding_fixture()
+        fixture = self.fixture
+        plan = fixture.root / "plan.json"
         preview = fixture.invoke(
             "capture", *flags, "--dry-run", script=fixture.cli.with_name("knowledge_graph.py")
         )
@@ -1526,19 +1644,6 @@ class SourceIntakeCommandTests(unittest.TestCase):
             call("bind_memory", {**named, "dry_run": True, "plan_output": str(plan)})
         )
         self.assertEqual(reviewed["fingerprint"], preview["fingerprint"])
-        operation = self._source_server._operation
-        with self.assertRaises(V4CLIError):
-            operation("capture", named, SourceTurn())
-        with self.assertRaises(v4.PlanTokenError):
-            operation(
-                "capture", {**named, "expect_fingerprint": reviewed["fingerprint"]}, SourceTurn()
-            )
-        with self.assertRaises(V4CLIError):
-            operation(
-                "capture",
-                {**named, "expect_fingerprint": "stale", "expect_plan_file": str(plan)},
-                SourceTurn(),
-            )
         with v4.open_store(fixture.store, readonly=True) as store:
             self.assertEqual(store.current_claims(("approval",)), [])
         with mock.patch.object(

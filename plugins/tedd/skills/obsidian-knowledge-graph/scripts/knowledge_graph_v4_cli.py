@@ -299,7 +299,10 @@ def _snapshot_private_input(value: str, *, maximum: int) -> CaptureInputSnapshot
         return CaptureInputSnapshot(text, None)
     lexical_path = Path(text).expanduser()
     if is_link_or_reparse_point(lexical_path):
-        raise V4CLIError(f"capture input must be a regular non-symlink file: {lexical_path}")
+        raise V4CLIError(
+            f"capture input must be a regular non-symlink file: {lexical_path}",
+            code="privacy_rejected",
+        )
     path = lexical_path.absolute()
     flags = (
         os.O_RDONLY
@@ -312,13 +315,20 @@ def _snapshot_private_input(value: str, *, maximum: int) -> CaptureInputSnapshot
         descriptor = os.open(lexical_path, flags)
         before = os.fstat(descriptor)
         if not stat.S_ISREG(before.st_mode):
-            raise V4CLIError(f"capture input must be a regular non-symlink file: {path}")
+            raise V4CLIError(
+                f"capture input must be a regular non-symlink file: {path}", code="privacy_rejected"
+            )
         if before.st_size > maximum:
-            raise V4CLIError(f"capture input exceeds {maximum} bytes")
+            raise V4CLIError(f"capture input exceeds {maximum} bytes", code="limit_exceeded")
         if not owner_is_current_user(descriptor):
-            raise V4CLIError("capture input must be owned by the current user")
+            raise V4CLIError(
+                "capture input must be owned by the current user", code="privacy_rejected"
+            )
         if mode_has_any(descriptor, stat.S_IRWXG | stat.S_IRWXO):
-            raise V4CLIError("capture input must not be accessible by group or other users")
+            raise V4CLIError(
+                "capture input must not be accessible by group or other users",
+                code="privacy_rejected",
+            )
         chunks: list[bytes] = []
         remaining = maximum + 1
         while remaining:
@@ -329,22 +339,29 @@ def _snapshot_private_input(value: str, *, maximum: int) -> CaptureInputSnapshot
             remaining -= len(chunk)
         content = b"".join(chunks)
         if len(content) > maximum:
-            raise V4CLIError(f"capture input exceeds {maximum} bytes")
+            raise V4CLIError(f"capture input exceeds {maximum} bytes", code="limit_exceeded")
         after = os.fstat(descriptor)
         stable_fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns")
         if any(getattr(before, field) != getattr(after, field) for field in stable_fields):
-            raise V4CLIError("capture input changed while it was being read")
+            raise V4CLIError(
+                "capture input changed while it was being read", code="source_unavailable"
+            )
         if is_link_or_reparse_point(path):
-            raise V4CLIError(f"capture input must be a regular non-symlink file: {path}")
+            raise V4CLIError(
+                f"capture input must be a regular non-symlink file: {path}", code="privacy_rejected"
+            )
         named = path.stat()
         if (named.st_dev, named.st_ino) != (before.st_dev, before.st_ino):
-            raise V4CLIError("capture input pathname changed while it was being read")
+            raise V4CLIError(
+                "capture input pathname changed while it was being read", code="source_unavailable"
+            )
         return CaptureInputSnapshot(str(path), content)
     except V4CLIError:
         raise
     except OSError as error:
         raise V4CLIError(
-            f"capture input must be a readable regular non-symlink file: {path}"
+            f"capture input must be a readable regular non-symlink file: {path}",
+            code="source_unavailable",
         ) from error
     finally:
         if descriptor is not None:
@@ -361,11 +378,15 @@ def _reject_redirecting_path_components(path: Path, label: str) -> Path:
         raise V4CLIError(f"{label} must not use a drive-relative path")
     current = Path(candidate.anchor)
     if is_link_or_reparse_point(current):
-        raise V4CLIError(f"{label} must not contain symlinks or reparse points")
+        raise V4CLIError(
+            f"{label} must not contain symlinks or reparse points", code="privacy_rejected"
+        )
     for component in candidate.parts[1:]:
         current = current / component
         if is_link_or_reparse_point(current):
-            raise V4CLIError(f"{label} must not contain symlinks or reparse points")
+            raise V4CLIError(
+                f"{label} must not contain symlinks or reparse points", code="privacy_rejected"
+            )
     return Path(os.path.abspath(os.fspath(path)))
 
 
@@ -405,7 +426,9 @@ def _safe_output_path(
         if not force:
             if replacement_supported:
                 raise V4CLIError(f"{label} already exists; pass --force to replace it")
-            raise V4CLIError(f"{label} already exists; choose a new destination")
+            raise V4CLIError(
+                f"{label} already exists; choose a new destination", code="source_unavailable"
+            )
     try:
         path.parent.mkdir(mode=0o700, parents=True)
     except FileExistsError as error:
@@ -415,16 +438,20 @@ def _safe_output_path(
         set_private_path_mode(path.parent, 0o700)
     _reject_redirecting_path_components(lexical_path, label)
     if not owner_is_current_user(path.parent):
-        raise V4CLIError(f"{label} parent must be owned by the current user")
+        raise V4CLIError(
+            f"{label} parent must be owned by the current user", code="privacy_rejected"
+        )
     if mode_has_any(path.parent, stat.S_IWOTH):
-        raise V4CLIError(f"{label} parent must not be world-writable")
+        raise V4CLIError(f"{label} parent must not be world-writable", code="privacy_rejected")
     return path
 
 
 def _require_private_plan_parent(path: Path) -> None:
     """Require the plan's parent directory to belong to the current user with private access."""
     if not owner_is_current_user(path.parent) or mode_has_any(path.parent, 0o077):
-        raise V4CLIError("capture plan requires a private current-user directory")
+        raise V4CLIError(
+            "capture plan requires a private current-user directory", code="privacy_rejected"
+        )
 
 
 def _safe_plan_output(value: str) -> Path:
@@ -450,7 +477,7 @@ def _plan_parent_guard(path: Path) -> Callable[[], None]:
         _require_private_plan_parent(path)
         current = path.parent.stat()
         if (current.st_dev, current.st_ino) != (parent.st_dev, parent.st_ino):
-            raise V4CLIError("capture plan parent changed during I/O")
+            raise V4CLIError("capture plan parent changed during I/O", code="source_unavailable")
 
     return check
 
@@ -481,7 +508,7 @@ def _write_plan_file(value: str, payload: Mapping[str, object]) -> None:
     guard()
     snapshot = _snapshot_plan_input(str(path))
     if snapshot.content != expected:
-        raise V4CLIError("capture plan changed after publication")
+        raise V4CLIError("capture plan changed after publication", code="review_required")
     guard()
 
 
@@ -1171,7 +1198,7 @@ def handle_v4_command(
         command == "handoff" or (command == "capture" and getattr(args, "handoff", False))
     ):
         # Do not even open SQLite: an ordinary read may coordinate through -shm.
-        raise V4CLIError("handoff is disabled in strict no-local-writes mode")
+        raise V4CLIError("handoff is disabled in strict no-local-writes mode", code="scope_denied")
 
     storage = _storage_module()
     services = _command_services(storage)

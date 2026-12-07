@@ -9,6 +9,10 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- `bind_memory` now tells named and flag-array callers when to run a new preview,
+  fix the capture request, or check access to a packet or plan file. Source and
+  graph refusals keep private paths, plan tokens, and diagnostic details out of replies.
+
 - Link a memory to an archived source with `bind_memory`. Named calls require the
   packet path, six provenance fields and the two source scope fields. An incomplete
   named call returns `invalid_request` in an active turn. Existing `argv` calls
