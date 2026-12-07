@@ -1283,6 +1283,20 @@ class SourceIntakeCommandTests(unittest.TestCase):
                     {"status": "invalid_request"},
                 )
 
+    @staticmethod
+    def _binding_inputs(packet: str = "packet.json") -> JsonObject:
+        return {
+            "input": packet,
+            "consumer_id": "consumer",
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+            "discovery_kind": "verification",
+            "based_on_watermark": 1,
+            "source_subscription_id": "subscription",
+            "source_subject_id": ["entity_task"],
+        }
+
     def test_bind_memory_advertises_graph_capture_fields_and_flag_alternative(self) -> None:
         import knowledge_graph
 
@@ -1295,13 +1309,25 @@ class SourceIntakeCommandTests(unittest.TestCase):
         actions = {
             a.dest: a
             for a in commands.choices["capture"]._actions
-            if a.dest not in {"help", "store"}
+            if a.dest
+            not in {"help", "store", "mode", "project", "expect_plan_token", "expect_absent"}
         }
         self.assertEqual(props.keys(), actions.keys() | {"argv"})
         self.assertIs(schema["additionalProperties"], False)
         alternatives = schema["oneOf"]
         assert isinstance(alternatives, list)
-        self.assertIn({"required": ["input"], "not": {"required": ["argv"]}}, alternatives)
+        (named,) = [
+            alt
+            for alt in alternatives
+            if isinstance(alt, dict) and alt.get("not") == {"required": ["argv"]}
+        ]
+        required = named["required"]
+        assert isinstance(required, list)
+        self.assertCountEqual(required, self._binding_inputs())
+        for key in self._binding_inputs():
+            field = props[key]
+            assert isinstance(field, dict)
+            self.assertTrue(field.get("description"), key)
         self.assertIn({"required": ["argv"], "maxProperties": 1}, alternatives)
         assert isinstance(props["argv"], dict)
         self.assertIs(props["argv"]["deprecated"], True)
@@ -1309,19 +1335,32 @@ class SourceIntakeCommandTests(unittest.TestCase):
             path = props[name]
             assert isinstance(path, dict)
             self.assertEqual((path["minLength"], path["maxLength"]), (1, 4096))
+            self.assertEqual(path["pattern"], r"^[^\u0000]+$")
         for name, action in actions.items():
             field = props[name]
             assert isinstance(field, dict)
             with self.subTest(field=name):
                 if isinstance(action, argparse._AppendAction):
                     self.assertEqual(field["type"], "array")
-                    self.assertEqual(field["items"], {"type": "string", "maxLength": 8192})
+                    items = field["items"]
+                    assert isinstance(items, dict)
+                    self.assertEqual((items["type"], items["maxLength"]), ("string", 8192))
+                    if name == "source_subject_id":
+                        self.assertEqual(field["minItems"], 1)
                     self.assertEqual(field["maxItems"], 64)
                 elif isinstance(action, argparse._StoreTrueAction):
                     self.assertEqual(field["type"], "boolean")
                     self.assertIs(field["default"], action.default)
                 else:
                     self.assertEqual(field["type"], "integer" if action.type is int else "string")
+                if field["type"] == "string" and name not in {
+                    "input",
+                    "plan_output",
+                    "expect_plan_file",
+                }:
+                    self.assertEqual(field["maxLength"], 8192)
+                if name == "based_on_watermark":
+                    self.assertEqual(field["minimum"], 0)
                 if action.choices:
                     choices = field["enum"]
                     assert isinstance(choices, list)
@@ -1330,37 +1369,44 @@ class SourceIntakeCommandTests(unittest.TestCase):
     def test_bind_memory_defaults_and_option_values_match_the_cli_parser(self) -> None:
         ops = SourceOperations(self.fixture.config)
         turn = SourceTurn()
-        minimal: JsonObject = {"input": "packet.json"}
+        minimal = self._binding_inputs()
+        required_flags = [
+            "--input=packet.json",
+            "--consumer-id=consumer",
+            "--producer-agent-id=agent",
+            "--task-id=task",
+            "--producer-run-id=run",
+            "--discovery-kind=verification",
+            "--based-on-watermark=1",
+            "--source-subscription-id=subscription",
+            "--source-subject-id=entity_task",
+        ]
         populated: JsonObject = {
             **minimal,
-            "dry_run": True,
-            "handoff": False,
+            "dry_run": False,
+            "handoff": True,
+            "handoff_prompt_id": "prompt_binding",
             "expect_watermark": 0,
             "allow_replace": True,
             "allow_redirect": True,
-            "project": True,
             "expect_revision": ["claim_a=1", "claim_b=2"],
-            "expect_absent": ["--dry-run", "other"],
             "parent_task_id": "--project",
             "source_subject_id": ["entity_task", "entity_other"],
         }
         for fields, flags in (
-            (minimal, ["--input", "packet.json"]),
+            (minimal, required_flags),
             (
                 populated,
                 [
-                    "--input=packet.json",
-                    "--dry-run",
+                    *required_flags,
+                    "--handoff",
+                    "--handoff-prompt-id=prompt_binding",
                     "--expect-watermark=0",
                     "--allow-replace",
                     "--allow-redirect",
-                    "--project",
                     "--expect-revision=claim_a=1",
                     "--expect-revision=claim_b=2",
-                    "--expect-absent=--dry-run",
-                    "--expect-absent=other",
                     "--parent-task-id=--project",
-                    "--source-subject-id=entity_task",
                     "--source-subject-id=entity_other",
                 ],
             ),
@@ -1372,37 +1418,50 @@ class SourceIntakeCommandTests(unittest.TestCase):
 
     def test_bind_memory_rejects_malformed_named_calls(self) -> None:
         self._start_source_endpoint()
-        malformed: tuple[JsonObject, ...] = (
-            {},
+        valid = self._binding_inputs()
+        for key in valid:
+            with self.subTest(missing=key):
+                arguments = {k: v for k, v in valid.items() if k != key}
+                reply = self._source_call("bind_memory", arguments)
+                self.assertEqual(reply["structuredContent"], {"status": "invalid_request"})
+        invalid_fields: tuple[JsonObject, ...] = (
             {"input": ""},
             {"input": "packet\x00.json"},
-            {"input": "-", "plan_output": ""},
-            {"input": "-", "expect_plan_file": "plan\x00.json"},
             {"input": None},
             {"input": "x" * 4097},
-            {"input": "-", "consumer_id": "x" * 8193},
-            {"consumer_id": "consumer"},
-            {"input": "-", "expect_watermark": True},
-            {"input": "-", "based_on_watermark": "1"},
-            {"input": "-", "source_subject_id": "entity_task"},
-            {"input": "-", "expect_absent": [1]},
-            {"input": "-", "expect_revision": ["x"] * 65},
-            {"input": "-", "allow_replace": 1},
-            {"input": "-", "mode": "unknown"},
-            {"input": "-", "authority_ceiling": "unknown"},
-            {"input": "-", "discovery_kind": "unknown"},
-            {"input": "-", "store": "elsewhere"},
-            {"input": "-", "config": "elsewhere"},
-            {"input": "-", "argv": []},
-            {"input": "-", "reader_python": "elsewhere"},
+            {"plan_output": ""},
+            {"expect_plan_file": "plan\x00.json"},
+            {"consumer_id": "x" * 8193},
+            {"consumer_id": 7},
+            {"task_id": ""},
+            {"expect_watermark": True},
+            {"based_on_watermark": "1"},
+            {"based_on_watermark": -1},
+            {"source_subject_id": "entity_task"},
+            {"source_subject_id": []},
+            {"source_subject_id": [""]},
+            {"expect_revision": ["x"] * 65},
+            {"expect_revision": [1]},
+            {"allow_replace": 1},
+            {"authority_ceiling": "unknown"},
+            {"discovery_kind": "unknown"},
+            {"mode": "review_safe"},
+            {"project": False},
+            {"expect_absent": []},
+            {"expect_plan_token": "synthetic"},
+            {"store": "elsewhere"},
+            {"config": "elsewhere"},
+            {"argv": []},
+            {"reader_python": "elsewhere"},
         )
-        for arguments in malformed:
-            with self.subTest(keys=tuple(arguments)):
-                reply = self._source_call("bind_memory", arguments)
+        for override in invalid_fields:
+            with self.subTest(override=override):
+                reply = self._source_call("bind_memory", {**valid, **override})
                 self.assertEqual(reply["structuredContent"], {"status": "invalid_request"})
 
     def test_bind_memory_named_and_argv_match_graph_preview_and_reviewed_apply(self) -> None:
         import knowledge_graph_v4 as v4
+        from tedd_knowledge_graph import handoff_receipts
         from tedd_knowledge_graph.v4_cli_contracts import V4CLIError
 
         from tests.knowledge_graph.test_source_host import SourceHostTests
@@ -1417,15 +1476,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
         packet_path, plan = fixture.root / "packet.json", fixture.root / "plan.json"
         source_files.write_bytes(packet_path, encode(packet))
         named: JsonObject = {
-            "input": str(packet_path),
-            "consumer_id": "consumer",
-            "producer_agent_id": "agent",
-            "task_id": "task",
-            "producer_run_id": "run",
-            "discovery_kind": "verification",
-            "based_on_watermark": 1,
-            "source_subscription_id": "subscription",
-            "source_subject_id": ["entity_task"],
+            **self._binding_inputs(str(packet_path)),
             "authority_ceiling": "validated_structured_candidate",
         }
         flags = [
@@ -1446,7 +1497,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
         )
         call, content = self._source_call, self._source_content
         previews: tuple[JsonObject, ...] = (
-            {"argv": [*flags, "--dry-run"]},
+            {"argv": [*flags, "--dry-run", "--mode", "review_safe"]},
             {**named, "dry_run": True},
         )
         for form in previews:
@@ -1455,7 +1506,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
         denied: tuple[JsonObject, ...] = (
             {**named, "dry_run": True, "source_subject_id": ["entity_task", "another_task"]},
             {"argv": [*flags, "--dry-run", "--source-subject-id", "another_task"]},
-            {**named, "dry_run": True, "mode": "operator_full"},
+            {"argv": [*flags, "--dry-run", "--mode", "operator_full"]},
             {**named, "dry_run": True, "input": "-"},
             {**named, "dry_run": True, "source_subscription_id": "unselected"},
         )
@@ -1490,16 +1541,25 @@ class SourceIntakeCommandTests(unittest.TestCase):
             )
         with v4.open_store(fixture.store, readonly=True) as store:
             self.assertEqual(store.current_claims(("approval",)), [])
-        applied = content(
-            call(
-                "bind_memory",
-                {
-                    **named,
-                    "expect_fingerprint": reviewed["fingerprint"],
-                    "expect_plan_file": str(plan),
-                },
+        with mock.patch.object(
+            handoff_receipts, "handoff_directory", return_value=fixture.root / "handoffs"
+        ):
+            applied = content(
+                call(
+                    "bind_memory",
+                    {
+                        **named,
+                        "expect_fingerprint": reviewed["fingerprint"],
+                        "expect_plan_file": str(plan),
+                        "handoff": True,
+                        "handoff_prompt_id": "prompt_binding",
+                    },
+                )
             )
-        )
+        receipt = applied["handoff_receipt"]
+        assert isinstance(receipt, dict)
+        self.assertEqual(receipt["status"], "verified")
+        self.assertEqual(receipt["prompt_id"], "prompt_binding")
         self.assertEqual((applied["status"], applied["stage"]), ("captured", "bound"))
         with v4.open_store(fixture.store, readonly=True) as store:
             (claim,) = store.current_claims(("approval",))

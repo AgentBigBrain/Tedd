@@ -18,7 +18,7 @@ from typing import cast
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from .source_bind_memory import bind_memory_fields
+from .source_bind_memory import BIND_MEMORY_REQUIRED, bind_memory_fields
 from .source_contracts import (
     COLLECTION_STATES,
     DEFAULT_INSPECT_CHARS,
@@ -527,7 +527,7 @@ _IMAGE_FIELDS: JsonObject = {
     "image_view": {**_IMAGE_VIEW, "default": "presentation"},
 }
 _NAMED_SCHEMAS = {
-    "bind_memory": _command_schema(bind_memory_fields(), ("input",)),
+    "bind_memory": _command_schema(bind_memory_fields(), tuple(BIND_MEMORY_REQUIRED)),
     "capture_google": _scoped_schema(
         {
             "metadata": {

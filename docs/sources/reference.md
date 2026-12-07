@@ -272,18 +272,27 @@ or a page outside this range returns `invalid_request`. A valid page number beyo
 the end of the document returns `source_unavailable` on the conversion route.
 
 To link a memory to an archived source, call `bind_memory`<!-- mcp:source --> with the
-private packet path in `input`<!-- mcp:source.bind_memory -->. The packet cites the
-exact archived source URI. Include the consumer, producer, task, run, discovery kind,
-and read watermark from your graph capture, plus `source_subscription_id`<!-- mcp:source.bind_memory -->
-and the authorized subjects in `source_subject_id`<!-- mcp:source.bind_memory -->.
+following nine required fields. The packet must cite the exact archived source URI.
+
+| Field | What to send |
+| --- | --- |
+| `input`<!-- mcp:source.bind_memory --> | Path to the private graph capture packet. |
+| `consumer_id`<!-- mcp:source.bind_memory --> | The task's registered graph consumer. |
+| `producer_agent_id`<!-- mcp:source.bind_memory --> | The agent instance registered for that consumer. |
+| `task_id`<!-- mcp:source.bind_memory --> | The task registered for that consumer. |
+| `producer_run_id`<!-- mcp:source.bind_memory --> | The run that produced the capture. |
+| `discovery_kind`<!-- mcp:source.bind_memory --> | The kind of discovery, such as `verification` or `decision`. |
+| `based_on_watermark`<!-- mcp:source.bind_memory --> | The graph watermark the producer read before preparing the packet. |
+| `source_subscription_id`<!-- mcp:source.bind_memory --> | The active subscription that grants access to the source. |
+| `source_subject_id`<!-- mcp:source.bind_memory --> | A nonempty array containing the exact entity IDs in that subscription's scope. |
 
 For a preview, set `dry_run`<!-- mcp:source.bind_memory --> to true and give
 `plan_output`<!-- mcp:source.bind_memory --> a new private file path. Review the
-proposed changes. To apply them, send the same packet and scope with the returned
-`expect_fingerprint`<!-- mcp:source.bind_memory --> and the signed plan's path
-in `expect_plan_file`<!-- mcp:source.bind_memory -->. Omit the two preview fields.
-The default mode is `review_safe`. Both forms require a file for the packet.
-On an older endpoint, send the graph capture flags in the single flag array.
+proposed changes. To apply them, send the same packet and scope, pass the returned
+`fingerprint` as `expect_fingerprint`<!-- mcp:source.bind_memory -->, and put the
+signed plan's path in `expect_plan_file`<!-- mcp:source.bind_memory -->. Omit the two
+preview fields. The endpoint uses `review_safe` mode. Existing callers can still
+send the graph capture flags in `argv`<!-- mcp:source.bind_memory --> alone.
 
 Configuration and helper executables are fixed
 by the host. `acknowledge_review`<!-- mcp:source --> instead takes a
