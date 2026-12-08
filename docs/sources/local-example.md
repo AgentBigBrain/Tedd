@@ -249,6 +249,7 @@ Both tools also accept the operation flags in `argv`<!-- mcp:source.inspect,chec
 For `intake_file`<!-- mcp:source -->, use the
 [named file intake example](setup.md#first-local-source) or send the flags in
 `argv`<!-- mcp:source.intake_file -->. For `bind_memory`<!-- mcp:source -->,
-send the graph capture flags in `argv`<!-- mcp:source.bind_memory -->.
+use the [named preview and apply fields](reference.md#commands-and-tools) or send
+these graph capture flags in `argv`<!-- mcp:source.bind_memory -->.
 Leave out the CLI subcommand and `--config` in each flag array.
 Provider-checked Google evidence requires the endpoint's provider session.

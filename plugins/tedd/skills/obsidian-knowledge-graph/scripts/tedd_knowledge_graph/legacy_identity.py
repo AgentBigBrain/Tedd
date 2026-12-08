@@ -20,6 +20,7 @@ from __future__ import annotations
 import unicodedata
 from collections.abc import Iterable
 
+from . import CapturePacketError
 from .legacy_mutation_contracts import (
     IdentityDependencies,
     JsonObject,
@@ -220,7 +221,7 @@ class LegacyIdentityService:
         entity_type = self.dependencies.normalize_key(raw.get("type")) or "thing"
         namespace = self.dependencies.normalize_key(raw.get("namespace")) or "global"
         if not name:
-            raise ValueError("Entity name is required")
+            raise CapturePacketError("Entity name is required")
         if entity_type in self.dependencies.scoped_entity_types and namespace == "global":
             raise ValueError(
                 f"Entity type {entity_type!r} requires a stable namespace, such as the client or site ID"

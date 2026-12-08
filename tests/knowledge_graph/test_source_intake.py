@@ -24,6 +24,7 @@ from tedd_knowledge_graph.source_contracts import (
     SourceArchiveError,
     SourceDetails,
     SourceMetadata,
+    SourceRef,
     SourceScope,
     decode_metadata,
     digest,
@@ -592,7 +593,9 @@ class SourceIntakeCommandTests(unittest.TestCase):
             {"session_id": "thread", "turn_id": turn_id}, {"threadId": "thread"}
         )
 
-    def _source_call(self, name: str, arguments: JsonValue, *, timeout: float = 10) -> JsonObject:
+    def _source_response(
+        self, name: str, arguments: JsonValue, *, timeout: float = 10
+    ) -> JsonObject:
         metadata = {
             "threadId": "thread",
             "callId": name,
@@ -620,6 +623,10 @@ class SourceIntakeCommandTests(unittest.TestCase):
         response = replies.get(timeout=timeout)
         self.assertTrue(self._source_server._busy.acquire(timeout=5))
         self._source_server._busy.release()
+        return response
+
+    def _source_call(self, name: str, arguments: JsonValue, *, timeout: float = 10) -> JsonObject:
+        response = self._source_response(name, arguments, timeout=timeout)
         self.assertIn("result", response)
         result = response["result"]
         assert isinstance(result, dict)
@@ -1282,6 +1289,466 @@ class SourceIntakeCommandTests(unittest.TestCase):
                     self._source_call("check_memory", args)["structuredContent"],
                     {"status": "invalid_request"},
                 )
+
+    @staticmethod
+    def _binding_inputs(packet: str = "packet.json") -> JsonObject:
+        return {
+            "input": packet,
+            "consumer_id": "consumer",
+            "producer_agent_id": "agent",
+            "task_id": "task",
+            "producer_run_id": "run",
+            "discovery_kind": "verification",
+            "based_on_watermark": 1,
+            "source_subscription_id": "subscription",
+            "source_subject_id": ["entity_task"],
+        }
+
+    def test_bind_memory_advertises_graph_capture_fields_and_flag_alternative(self) -> None:
+        import knowledge_graph
+
+        self._start_source_endpoint()
+        schema = self._tool_schema("bind_memory")
+        props = schema["properties"]
+        assert isinstance(props, dict)
+        parser = knowledge_graph.build_parser()
+        commands = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+        actions = {
+            a.dest: a
+            for a in commands.choices["capture"]._actions
+            if a.dest
+            not in {"help", "store", "mode", "project", "expect_plan_token", "expect_absent"}
+        }
+        self.assertEqual(props.keys(), actions.keys() | {"argv"})
+        self.assertIs(schema["additionalProperties"], False)
+        alternatives = schema["oneOf"]
+        assert isinstance(alternatives, list)
+        (named,) = [
+            alt
+            for alt in alternatives
+            if isinstance(alt, dict) and alt.get("not") == {"required": ["argv"]}
+        ]
+        required = named["required"]
+        assert isinstance(required, list)
+        self.assertCountEqual(required, self._binding_inputs())
+        for key in self._binding_inputs():
+            field = props[key]
+            assert isinstance(field, dict)
+            self.assertTrue(field.get("description"), key)
+        self.assertIn({"required": ["argv"], "maxProperties": 1}, alternatives)
+        assert isinstance(props["argv"], dict)
+        self.assertIs(props["argv"]["deprecated"], True)
+        for name in ("input", "plan_output", "expect_plan_file"):
+            path = props[name]
+            assert isinstance(path, dict)
+            self.assertEqual((path["minLength"], path["maxLength"]), (1, 4096))
+            self.assertEqual(path["pattern"], r"^[^\u0000]+$")
+        for name, action in actions.items():
+            field = props[name]
+            assert isinstance(field, dict)
+            with self.subTest(field=name):
+                if isinstance(action, argparse._AppendAction):
+                    self.assertEqual(field["type"], "array")
+                    items = field["items"]
+                    assert isinstance(items, dict)
+                    self.assertEqual((items["type"], items["maxLength"]), ("string", 8192))
+                    if name == "source_subject_id":
+                        self.assertEqual(field["minItems"], 1)
+                    self.assertEqual(field["maxItems"], 64)
+                elif isinstance(action, argparse._StoreTrueAction):
+                    self.assertEqual(field["type"], "boolean")
+                    self.assertIs(field["default"], action.default)
+                else:
+                    self.assertEqual(field["type"], "integer" if action.type is int else "string")
+                if field["type"] == "string" and name not in {
+                    "input",
+                    "plan_output",
+                    "expect_plan_file",
+                }:
+                    self.assertEqual(field["maxLength"], 8192)
+                if name == "based_on_watermark":
+                    self.assertEqual(field["minimum"], 0)
+                if action.choices:
+                    choices = field["enum"]
+                    assert isinstance(choices, list)
+                    self.assertCountEqual(choices, action.choices)
+
+    def test_bind_memory_defaults_and_option_values_match_the_cli_parser(self) -> None:
+        ops = SourceOperations(self.fixture.config)
+        turn = SourceTurn()
+        minimal = self._binding_inputs()
+        required_flags = [
+            "--input=packet.json",
+            "--consumer-id=consumer",
+            "--producer-agent-id=agent",
+            "--task-id=task",
+            "--producer-run-id=run",
+            "--discovery-kind=verification",
+            "--based-on-watermark=1",
+            "--source-subscription-id=subscription",
+            "--source-subject-id=entity_task",
+        ]
+        populated: JsonObject = {
+            **minimal,
+            "dry_run": False,
+            "handoff": True,
+            "handoff_prompt_id": "prompt_binding",
+            "expect_watermark": 0,
+            "allow_replace": True,
+            "allow_redirect": True,
+            "expect_revision": ["claim_a=1", "claim_b=2"],
+            "parent_task_id": "--project",
+            "source_subject_id": ["entity_task", "entity_other"],
+        }
+        for fields, flags in (
+            (minimal, required_flags),
+            (
+                populated,
+                [
+                    *required_flags,
+                    "--handoff",
+                    "--handoff-prompt-id=prompt_binding",
+                    "--expect-watermark=0",
+                    "--allow-replace",
+                    "--allow-redirect",
+                    "--expect-revision=claim_a=1",
+                    "--expect-revision=claim_b=2",
+                    "--parent-task-id=--project",
+                    "--source-subject-id=entity_other",
+                ],
+            ),
+        ):
+            with self.subTest(fields=tuple(fields)):
+                self.assertEqual(
+                    ops._request("capture", fields, turn), ops._parse("capture", flags)
+                )
+
+    def test_bind_memory_rejects_malformed_named_calls(self) -> None:
+        self._start_source_endpoint()
+        valid = self._binding_inputs()
+        for key in valid:
+            with self.subTest(missing=key):
+                arguments = {k: v for k, v in valid.items() if k != key}
+                reply = self._source_call("bind_memory", arguments)
+                self.assertEqual(reply["structuredContent"], {"status": "invalid_request"})
+        invalid_fields: tuple[JsonObject, ...] = (
+            {"input": ""},
+            {"input": "packet\x00.json"},
+            {"input": None},
+            {"input": "x" * 4097},
+            {"plan_output": ""},
+            {"expect_plan_file": "plan\x00.json"},
+            {"consumer_id": "x" * 8193},
+            {"consumer_id": 7},
+            {"task_id": ""},
+            {"expect_watermark": True},
+            {"based_on_watermark": "1"},
+            {"based_on_watermark": -1},
+            {"source_subject_id": "entity_task"},
+            {"source_subject_id": []},
+            {"source_subject_id": [""]},
+            {"expect_revision": ["x"] * 65},
+            {"expect_revision": [1]},
+            {"allow_replace": 1},
+            {"authority_ceiling": "unknown"},
+            {"discovery_kind": "unknown"},
+            {"mode": "review_safe"},
+            {"project": False},
+            {"expect_absent": []},
+            {"expect_plan_token": "synthetic"},
+            {"store": "elsewhere"},
+            {"config": "elsewhere"},
+            {"argv": []},
+            {"reader_python": "elsewhere"},
+        )
+        for override in invalid_fields:
+            with self.subTest(override=override):
+                reply = self._source_call("bind_memory", {**valid, **override})
+                self.assertEqual(reply["structuredContent"], {"status": "invalid_request"})
+
+    def _start_binding_fixture(self) -> tuple[SourceRef, JsonObject, list[str]]:
+        from tests.knowledge_graph.test_source_host import SourceHostTests
+
+        fixture = self.fixture
+        fixture._capture_chat_fixture()
+        self._start_source_endpoint()
+        sources = fixture.invoke("lookup", *fixture.session)["sources"]
+        assert isinstance(sources, list)
+        ref = parse_source_uri(sources[0]["source_uri"])
+        packet = SourceHostTests._memory_packet(ref)
+        packet_path = fixture.root / "packet.json"
+        source_files.write_bytes(packet_path, encode(packet))
+        named: JsonObject = {
+            **self._binding_inputs(str(packet_path)),
+            "authority_ceiling": "validated_structured_candidate",
+        }
+        flags = [
+            "--input",
+            str(packet_path),
+            "--consumer-id=consumer",
+            "--producer-agent-id=agent",
+            "--task-id=task",
+            "--producer-run-id=run",
+            "--discovery-kind=verification",
+            "--based-on-watermark=1",
+            "--source-subscription-id=subscription",
+            "--source-subject-id=entity_task",
+            "--authority-ceiling=validated_structured_candidate",
+        ]
+        return ref, named, flags
+
+    def test_bind_memory_returns_actionable_capture_refusals(self) -> None:
+        import knowledge_graph_v4 as v4
+        import knowledge_graph_v4_cli as graph_cli
+
+        from tests.knowledge_graph.test_source_host import SourceHostTests
+
+        ref, named, flags = self._start_binding_fixture()
+        fixture = self.fixture
+        plan = fixture.root / "reviewed.json"
+        preview = self._source_content(
+            self._source_call("bind_memory", {**named, "dry_run": True, "plan_output": str(plan)})
+        )
+        saved_plan = plan.read_bytes()
+        fingerprint = preview["fingerprint"]
+        assert isinstance(fingerprint, str)
+        missing = str(fixture.root / "no-such-packet.json")
+        bad_packet = fixture.root / "invalid-packet.json"
+        packet = SourceHostTests._memory_packet(ref)
+        packet["claims"] = "not a collection"
+        source_files.write_bytes(bad_packet, encode(packet))
+        cases: tuple[tuple[JsonObject, list[str], str], ...] = (
+            (
+                {"dry_run": True, "input": str(bad_packet)},
+                ["--dry-run", "--input", str(bad_packet)],
+                "invalid_request",
+            ),
+            (
+                {"expect_fingerprint": fingerprint, "expect_plan_file": missing},
+                ["--expect-fingerprint", fingerprint, "--expect-plan-file", missing],
+                "source_unavailable",
+            ),
+            ({}, [], "review_required"),
+            (
+                {"expect_fingerprint": fingerprint},
+                ["--expect-fingerprint", fingerprint],
+                "review_required",
+            ),
+            (
+                {"expect_fingerprint": "stale", "expect_plan_file": str(plan)},
+                ["--expect-fingerprint", "stale", "--expect-plan-file", str(plan)],
+                "review_required",
+            ),
+            (
+                {"dry_run": True, "expect_watermark": 123456},
+                ["--dry-run", "--expect-watermark", "123456"],
+                "review_required",
+            ),
+            (
+                {"dry_run": True, "plan_output": str(plan)},
+                ["--dry-run", "--plan-output", str(plan)],
+                "source_unavailable",
+            ),
+            (
+                {"dry_run": True, "input": missing},
+                ["--dry-run", "--input", missing],
+                "source_unavailable",
+            ),
+            (
+                {"dry_run": True, "producer_agent_id": "another_agent"},
+                ["--dry-run", "--producer-agent-id", "another_agent"],
+                "scope_denied",
+            ),
+            ({"dry_run": True, "handoff": True}, ["--dry-run", "--handoff"], "invalid_request"),
+            (
+                {"handoff": True, "handoff_prompt_id": "invalid prompt"},
+                ["--handoff", "--handoff-prompt-id", "invalid prompt"],
+                "invalid_request",
+            ),
+            (
+                {"dry_run": True, "based_on_watermark": 123456},
+                ["--dry-run", "--based-on-watermark", "123456"],
+                "invalid_request",
+            ),
+            (
+                {"dry_run": True, "input": missing, "source_subscription_id": "unselected"},
+                ["--dry-run", "--input", missing, "--source-subscription-id", "unselected"],
+                "scope_denied",
+            ),
+            (
+                {"dry_run": True, "input": "no\x00file"},
+                ["--dry-run", "--input", "no\x00file"],
+                "invalid_request",
+            ),
+        )
+        for changes, extra_flags, status in cases:
+            forms: tuple[JsonObject, JsonObject] = (
+                {**named, **changes},
+                {"argv": [*flags, *extra_flags]},
+            )
+            for form in forms:
+                with self.subTest(changes=changes, argv="argv" in form):
+                    result = self._source_call("bind_memory", form)
+                    self.assertIs(result["isError"], True)
+                    self.assertEqual(result["structuredContent"], {"status": status})
+                    self.assertNotIn(str(fixture.root), str(result["content"]))
+        result = self._source_call(
+            "bind_memory",
+            {"argv": [*flags, "--dry-run", "--store", str(fixture.root / "other.sqlite3")]},
+        )
+        self.assertEqual(result["structuredContent"], {"status": "invalid_request"})
+        with mock.patch.object(
+            graph_cli, "_write_plan_file", side_effect=OSError("private detail")
+        ):
+            result = self._source_call(
+                "bind_memory", {**named, "dry_run": True, "plan_output": str(plan)}
+            )
+            self.assertEqual(result["structuredContent"], {"status": "source_unavailable"})
+            self.assertNotIn("private detail", str(result["content"]))
+        unexpected = ValueError("unexpected backend failure")
+        with mock.patch.object(graph_cli, "handle_v4_command", side_effect=unexpected):
+            with self.assertRaises(ValueError) as caught:
+                self._source_server._operation("capture", {**named, "dry_run": True}, SourceTurn())
+        self.assertIs(caught.exception, unexpected)
+        self.assertEqual(plan.read_bytes(), saved_plan)
+        with v4.open_store(fixture.store, readonly=True) as store:
+            self.assertEqual(store.current_claims(("approval",)), [])
+
+    def test_bind_memory_rejects_unnamed_packet_records_before_saving(self) -> None:
+        import knowledge_graph_v4 as v4
+
+        from tests.knowledge_graph.test_source_host import SourceHostTests
+
+        ref, named, flags = self._start_binding_fixture()
+        packet_path = self.fixture.root / "packet.json"
+        forms: tuple[JsonObject, ...] = (
+            {**named, "dry_run": True},
+            {"argv": [*flags, "--dry-run"]},
+        )
+        with v4.open_store(self.fixture.store, readonly=True) as store:
+            initial_watermark = store.watermark
+        for collection, record in (
+            (
+                "claims",
+                {"surface_id": "approval", "value": "Approved", "subject_refs": ["entity_task"]},
+            ),
+            ("entities", {"ref": "new_project", "type": "project"}),
+            ("observations", {"value": "Approved", "entity_refs": ["entity_task"]}),
+        ):
+            packet = SourceHostTests._memory_packet(ref)
+            packet[collection] = [record]
+            source_files.write_bytes(packet_path, encode(packet), overwrite=True)
+            for form in forms:
+                with self.subTest(collection=collection, argv="argv" in form):
+                    result = self._source_call("bind_memory", form)
+                    self.assertEqual(result["structuredContent"], {"status": "invalid_request"})
+                    self.assertIs(result["isError"], True)
+        with v4.open_store(self.fixture.store, readonly=True) as store:
+            self.assertEqual(store.watermark, initial_watermark)
+
+    def test_bind_memory_reply_failure_after_apply_keeps_one_committed_claim(self) -> None:
+        import knowledge_graph_v4 as v4
+        import knowledge_graph_v4_integration as integration
+
+        _, named, flags = self._start_binding_fixture()
+        plan = str(self.fixture.root / "signed.json")
+        preview = self._source_content(
+            self._source_call("bind_memory", {**named, "dry_run": True, "plan_output": plan})
+        )
+        fingerprint = preview["fingerprint"]
+        assert isinstance(fingerprint, str)
+        with mock.patch.object(
+            integration, "sanitize_review_safe_value", side_effect=RuntimeError("private detail")
+        ):
+            response = self._source_response(
+                "bind_memory",
+                {**named, "expect_plan_file": plan, "expect_fingerprint": fingerprint},
+            )
+        with v4.open_store(self.fixture.store, readonly=True) as store:
+            self.assertEqual(len(store.current_claims(("approval",))), 1)
+            committed = store.watermark
+        error = response.get("error")
+        self.assertIsInstance(error, dict, response)
+        assert isinstance(error, dict)
+        self.assertEqual(error["code"], -32603)
+        self.assertNotIn("private detail", str(response))
+        replay = self._source_call(
+            "bind_memory",
+            {"argv": [*flags, "--expect-plan-file", plan, "--expect-fingerprint", fingerprint]},
+        )
+        self.assertEqual(self._source_content(replay)["status"], "duplicate")
+        with v4.open_store(self.fixture.store, readonly=True) as store:
+            self.assertEqual(store.watermark, committed)
+
+    def test_bind_memory_named_and_argv_match_graph_preview_and_reviewed_apply(self) -> None:
+        import knowledge_graph_v4 as v4
+        from tedd_knowledge_graph import handoff_receipts
+
+        ref, named, flags = self._start_binding_fixture()
+        fixture = self.fixture
+        plan = fixture.root / "plan.json"
+        preview = fixture.invoke(
+            "capture", *flags, "--dry-run", script=fixture.cli.with_name("knowledge_graph.py")
+        )
+        call, content = self._source_call, self._source_content
+        previews: tuple[JsonObject, ...] = (
+            {"argv": [*flags, "--dry-run", "--mode", "review_safe"]},
+            {**named, "dry_run": True},
+        )
+        for form in previews:
+            with self.subTest(preview=tuple(form)):
+                self.assertEqual(content(call("bind_memory", form)), preview)
+        denied: tuple[JsonObject, ...] = (
+            {**named, "dry_run": True, "source_subject_id": ["entity_task", "another_task"]},
+            {"argv": [*flags, "--dry-run", "--source-subject-id", "another_task"]},
+            {"argv": [*flags, "--dry-run", "--mode", "operator_full"]},
+            {**named, "dry_run": True, "input": "-"},
+            {**named, "dry_run": True, "source_subscription_id": "unselected"},
+        )
+        for arguments in denied:
+            with self.subTest(denied=arguments):
+                result = call("bind_memory", arguments)
+                self.assertEqual(result["structuredContent"], {"status": "scope_denied"})
+        manifest = next(fixture.archive_root.rglob(ref.manifest_sha256))
+        original = manifest.read_bytes()
+        source_files.write_bytes(manifest, b"damaged synthetic manifest", overwrite=True)
+        for form in previews:
+            with self.subTest(damaged_manifest=tuple(form)):
+                refused = call("bind_memory", form)
+                self.assertEqual(refused["structuredContent"], {"status": "source_corrupt"})
+        source_files.write_bytes(manifest, original, overwrite=True)
+        reviewed = content(
+            call("bind_memory", {**named, "dry_run": True, "plan_output": str(plan)})
+        )
+        self.assertEqual(reviewed["fingerprint"], preview["fingerprint"])
+        with v4.open_store(fixture.store, readonly=True) as store:
+            self.assertEqual(store.current_claims(("approval",)), [])
+        with mock.patch.object(
+            handoff_receipts, "handoff_directory", return_value=fixture.root / "handoffs"
+        ):
+            applied = content(
+                call(
+                    "bind_memory",
+                    {
+                        **named,
+                        "expect_fingerprint": reviewed["fingerprint"],
+                        "expect_plan_file": str(plan),
+                        "handoff": True,
+                        "handoff_prompt_id": "prompt_binding",
+                    },
+                )
+            )
+        receipt = applied["handoff_receipt"]
+        assert isinstance(receipt, dict)
+        self.assertEqual(receipt["status"], "verified")
+        self.assertEqual(receipt["prompt_id"], "prompt_binding")
+        self.assertEqual((applied["status"], applied["stage"]), ("captured", "bound"))
+        with v4.open_store(fixture.store, readonly=True) as store:
+            (claim,) = store.current_claims(("approval",))
+        self.assertEqual(
+            applied["bound_memories"],
+            [{"stage": "bound", "ref": asdict(ref), "memory_id": claim["record_id"]}],
+        )
 
     def test_memory_tools_report_malformed_arguments_as_invalid_requests(self) -> None:
         self._start_source_endpoint()
@@ -4361,6 +4828,7 @@ class SourceIntakeCommandTests(unittest.TestCase):
                     self.assertEqual(field["items"], {"type": "string", "maxLength": 8192})
                 elif isinstance(action, argparse._StoreTrueAction):
                     self.assertEqual(field["type"], "boolean")
+                    self.assertIs(field["default"], action.default)
                 else:
                     self.assertEqual(field["type"], "integer" if action.type is int else "string")
                 if name in ("subject_id", "argv"):

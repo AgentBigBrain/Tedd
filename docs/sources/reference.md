@@ -271,6 +271,39 @@ The host supplies the Office reader and returns the page as a PNG. An invalid UR
 or a page outside this range returns `invalid_request`. A valid page number beyond
 the end of the document returns `source_unavailable` on the conversion route.
 
+To link a memory to an archived source, call `bind_memory`<!-- mcp:source --> with the
+following nine required fields. The packet must cite the exact archived source URI.
+
+| Field | What to send |
+| --- | --- |
+| `input`<!-- mcp:source.bind_memory --> | Path to the private graph capture packet. |
+| `consumer_id`<!-- mcp:source.bind_memory --> | The task's registered graph consumer. |
+| `producer_agent_id`<!-- mcp:source.bind_memory --> | The agent instance registered for that consumer. |
+| `task_id`<!-- mcp:source.bind_memory --> | The task registered for that consumer. |
+| `producer_run_id`<!-- mcp:source.bind_memory --> | The run that produced the capture. |
+| `discovery_kind`<!-- mcp:source.bind_memory --> | The kind of discovery, such as `verification` or `decision`. |
+| `based_on_watermark`<!-- mcp:source.bind_memory --> | The graph watermark the producer read before preparing the packet. |
+| `source_subscription_id`<!-- mcp:source.bind_memory --> | The active subscription that grants access to the source. |
+| `source_subject_id`<!-- mcp:source.bind_memory --> | A nonempty array containing the exact entity IDs in that subscription's scope. |
+
+For a preview, set `dry_run`<!-- mcp:source.bind_memory --> to true and give
+`plan_output`<!-- mcp:source.bind_memory --> a new private file path. Review the
+proposed changes. To apply them, send the same packet and scope, pass the returned
+`fingerprint` as `expect_fingerprint`<!-- mcp:source.bind_memory -->, and put the
+signed plan's path in `expect_plan_file`<!-- mcp:source.bind_memory -->. Omit the two
+preview fields. The endpoint uses `review_safe` mode. Existing callers can still
+send the graph capture flags in `argv`<!-- mcp:source.bind_memory --> alone.
+
+If the tool returns `review_required`, refresh the task's graph context, preview the
+packet again, and review the new plan before applying it. For `invalid_request`,
+check the capture fields and the records in the packet. For `source_unavailable`,
+check the packet and signed plan paths. A preview needs a **new** plan output
+filename in a private directory. Keep any existing plan file intact. A
+`scope_denied` response means the task lacks access to perform the binding.
+
+If an apply reports an I/O or internal error, check whether the memory was saved.
+Replaying the same reviewed packet and plan returns `duplicate` if it already committed.
+
 Configuration and helper executables are fixed
 by the host. `acknowledge_review`<!-- mcp:source --> instead takes a
 `review_id`<!-- mcp:source.acknowledge_review -->; `disconnect_google`<!-- mcp:source --> and `reconnect_google`<!-- mcp:source --> take empty objects and
@@ -327,6 +360,7 @@ gives each result in plain words; the tables below add the next action.
 | `duplicate` | Exact evidence already exists; use the returned receipt |
 | `partial` | Inspect individual export receipts: earlier files may have committed |
 | `capture_incomplete` | Check the [operation that returned it](#when-an-operation-returns-capture_incomplete) before retrying. |
+| `review_required` | Refresh the task context, preview the packet again, and apply using the new reviewed plan and fingerprint. |
 | `scope_denied` | Scope or authority does not permit the operation; do not widen it to retry |
 | `privacy_rejected` | A private file, directory or source fails its privacy checks; correct only the intended approved input or work-file setup |
 | `capability_unavailable` | The operation needs a host tool or connection that is missing, unconfigured or unqualified |

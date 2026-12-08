@@ -18,7 +18,9 @@ from functools import partial
 from pathlib import Path
 from typing import cast
 
-from tedd_knowledge_graph.source_authority import AccessDecision
+from tedd_knowledge_graph import CapturePacketError
+from tedd_knowledge_graph.source_authority import AccessDecision, authorized_scope
+from tedd_knowledge_graph.source_bind_memory import bind_memory_flags
 from tedd_knowledge_graph.source_contracts import (
     MANIFEST_BYTES,
     SourceArchiveError,
@@ -52,7 +54,12 @@ from tedd_knowledge_graph.source_reader_contracts import SourceReader
 from tedd_knowledge_graph.source_reader_host import ReaderCoordinator
 from tedd_knowledge_graph.source_reader_runtime import load_mac_runtime_binding
 from tedd_knowledge_graph.source_review import ReviewRendering, SourceProgress
-from tedd_knowledge_graph.v4_application_contracts import GraphReadSession, JsonObject
+from tedd_knowledge_graph.v4_application_contracts import (
+    GraphReadScope,
+    GraphReadSession,
+    JsonObject,
+    ReadScopeKind,
+)
 from tedd_knowledge_graph.v4_mcp_contracts import MAX_RESPONSE_BYTES
 from tedd_knowledge_graph.v4_mcp_stdio import serve, stdio_streams
 
@@ -535,7 +542,7 @@ class SourceOperations:
         also checks the local files selected for this turn.
 
         Raises:
-            SourceArchiveError: ``invalid_request`` for named arguments to a CLI-only command.
+            SourceArchiveError: ``invalid_request`` for malformed arguments or unsupported named fields.
         """
         if command == "lookup":
             return self.lookup_request(arguments)
@@ -572,7 +579,9 @@ class SourceOperations:
         if command == "intake-file":
             return self._intake_request(arguments, turn)
         if isinstance(arguments, dict):
-            raise SourceArchiveError("invalid_request")
+            if command != "capture":
+                raise SourceArchiveError("invalid_request")
+            arguments = bind_memory_flags(arguments)
         return self._parse(command, arguments)
 
     def lookup_request(self, arguments: list[str] | JsonObject) -> LookupRequest:
@@ -754,11 +763,14 @@ def _run_bind_memory(
     Raises:
         SourceArchiveError: ``scope_denied`` for a mode other than review_safe or input
             from stdin, or ``capability_unavailable`` if the graph CLI cannot dispatch.
+            Capture refusals use fixed status codes. A missing or stale review requires
+            a new preview; private graph diagnostics stay local.
     """
     import knowledge_graph_v4 as v4
     import knowledge_graph_v4_capture as graph_capture
     import knowledge_graph_v4_cli as graph_cli
     from knowledge_graph_v4_integration import sanitize_review_safe_value
+    from tedd_knowledge_graph.handoff_receipts import HandoffError
 
     store_path = _store_path(config_path)
 
@@ -806,14 +818,46 @@ def _run_bind_memory(
                     }
         return result
 
+    def refusal(code: str) -> SourceArchiveError:
+        """Release a file or graph diagnostic only within the caller's current subscription."""
+        if code != "scope_denied":
+            session = GraphReadSession(
+                args.producer_agent_id, args.task_id, args.producer_run_id, args.consumer_id
+            )
+            scope = GraphReadScope(ReadScopeKind.SUBSCRIPTION, args.source_subscription_id)
+            try:
+                with v4.open_store(store_path, readonly=True) as reader:
+                    authorized_scope(reader, session, scope, tuple(args.source_subject_id or ()))
+            except (SourceArchiveError, OSError, v4.V4Error):
+                return SourceArchiveError("scope_denied")
+        _require_active(turn)
+        return SourceArchiveError(code)
+
     if args.mode != "review_safe" or args.input == "-":
         raise SourceArchiveError("scope_denied")
-    response = graph_cli.handle_v4_command(
-        args,
-        db_path=store_path,
-        capture_handler=capture,
-        review_sanitizer=sanitize_review_safe_value,
-    )
+    if any(
+        "\x00" in path for path in (args.input, args.plan_output, args.expect_plan_file) if path
+    ):
+        raise SourceArchiveError("invalid_request")
+    try:
+        response = graph_cli.handle_v4_command(
+            args,
+            db_path=store_path,
+            capture_handler=capture,
+            review_sanitizer=sanitize_review_safe_value,
+        )
+    except graph_cli.V4CLIError as error:
+        if error.code is None:
+            raise
+        raise refusal(error.code) from error
+    except (v4.PlanTokenError, v4.ConcurrencyConflict) as error:
+        raise refusal("review_required") from error
+    except v4.SubscriptionError as error:
+        raise SourceArchiveError("scope_denied") from error
+    except (CapturePacketError, HandoffError) as error:
+        raise refusal("invalid_request") from error
+    except OSError as error:
+        raise refusal("source_unavailable") from error
     if response is None:
         raise SourceArchiveError("capability_unavailable")
     return dict(response)

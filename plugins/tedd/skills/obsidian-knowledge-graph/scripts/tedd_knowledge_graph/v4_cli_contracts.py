@@ -11,7 +11,7 @@ import argparse
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Mapping, Protocol, Sequence, TypeAlias
+from typing import Callable, Literal, Mapping, Protocol, Sequence, TypeAlias
 
 from .v4_application_contracts import (
     BrainStatusRequest,
@@ -33,7 +33,24 @@ MAX_CAPTURE_PLAN_BYTES = 2 * 1024 * 1024
 
 
 class V4CLIError(ValueError):
-    """A caller-correctable command-boundary error."""
+    """A private CLI diagnostic. Only an explicitly classified refusal has a public tool code."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: Literal[
+            "invalid_request",
+            "review_required",
+            "source_unavailable",
+            "privacy_rejected",
+            "scope_denied",
+            "limit_exceeded",
+        ]
+        | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True)
