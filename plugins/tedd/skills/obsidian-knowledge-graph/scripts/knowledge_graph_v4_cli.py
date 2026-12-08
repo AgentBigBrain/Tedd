@@ -193,9 +193,9 @@ def _bounded_text(value: object, label: str, maximum: int) -> str:
     """Strip a required argument and raise V4CLIError if empty or over the character limit."""
     text = str(value or "").strip()
     if not text:
-        raise V4CLIError(f"{label} is required")
+        raise V4CLIError(f"{label} is required", code="invalid_request")
     if len(text) > maximum:
-        raise V4CLIError(f"{label} exceeds {maximum} characters")
+        raise V4CLIError(f"{label} exceeds {maximum} characters", code="invalid_request")
     return text
 
 
@@ -204,7 +204,7 @@ def _opaque_id(value: object, label: str, *, record: bool = False) -> str:
     text = _bounded_text(value, label, MAX_IDENTIFIER_LENGTH)
     pattern = SAFE_RECORD_ID if record else SAFE_OPAQUE_ID
     if not pattern.fullmatch(text):
-        raise V4CLIError(f"{label} must be an opaque ASCII identifier")
+        raise V4CLIError(f"{label} must be an opaque ASCII identifier", code="invalid_request")
     return text
 
 
@@ -225,9 +225,9 @@ def _nonnegative_int(value: object, label: str) -> int:
         else:
             raise TypeError
     except (TypeError, ValueError) as error:
-        raise V4CLIError(f"{label} must be an integer") from error
+        raise V4CLIError(f"{label} must be an integer", code="invalid_request") from error
     if number < 0:
-        raise V4CLIError(f"{label} must be nonnegative")
+        raise V4CLIError(f"{label} must be nonnegative", code="invalid_request")
     return number
 
 
@@ -235,9 +235,9 @@ def _positive_int(value: object, label: str, maximum: int | None = None) -> int:
     """Require an integer of at least one, bounded above by maximum when supplied."""
     number = _nonnegative_int(value, label)
     if number < 1:
-        raise V4CLIError(f"{label} must be positive")
+        raise V4CLIError(f"{label} must be positive", code="invalid_request")
     if maximum is not None and number > maximum:
-        raise V4CLIError(f"{label} must not exceed {maximum}")
+        raise V4CLIError(f"{label} must not exceed {maximum}", code="invalid_request")
     return number
 
 
@@ -260,12 +260,16 @@ def _expected_revisions(values: Sequence[str] | None) -> dict[str, int]:
     for value in values or ():
         text = _bounded_text(value, "expected revision", 256)
         if "=" not in text:
-            raise V4CLIError("--expect-revision must use RECORD_ID=REVISION")
+            raise V4CLIError(
+                "--expect-revision must use RECORD_ID=REVISION", code="invalid_request"
+            )
         record_id, revision_text = text.rsplit("=", 1)
         record_id = _opaque_id(record_id, "expected revision record ID", record=True)
         revision = _nonnegative_int(revision_text, "expected revision")
         if record_id in result and result[record_id] != revision:
-            raise V4CLIError(f"conflicting expected revisions for {record_id}")
+            raise V4CLIError(
+                f"conflicting expected revisions for {record_id}", code="invalid_request"
+            )
         result[record_id] = revision
     return result
 
@@ -281,7 +285,9 @@ def _producer_envelope(args: argparse.Namespace, *, require_discovery: bool) -> 
         try:
             discovery = validate_discovery_kind(discovery)
         except ValueError as error:
-            raise V4CLIError("a controlled --discovery-kind is required") from error
+            raise V4CLIError(
+                "a controlled --discovery-kind is required", code="invalid_request"
+            ) from error
     if not discovery:
         discovery = "milestone"
     based_on = _nonnegative_int(getattr(args, "based_on_watermark", None), "based-on watermark")
@@ -372,10 +378,10 @@ def _reject_redirecting_path_components(path: Path, label: str) -> Path:
     """Reject redirects, then return an absolute lexical normalization."""
 
     if path.drive and not path.root:
-        raise V4CLIError(f"{label} must not use a drive-relative path")
+        raise V4CLIError(f"{label} must not use a drive-relative path", code="invalid_request")
     candidate = path if path.is_absolute() else Path.cwd() / path
     if not candidate.is_absolute():
-        raise V4CLIError(f"{label} must not use a drive-relative path")
+        raise V4CLIError(f"{label} must not use a drive-relative path", code="invalid_request")
     current = Path(candidate.anchor)
     if is_link_or_reparse_point(current):
         raise V4CLIError(
@@ -422,7 +428,7 @@ def _safe_output_path(
     path = _reject_redirecting_path_components(lexical_path, label)
     if path.exists():
         if is_link_or_reparse_point(path) or not path.is_file():
-            raise V4CLIError(f"{label} must be a regular non-symlink file")
+            raise V4CLIError(f"{label} must be a regular non-symlink file", code="invalid_request")
         if not force:
             if replacement_supported:
                 raise V4CLIError(f"{label} already exists; pass --force to replace it")
@@ -433,7 +439,9 @@ def _safe_output_path(
         path.parent.mkdir(mode=0o700, parents=True)
     except FileExistsError as error:
         if not path.parent.is_dir():
-            raise V4CLIError(f"{label} parent must be a directory") from error
+            raise V4CLIError(
+                f"{label} parent must be a directory", code="invalid_request"
+            ) from error
     else:
         set_private_path_mode(path.parent, 0o700)
     _reject_redirecting_path_components(lexical_path, label)
@@ -485,7 +493,7 @@ def _plan_parent_guard(path: Path) -> Callable[[], None]:
 def _snapshot_plan_input(value: str) -> CaptureInputSnapshot:
     """Read the bounded plan from its private file and recheck the parent after reading."""
     if value.strip() == "-":
-        raise V4CLIError("capture plan must be a private file, not stdin")
+        raise V4CLIError("capture plan must be a private file, not stdin", code="invalid_request")
     path = _reject_redirecting_path_components(Path(value).expanduser(), "capture plan")
     guard = _plan_parent_guard(path)
     snapshot = _snapshot_private_input(str(path), maximum=MAX_CAPTURE_PLAN_BYTES)
@@ -501,7 +509,10 @@ def _write_plan_file(value: str, payload: Mapping[str, object]) -> None:
     """
     expected = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     if len(expected) > MAX_CAPTURE_PLAN_BYTES:
-        raise V4CLIError("capture plan exceeds the private-file limit; narrow the capture")
+        raise V4CLIError(
+            "capture plan exceeds the private-file limit; narrow the capture",
+            code="invalid_request",
+        )
     path = _safe_plan_output(value)
     guard = _plan_parent_guard(path)
     _write_json_atomic(path, payload, overwrite=False, path_guard=guard)
@@ -620,8 +631,9 @@ def _apply_review_sanitizer(value: object, sanitizer: ReviewSanitizer | None) ->
         raise V4CLIError("review_safe output requires a review_sanitizer(value) callback")
     try:
         return _json_safe(sanitizer(_json_safe(value)))
-    except V4CLIError:
-        raise
+    except V4CLIError as error:
+        # A failure in the output policy is internal, even if it uses an input validator.
+        raise V4CLIError(str(error)) from error
     except Exception as error:
         raise V4CLIError("review-safe output sanitization failed") from error
 
@@ -1069,7 +1081,8 @@ def _reject_custom_store(args: argparse.Namespace) -> None:
     """Raise V4CLIError when a production v4 command overrides the configured store."""
     if getattr(args, "store", None):
         raise V4CLIError(
-            "production v4 commands use the configured shared store; --store is not allowed"
+            "production v4 commands use the configured shared store; --store is not allowed",
+            code="invalid_request",
         )
 
 

@@ -18,6 +18,7 @@ from functools import partial
 from pathlib import Path
 from typing import cast
 
+from tedd_knowledge_graph import CapturePacketError
 from tedd_knowledge_graph.source_authority import AccessDecision, authorized_scope
 from tedd_knowledge_graph.source_bind_memory import bind_memory_flags
 from tedd_knowledge_graph.source_contracts import (
@@ -846,12 +847,14 @@ def _run_bind_memory(
             review_sanitizer=sanitize_review_safe_value,
         )
     except graph_cli.V4CLIError as error:
+        if error.code is None:
+            raise
         raise refusal(error.code) from error
     except (v4.PlanTokenError, v4.ConcurrencyConflict) as error:
         raise refusal("review_required") from error
     except v4.SubscriptionError as error:
         raise SourceArchiveError("scope_denied") from error
-    except HandoffError as error:
+    except (CapturePacketError, HandoffError) as error:
         raise refusal("invalid_request") from error
     except OSError as error:
         raise refusal("source_unavailable") from error

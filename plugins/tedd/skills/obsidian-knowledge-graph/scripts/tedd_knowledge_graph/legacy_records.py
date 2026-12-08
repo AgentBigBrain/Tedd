@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from . import CapturePacketError
 from .legacy_mutation_contracts import (
     JsonObject,
     RecordDependencies,
@@ -233,7 +234,7 @@ class LegacyRecordService:
         key = self.dependencies.normalize_key(raw.get("key"))
         value = self.dependencies.normalize_space(raw.get("value"))
         if not family or not key:
-            raise ValueError("Observation family and key are required")
+            raise CapturePacketError("Observation family and key are required")
         observed_at = self.dependencies.parse_time(
             raw.get("observed_at"), _string(source["observed_at"])
         )
@@ -338,7 +339,7 @@ class LegacyRecordService:
         key = self.dependencies.normalize_key(raw.get("key"))
         value = self.dependencies.normalize_space(raw.get("value"))
         if not family or not key:
-            raise ValueError("Claim family and key are required")
+            raise CapturePacketError("Claim family and key are required")
         if family == "preference":
             validate_preference_value(raw.get("value"))
         refs = self.dependencies.record_entity_refs(raw, local_refs, graph)

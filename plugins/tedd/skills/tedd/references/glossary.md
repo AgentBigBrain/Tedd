@@ -845,6 +845,7 @@ A saved original can exist beside a failed memory link, so read the status, the 
 | Refusal | In plain words |
 | --- | --- |
 | `invalid_request` | The call was filled in wrongly: a missing, unknown or badly typed input. |
+| `review_required` | The save needs a fresh preview. Review it and use its plan and fingerprint to save. |
 | `scope_denied` | The task is not allowed to do this. Do not widen its scope to retry. |
 | `privacy_rejected` | A private file or folder failed its privacy checks. |
 | `capability_unavailable` | The host lacks a tool or connection this operation needs. |

@@ -984,7 +984,7 @@ def _validated_packet(request: CaptureRequest) -> dict[str, object]:
                 for record in records:
                     validate_preference_record(collection, record)
     except ValueError as error:
-        raise V4CLIError(str(error)) from error
+        raise V4CLIError(str(error), code="invalid_request") from error
     return raw_packet
 
 
@@ -1027,10 +1027,13 @@ def _execute_capture(
     if request.expected_absent:
         raise V4CLIError(
             "Use the signed v4 plan's identity/semantic absence predicates; "
-            "free-form --expect-absent is not accepted by semantic capture"
+            "free-form --expect-absent is not accepted by semantic capture",
+            code="invalid_request",
         )
     if not 0 <= int(request.envelope.based_on_watermark) <= int(capture_store.watermark):
-        raise V4CLIError("based_on_watermark exceeds current committed state")
+        raise V4CLIError(
+            "based_on_watermark exceeds current committed state", code="invalid_request"
+        )
     raw_packet = _validated_packet(request)
     # The reserved archive scheme needs exact current authorization even on an
     # idempotent replay. Ordinary sources do not open configuration or archives.
@@ -1049,8 +1052,8 @@ def _execute_capture(
         "parent_task_id": request.envelope.parent_task_id,
         "run_id": request.envelope.producer_run_id,
     }
-    # This pass validates the caller's packet against an empty graph. Failures in
-    # the subsequent stored-graph pass must keep their own diagnosis.
+    # This pass prepares the packet fingerprint. Record-level rules run later,
+    # when the graph slice and the records being saved are available.
     try:
         fingerprint_result = _legacy().capture_packet(
             fingerprint_graph,
@@ -1063,7 +1066,7 @@ def _execute_capture(
             discovery_kind=request.envelope.discovery_kind,
         )
     except ValueError as error:
-        raise V4CLIError(str(error)) from error
+        raise V4CLIError(str(error), code="invalid_request") from error
     preliminary_fingerprint = _object_dict(
         fingerprint_result, label="Capture fingerprint planning result"
     ).get("fingerprint")

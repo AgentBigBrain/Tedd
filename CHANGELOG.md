@@ -12,6 +12,8 @@ in the maintainers' private archive and are kept as historical references.
 - `bind_memory` now tells named and flag-array callers when to run a new preview,
   fix the capture request, or check access to a packet or plan file. Source and
   graph refusals keep private paths, plan tokens, and diagnostic details out of replies.
+  Incomplete claim, observation, or entity records return `invalid_request`. An
+  internal error preparing the reply can occur after a save has committed.
 
 - Link a memory to an archived source with `bind_memory`. Named calls require the
   packet path, six provenance fields and the two source scope fields. An incomplete

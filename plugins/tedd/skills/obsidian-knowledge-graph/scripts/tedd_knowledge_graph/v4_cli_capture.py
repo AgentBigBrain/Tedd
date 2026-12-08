@@ -142,7 +142,7 @@ def _read_plan_file(value: str, fingerprint: str | None, services: CommandServic
     """
     snapshot = services.snapshot_plan_input(services.bounded_text(value, "capture plan path", 4096))
     if snapshot.content is None:
-        raise V4CLIError("capture plan must be a private file")
+        raise V4CLIError("capture plan must be a private file", code="invalid_request")
     try:
         plan = json.loads(
             snapshot.content,
@@ -173,13 +173,17 @@ def _read_plan_file(value: str, fingerprint: str | None, services: CommandServic
 
 def _plan_document(result: Mapping[str, object], services: CommandServices) -> dict[str, object]:
     """Project only control-plane data, never raw capture content, into the handoff."""
-    return {
-        "version": 1,
-        "fingerprint": services.bounded_text(result.get("fingerprint"), "fingerprint", 128),
-        "plan_token": services.bounded_text(
-            result.get("plan_token"), "plan token", MAX_CAPTURE_PLAN_BYTES
-        ),
-    }
+    try:
+        return {
+            "version": 1,
+            "fingerprint": services.bounded_text(result.get("fingerprint"), "fingerprint", 128),
+            "plan_token": services.bounded_text(
+                result.get("plan_token"), "plan token", MAX_CAPTURE_PLAN_BYTES
+            ),
+        }
+    except V4CLIError as error:
+        # These fields came from the capture handler. Only caller input errors are actionable.
+        raise V4CLIError(str(error)) from error
 
 
 def handle_capture_command(
@@ -208,23 +212,25 @@ def handle_capture_command(
     handoff = bool(argument(args, "handoff"))
     prompt = argument(args, "handoff_prompt_id")
     if handoff and dry_run:
-        raise V4CLIError("--handoff is for apply, not --dry-run")
+        raise V4CLIError("--handoff is for apply, not --dry-run", code="invalid_request")
     if prompt is not None and not handoff:
-        raise V4CLIError("--handoff-prompt-id requires --handoff")
+        raise V4CLIError("--handoff-prompt-id requires --handoff", code="invalid_request")
     handoff_prompt = handoff_receipts.validate_prompt_id(prompt) if handoff else None
     fingerprint = trimmed_if_truthy(argument(args, "expect_fingerprint"))
     if plan_output and not dry_run:
-        raise V4CLIError("--plan-output requires --dry-run")
+        raise V4CLIError("--plan-output requires --dry-run", code="invalid_request")
     if plan_input and dry_run:
-        raise V4CLIError("--expect-plan-file is for apply, not --dry-run")
+        raise V4CLIError("--expect-plan-file is for apply, not --dry-run", code="invalid_request")
     if plan_input and (expected_plan_token or legacy_plan_token):
-        raise V4CLIError("--expect-plan-file cannot be combined with a plan token option")
+        raise V4CLIError(
+            "--expect-plan-file cannot be combined with a plan token option", code="invalid_request"
+        )
     if not dry_run and not fingerprint:
         raise V4CLIError(
             "capture apply requires --expect-fingerprint from dry-run", code="review_required"
         )
     if expected_plan_token and legacy_plan_token and expected_plan_token != legacy_plan_token:
-        raise V4CLIError("--expect-plan-token and --plan-token disagree")
+        raise V4CLIError("--expect-plan-token and --plan-token disagree", code="invalid_request")
     plan_token = expected_plan_token or legacy_plan_token
     if plan_token is not None:
         plan_token = services.bounded_text(plan_token, "expected plan token", 16_384)
@@ -283,7 +289,8 @@ def handle_capture_command(
     )
     if bool(argument(args, "project")):
         raise V4CLIError(
-            "v4 worker capture does not project; the coordinating task projects after the batch"
+            "v4 worker capture does not project; the coordinating task projects after the batch",
+            code="invalid_request",
         )
     result = capture_handler(store, request)
     if handoff_prompt is not None and result.get("status") in {"captured", "duplicate"}:

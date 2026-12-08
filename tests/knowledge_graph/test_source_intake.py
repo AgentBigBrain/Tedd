@@ -593,7 +593,9 @@ class SourceIntakeCommandTests(unittest.TestCase):
             {"session_id": "thread", "turn_id": turn_id}, {"threadId": "thread"}
         )
 
-    def _source_call(self, name: str, arguments: JsonValue, *, timeout: float = 10) -> JsonObject:
+    def _source_response(
+        self, name: str, arguments: JsonValue, *, timeout: float = 10
+    ) -> JsonObject:
         metadata = {
             "threadId": "thread",
             "callId": name,
@@ -621,6 +623,10 @@ class SourceIntakeCommandTests(unittest.TestCase):
         response = replies.get(timeout=timeout)
         self.assertTrue(self._source_server._busy.acquire(timeout=5))
         self._source_server._busy.release()
+        return response
+
+    def _source_call(self, name: str, arguments: JsonValue, *, timeout: float = 10) -> JsonObject:
+        response = self._source_response(name, arguments, timeout=timeout)
         self.assertIn("result", response)
         result = response["result"]
         assert isinstance(result, dict)
@@ -1586,6 +1592,11 @@ class SourceIntakeCommandTests(unittest.TestCase):
                     self.assertIs(result["isError"], True)
                     self.assertEqual(result["structuredContent"], {"status": status})
                     self.assertNotIn(str(fixture.root), str(result["content"]))
+        result = self._source_call(
+            "bind_memory",
+            {"argv": [*flags, "--dry-run", "--store", str(fixture.root / "other.sqlite3")]},
+        )
+        self.assertEqual(result["structuredContent"], {"status": "invalid_request"})
         with mock.patch.object(
             graph_cli, "_write_plan_file", side_effect=OSError("private detail")
         ):
@@ -1602,6 +1613,72 @@ class SourceIntakeCommandTests(unittest.TestCase):
         self.assertEqual(plan.read_bytes(), saved_plan)
         with v4.open_store(fixture.store, readonly=True) as store:
             self.assertEqual(store.current_claims(("approval",)), [])
+
+    def test_bind_memory_rejects_unnamed_packet_records_before_saving(self) -> None:
+        import knowledge_graph_v4 as v4
+
+        from tests.knowledge_graph.test_source_host import SourceHostTests
+
+        ref, named, flags = self._start_binding_fixture()
+        packet_path = self.fixture.root / "packet.json"
+        forms: tuple[JsonObject, ...] = (
+            {**named, "dry_run": True},
+            {"argv": [*flags, "--dry-run"]},
+        )
+        with v4.open_store(self.fixture.store, readonly=True) as store:
+            initial_watermark = store.watermark
+        for collection, record in (
+            (
+                "claims",
+                {"surface_id": "approval", "value": "Approved", "subject_refs": ["entity_task"]},
+            ),
+            ("entities", {"ref": "new_project", "type": "project"}),
+            ("observations", {"value": "Approved", "entity_refs": ["entity_task"]}),
+        ):
+            packet = SourceHostTests._memory_packet(ref)
+            packet[collection] = [record]
+            source_files.write_bytes(packet_path, encode(packet), overwrite=True)
+            for form in forms:
+                with self.subTest(collection=collection, argv="argv" in form):
+                    result = self._source_call("bind_memory", form)
+                    self.assertEqual(result["structuredContent"], {"status": "invalid_request"})
+                    self.assertIs(result["isError"], True)
+        with v4.open_store(self.fixture.store, readonly=True) as store:
+            self.assertEqual(store.watermark, initial_watermark)
+
+    def test_bind_memory_reply_failure_after_apply_keeps_one_committed_claim(self) -> None:
+        import knowledge_graph_v4 as v4
+        import knowledge_graph_v4_integration as integration
+
+        _, named, flags = self._start_binding_fixture()
+        plan = str(self.fixture.root / "signed.json")
+        preview = self._source_content(
+            self._source_call("bind_memory", {**named, "dry_run": True, "plan_output": plan})
+        )
+        fingerprint = preview["fingerprint"]
+        assert isinstance(fingerprint, str)
+        with mock.patch.object(
+            integration, "sanitize_review_safe_value", side_effect=RuntimeError("private detail")
+        ):
+            response = self._source_response(
+                "bind_memory",
+                {**named, "expect_plan_file": plan, "expect_fingerprint": fingerprint},
+            )
+        with v4.open_store(self.fixture.store, readonly=True) as store:
+            self.assertEqual(len(store.current_claims(("approval",))), 1)
+            committed = store.watermark
+        error = response.get("error")
+        self.assertIsInstance(error, dict, response)
+        assert isinstance(error, dict)
+        self.assertEqual(error["code"], -32603)
+        self.assertNotIn("private detail", str(response))
+        replay = self._source_call(
+            "bind_memory",
+            {"argv": [*flags, "--expect-plan-file", plan, "--expect-fingerprint", fingerprint]},
+        )
+        self.assertEqual(self._source_content(replay)["status"], "duplicate")
+        with v4.open_store(self.fixture.store, readonly=True) as store:
+            self.assertEqual(store.watermark, committed)
 
     def test_bind_memory_named_and_argv_match_graph_preview_and_reviewed_apply(self) -> None:
         import knowledge_graph_v4 as v4

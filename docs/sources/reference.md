@@ -298,9 +298,11 @@ If the tool returns `review_required`, refresh the task's graph context, preview
 packet again, and review the new plan before applying it. For `invalid_request`,
 check the capture fields and the records in the packet. For `source_unavailable`,
 check the packet and signed plan paths. A preview needs a **new** plan output
-filename in a private directory. Keep any existing plan file intact. If file I/O
-fails during an apply, check whether the memory was saved before retrying.
-A `scope_denied` response means the task lacks access to perform the binding.
+filename in a private directory. Keep any existing plan file intact. A
+`scope_denied` response means the task lacks access to perform the binding.
+
+If an apply reports an I/O or internal error, check whether the memory was saved.
+Replaying the same reviewed packet and plan returns `duplicate` if it already committed.
 
 Configuration and helper executables are fixed
 by the host. `acknowledge_review`<!-- mcp:source --> instead takes a
@@ -358,6 +360,7 @@ gives each result in plain words; the tables below add the next action.
 | `duplicate` | Exact evidence already exists; use the returned receipt |
 | `partial` | Inspect individual export receipts: earlier files may have committed |
 | `capture_incomplete` | Check the [operation that returned it](#when-an-operation-returns-capture_incomplete) before retrying. |
+| `review_required` | Refresh the task context, preview the packet again, and apply using the new reviewed plan and fingerprint. |
 | `scope_denied` | Scope or authority does not permit the operation; do not widen it to retry |
 | `privacy_rejected` | A private file, directory or source fails its privacy checks; correct only the intended approved input or work-file setup |
 | `capability_unavailable` | The operation needs a host tool or connection that is missing, unconfigured or unqualified |

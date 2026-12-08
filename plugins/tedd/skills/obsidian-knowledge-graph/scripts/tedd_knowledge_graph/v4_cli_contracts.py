@@ -33,7 +33,7 @@ MAX_CAPTURE_PLAN_BYTES = 2 * 1024 * 1024
 
 
 class V4CLIError(ValueError):
-    """A command refusal with a private CLI message and a safe category for tool callers."""
+    """A private CLI diagnostic. Only an explicitly classified refusal has a public tool code."""
 
     def __init__(
         self,
@@ -46,7 +46,8 @@ class V4CLIError(ValueError):
             "privacy_rejected",
             "scope_denied",
             "limit_exceeded",
-        ] = "invalid_request",
+        ]
+        | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
