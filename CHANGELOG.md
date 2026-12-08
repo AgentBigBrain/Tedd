@@ -7,7 +7,18 @@ for source and installation status; older entries retain their original test lim
 Tedd commit identifiers from before the public repository was created refer to records
 in the maintainers' private archive and are kept as historical references.
 
-## Unreleased
+## 1.2.0-rc.18: 2026-12-08
+
+In Codex, all eleven source commands accept named fields or an existing
+`argv` array. Use one form per call. Claude Code supports both forms for
+scoped source metadata lookup. If you pin a source endpoint separately,
+its version determines which inputs it accepts.
+
+RC18 targets Python 3.10 through 3.14 on Windows, macOS, and Linux. It keeps
+graph schema v4, Obsidian projection format v4, and RC17's archive and reader
+formats. Upgrading requires no migration, reindex, or archive conversion.
+Callers rolling back to RC17 must use `argv` in Codex. The optional Claude
+source lookup requires RC18.
 
 - `bind_memory` now tells named and flag-array callers when to run a new preview,
   fix the capture request, or check access to a packet or plan file. Source and

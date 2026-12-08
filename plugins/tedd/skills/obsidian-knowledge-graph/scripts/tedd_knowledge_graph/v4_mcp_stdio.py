@@ -278,7 +278,7 @@ class McpLifecycle(ABC):
             "id": request_id,
             "result": {
                 "protocolVersion": negotiated,
-                "serverInfo": {"name": self._name, "version": "1.2.0-rc.17"},
+                "serverInfo": {"name": self._name, "version": "1.2.0-rc.18"},
                 "instructions": self._instructions,
                 "capabilities": {"tools": {"listChanged": False}},
             },

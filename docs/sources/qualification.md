@@ -2,23 +2,22 @@
 
 ## Current availability
 
-Tedd **1.2.0-rc.17** reports `invalid_request` when an authorized caller
-passes a malformed `argv`<!-- mcp:source.intake_file,lookup --> list to a source tool such as `intake_file`<!-- mcp:source --> or
-`lookup`<!-- mcp:source -->. The [host integration guide](../../plugins/tedd/skills/tedd/references/source-host-integration.md)
-shows how to attach the required task and turn metadata. If you pin the source
-endpoint separately, its behavior follows the version you selected for it.
-The install commands select `v1.2.0-rc.17`.
+Tedd **1.2.0-rc.18** accepts named fields and the existing flag array on
+all eleven Codex source commands. Claude Code offers both forms for scoped
+source metadata lookup. Each call uses one form. The
+[host integration guide](../../plugins/tedd/skills/tedd/references/source-host-integration.md)
+covers the input fields and the task and turn information that the host supplies.
+A separately pinned source endpoint follows the interface of its own version.
 
-Check the [release](https://github.com/AgentBigBrain/Tedd/releases/tag/v1.2.0-rc.17)
-and the [CI results](https://github.com/AgentBigBrain/Tedd/actions/workflows/ci.yml)
-for its exact public commit and verification evidence. After installation,
-compare the package files and complete a scoped read in your host. Hook discovery,
-source readers, and provider access have their own setup checks.
+The install guides select `v1.2.0-rc.18`. Check the
+[release list](https://github.com/AgentBigBrain/Tedd/releases) for the published
+tag and the [CI results](https://github.com/AgentBigBrain/Tedd/actions/workflows/ci.yml)
+for the checks on its commit. After installation, compare the package files
+and complete a scoped read in your host. Source readers and provider access
+have their own setup checks.
 
-RC17 keeps store schema v4, projection format v4, and the standard-library runtime.
-No graph migration, rebuild, or reindex is required.
-Source archive formats and reader contracts are unchanged. Installation leaves
-the graph, source permissions, and Obsidian projection intact.
+RC18 keeps store schema v4, projection format v4, and the standard-library
+runtime. Existing graphs and archives can be used without migration or reindexing.
 
 The public package omits private plans, evaluation records, and personal hosting
 procedures. Keep local procedures in a private skill alongside Tedd.
