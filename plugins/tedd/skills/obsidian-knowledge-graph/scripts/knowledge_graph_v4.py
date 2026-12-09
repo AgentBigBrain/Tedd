@@ -808,6 +808,8 @@ class KnowledgeGraphV4:
         plan_hmac_key: bytes | None,
     ) -> None:
         """Take ownership of an open connection and its read-only and plan-key settings."""
+        # SQLite's unicode61 tokenizer does not apply the full case fold used by search.
+        connection.create_function("tedd_normalize_key", 1, normalize_key, deterministic=True)
         self._session = _v4_store.StoreSession(
             path,
             connection,

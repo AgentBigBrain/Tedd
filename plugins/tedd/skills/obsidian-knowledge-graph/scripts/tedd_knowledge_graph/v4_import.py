@@ -447,18 +447,10 @@ def _rebuild_record_indexes(
             store._apply_entity_registry(record_id, payload, baseline_watermark)
         if collection == "claim_surfaces":
             store._apply_surface_registry(record_id, payload, baseline_watermark)
-        rowid = connection.execute(
-            "SELECT rowid FROM records WHERE record_id=?", (record_id,)
-        ).fetchone()[0]
-        connection.execute(
-            "INSERT INTO records_fts(rowid,record_id,collection,search_text) VALUES(?,?,?,?)",
-            (
-                rowid,
-                record_id,
-                collection,
-                dependencies.payload_search_text(collection, payload),
-            ),
-        )
+    connection.execute(
+        "INSERT INTO records_fts(rowid,record_id,collection,search_text) "
+        "SELECT rowid,record_id,collection,tedd_normalize_key(search_text) FROM records"
+    )
 
 
 def _rebuild_current_claim_registry(

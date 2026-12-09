@@ -31,6 +31,15 @@ python3 -B scripts/knowledge_graph.py validate
 
 On Windows, keep `-B` and replace `python3` with `py -3` or the qualified Python path from your setup.
 
+Records indexed by RC18 or earlier can miss a word such as `Straße` when you
+search for `STRASSE`. After updating, run `reindex` once on the same configured
+graph, then run `validate --full`. This rebuilds the search index and preserves
+record IDs, spelling, history, and the graph watermark. New records use the
+updated index as soon as you save them.
+
+If you return to RC18, run its `reindex` and `validate --full` on that graph.
+RC18 expects its own spelling in the search index during validation.
+
 ## Existing v3 graphs
 
 The [v3 upgrade procedure](../plugins/tedd/skills/obsidian-knowledge-graph/references/setup-and-recovery.md#upgrade-a-v3-graph)

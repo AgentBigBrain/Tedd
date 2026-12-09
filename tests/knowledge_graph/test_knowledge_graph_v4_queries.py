@@ -13,7 +13,9 @@ from pathlib import Path
 from typing import cast
 from unittest import mock
 
+import knowledge_graph as v3  # noqa: E402
 import knowledge_graph_v4 as v4  # noqa: E402
+import knowledge_graph_v4_cli as v4_cli  # noqa: E402
 from platform_support import set_private_path_mode  # noqa: E402
 from tedd_knowledge_graph import v4_queries, v4_schema  # noqa: E402
 
@@ -23,6 +25,7 @@ from tests.support.graph_cases import (  # noqa: E402
 from tests.support.graph_cases import (  # noqa: E402
     V4TestCase,
     applied,
+    canonical_v3_bytes,
     change,
     current_claim_key,
     scheduled_commit,  # noqa: E402
@@ -175,6 +178,55 @@ class V4SchemaAndQueryFacadeTests(unittest.TestCase):
 
 
 class V4QueryConsistencyTests(V4TestCase):
+    def test_unicode_name_matches_both_search_paths_with_original_spelling(self) -> None:
+        with self.create_store() as store:
+            applied(store, [change("venue", name="Straße Café")], fingerprint="unicode-name")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"record_ids": ["venue"]}, subscription_id="scope")
+            for query in ("Straße", "STRASSE", "Café", "cafe", "venue"):
+                paths = {
+                    "scoped": store.search_subscription("scope", query),
+                    "ranked": store.search(query),
+                }
+                for path, result in paths.items():
+                    with self.subTest(query=query, path=path):
+                        results = result["results"]
+                        self.assertEqual(["venue"], [row["record_id"] for row in results])
+                        self.assertEqual("Straße Café", results[0]["payload"]["name"])
+            self.assertTrue(store.validate(full=True)["valid"])
+
+    def test_reindex_normalizes_old_search_documents_without_changing_records(self) -> None:
+        with self.create_store() as store:
+            item = change("venue", name="Café")
+            item["search_text"] = "Straße"
+            applied(store, [item], fingerprint="custom-document")
+            before = store.get_record("venue")
+            state = store.state()
+            with store.connection:
+                store.connection.execute("UPDATE records_fts SET search_text='Straße'")
+            self.assertTrue(store.validate(full=True)["valid"])
+            self.assertEqual(0, store.search("STRASSE")["result_count"])
+
+            self.assertEqual("rebuilt", v4_cli._reindex_store(store)["status"])
+            self.assertEqual(1, store.search("STRASSE")["result_count"])
+            self.assertEqual(0, store.search("cafe")["result_count"])
+            self.assertEqual(before, store.get_record("venue"))
+            self.assertEqual(state, store.state())
+            self.assertEqual(
+                "Straße",
+                store.connection.execute("SELECT search_text FROM records").fetchone()[0],
+            )
+            self.assertTrue(store.validate(full=True)["valid"])
+
+    def test_v3_import_indexes_casefolded_name_and_preserves_payload(self) -> None:
+        graph = v3.blank_graph()
+        graph["entities"] = [change("venue", name="Straße Café")["payload"]]
+        digest = hashlib.sha256(canonical_v3_bytes(graph)).hexdigest()
+        with v4.import_v3_graph(graph, self.store_path, digest, plan_hmac_key=PLAN_KEY) as store:
+            self.assertEqual(1, store.search("STRASSE")["result_count"])
+            self.assertEqual(graph["entities"], [store.get_record("venue")["payload"]])
+            self.assertTrue(store.validate(full=True)["valid"])
+
     def test_subscription_prefix_search_requires_all_terms_and_preserves_literal_queries(
         self,
     ) -> None:

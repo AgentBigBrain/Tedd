@@ -750,7 +750,7 @@ def _reindex_store(store: object) -> dict[str, object]:
         connection.execute("DELETE FROM records_fts")
         connection.execute(
             "INSERT INTO records_fts(rowid,record_id,collection,search_text) "
-            "SELECT rowid,record_id,collection,search_text FROM records"
+            "SELECT rowid,record_id,collection,tedd_normalize_key(search_text) FROM records"
         )
     validation_value = _invoke(store, "validate", full=False)
     if not isinstance(validation_value, Mapping):
