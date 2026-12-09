@@ -240,8 +240,7 @@ def _append_current_record_errors(
     Reports records whose current revision header or payload row is missing, a
     ``records_fts`` row count that differs from the ``records`` row count, and
     records whose full-text row is missing or disagrees on record ID, collection or
-    search text. Existing stores may still have the original document in FTS
-    until the record is updated or the index rebuilt. Only reads from ``connection``.
+    search text. Only reads from ``connection``.
     """
     dangling_current = connection.execute(
         """
@@ -265,8 +264,7 @@ def _append_current_record_errors(
         LEFT JOIN records_fts f ON f.rowid=r.rowid
         WHERE f.rowid IS NULL OR f.record_id<>r.record_id
           OR f.collection<>r.collection
-          OR (f.search_text IS NOT r.search_text
-              AND f.search_text IS NOT tedd_normalize_key(r.search_text))
+          OR f.search_text IS NOT r.search_text
         """
     ).fetchone()[0]
     if fts_mismatch:

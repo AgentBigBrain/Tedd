@@ -133,6 +133,24 @@ def representative_graph() -> dict[str, object]:
 
 
 class KnowledgeGraphV3ProjectionAdapterTests(unittest.TestCase):
+    def test_resolved_loop_shows_its_fractional_completion_as_the_latest_update(self) -> None:
+        note = kg.render_record_note(
+            {
+                "id": "loop_fixture",
+                "status": "resolved",
+                "created_at": "2026-12-08T10:20:30Z",
+                "resolved_at": "2026-12-08T10:20:30.5Z",
+            },
+            "open_loop",
+            {},
+            {},
+            "review_safe",
+            "created_at",
+        )
+
+        self.assertIn('updated_at: "2026-12-08T10:20:30.5Z"', note)
+        self.assertIn("Completed: December 8, 2026 at 10:20 UTC", note)
+
     def test_owner_source_notes_add_real_links_without_unmasking_ordinary_notes(self) -> None:
         from tedd_knowledge_graph.source_contracts import SourceExcerpt, SourceRef, SourceUnit
         from tedd_knowledge_graph.source_presentation import PreparedSourceView

@@ -10,12 +10,14 @@ in the maintainers' private archive and are kept as historical references.
 ## Unreleased
 
 - Capture updates the existing client when many sites share its name as an
-  alias. If multiple clients match the declaration, capture refuses the save.
+  alias. Saving a renamed client under its original name updates the same ID.
+  If multiple clients match the declaration, capture refuses the save.
 - Scoped and ranked search now find words such as `Straße` with either
-  `Straße` or `STRASSE`. Results keep their original spelling. To update
-  older records, follow the [search index instructions](docs/KNOWLEDGE_GRAPH_COMPATIBILITY.md#existing-v4-graphs).
-- Source metadata and review answers accept fractional seconds consistently
-  across supported Python versions, including timestamps ending in `.5Z`.
+  `Straße` or `STRASSE`, including records written by RC17 and RC18. Results
+  keep their original spelling. Existing graphs can be searched immediately.
+- Capture, recall, preferences, source metadata, review answers, and Obsidian
+  projections accept fractional seconds consistently across supported Python
+  versions, including timestamps ending in `.5Z`.
 
 ## 2026-12-08: Repository updates
 

@@ -21,6 +21,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Protocol, TypedDict, cast
 
+from tedd_knowledge_graph.entity_identity import derived_entity_id, identity_key_signature
 from tedd_knowledge_graph.handoff_receipts import validate_prompt_id
 from tedd_knowledge_graph.preferences import is_preference_scope, validate_preference_record
 from tedd_knowledge_graph.v4_capture_hints import capture_suggestions
@@ -481,6 +482,21 @@ def _add_result_ids(target: set[str], results: Iterable[Mapping[str, object]]) -
             target.add(record_id)
 
 
+def _stored_entity_ids(store: CaptureStore, candidates: Sequence[str]) -> set[str]:
+    found: set[str] = set()
+    for start in range(0, len(candidates), 400):
+        batch = candidates[start : start + 400]
+        placeholders = ",".join("?" for _ in batch)
+        found.update(
+            str(row[0])
+            for row in store.connection.execute(
+                f"SELECT record_id FROM records WHERE collection='entities' AND record_id IN ({placeholders})",
+                batch,
+            )
+        )
+    return found
+
+
 def _entity_candidates(
     store: CaptureStore,
     records: Mapping[str, Sequence[Mapping[str, object]]],
@@ -492,15 +508,17 @@ def _entity_candidates(
     Refuse an incomplete lookup before planning a creation or choosing an owner.
     Packet-local references and exact IDs take precedence over unqualified aliases.
     """
+    fallback_ids: set[str] = set()
     for raw in records["entities"]:
         namespace = _legacy().normalize_key(raw.get("namespace")) or "global"
         entity_type = _legacy().normalize_key(raw.get("type")) or "thing"
         identity_keys = raw.get("identity_keys", [])
         if not isinstance(identity_keys, list):
             raise ValueError("Entity identity_keys must be a list")
-        if identity_keys:
+        keys = [item for item in identity_keys if isinstance(item, Mapping)]
+        if keys:
             owners = store.find_entities(
-                identity_keys=[item for item in identity_keys if isinstance(item, Mapping)],
+                identity_keys=keys,
                 namespace=namespace,
                 limit=500,
             )
@@ -519,19 +537,27 @@ def _entity_candidates(
         if len(matches) > 500:
             raise ValueError("Too many matching entities to resolve this declaration safely")
         selected.update(matches)
+        if not matches and not _legacy().explicit_record_id(raw.get("id")):
+            # A rename can leave the deterministic fallback ID as the only match.
+            fallback_ids.add(
+                derived_entity_id(
+                    namespace,
+                    entity_type,
+                    _legacy().normalize_key(raw.get("name")),
+                    [
+                        identity_key_signature(key, namespace, _legacy().normalize_key)
+                        for key in keys
+                    ],
+                    _legacy().stable_id,
+                )
+            )
+    selected.update(_stored_entity_ids(store, sorted(fallback_ids)))
     # Resolve remaining free-text references across namespaces. Exact IDs take
     # precedence even when the same string is an alias on other entities.
     names = sorted(_external_reference_names(store, records, packet, selected))
     for start in range(0, len(names), 100):
         batch = names[start : start + 100]
-        placeholders = ",".join("?" for _ in batch)
-        exact = {
-            str(row[0])
-            for row in store.connection.execute(
-                f"SELECT record_id FROM records WHERE collection='entities' AND record_id IN ({placeholders})",
-                batch,
-            )
-        }
+        exact = _stored_entity_ids(store, batch)
         selected.update(exact)
         matches = entity_label_ids(
             store.connection,

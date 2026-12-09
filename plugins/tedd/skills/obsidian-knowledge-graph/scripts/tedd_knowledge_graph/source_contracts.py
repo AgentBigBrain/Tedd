@@ -618,8 +618,8 @@ class SourceDetails:
         ``provider_export``, ``structured_observation`` or ``derivative``.
         ``retention`` is ``retained_copy`` or ``access_dependent``. ``sensitivity`` is
         ``ordinary``, ``confidential``, ``medical``, ``restricted`` or ``unknown``.
-        ``source_time``, when given, must parse with ``datetime.fromisoformat`` (a
-        trailing ``Z`` is allowed) and carry a time zone.
+        ``source_time``, when given, must be an ISO timestamp with a time zone.
+        Fractional seconds and a trailing ``Z`` are allowed.
 
         Raises:
             SourceArchiveError: ``source_corrupt`` when a rule above is broken, or

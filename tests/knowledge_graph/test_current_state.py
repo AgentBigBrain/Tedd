@@ -6,6 +6,7 @@ import json
 
 import knowledge_graph as graph
 import knowledge_graph_v4 as v4
+from tedd_knowledge_graph import v4_review
 
 from tests.knowledge_graph.outcome_support import (
     INFERENCE,
@@ -72,6 +73,12 @@ class CurrentStateFixture(OutcomeFixture):
 
 
 class CurrentStateTests(CurrentStateFixture):
+    def test_short_fraction_in_stored_evidence_counts_as_a_confirmation_time(self) -> None:
+        instant = v4_review._instant("2026-12-08T05:20:30.5-05:00")
+        self.assertIsNotNone(instant)
+        assert instant is not None
+        self.assertEqual(instant.isoformat(), "2026-12-08T10:20:30.500000+00:00")
+
     def test_the_sheet_holds_current_claims_and_leaves_out_everything_else(self) -> None:
         sheet = self.sheet()
 

@@ -1077,6 +1077,45 @@ class CapturePlanIntegrationTests(TemporaryIntegrationCase):
         self.assertNotEqual(completed.returncode, 0)
         return {"error_output": completed.stdout + completed.stderr}
 
+    def test_original_name_after_rename_updates_the_name_derived_client(self) -> None:
+        def save(name: str, day: int, record_id: str | None = None) -> str:
+            entity = {"name": name, "namespace": "audit", "type": "client"}
+            if record_id is not None:
+                entity["id"] = record_id
+            private_write(
+                self.packet_path,
+                {
+                    "source": {
+                        "kind": "test",
+                        "title": f"Client update {day}",
+                        "observed_at": f"2026-01-{day:02d}T12:00:00Z",
+                        "source_tier": "validated_structured_candidate",
+                    },
+                    "entities": [entity],
+                },
+            )
+            plan = self.root / f"client-{day}.plan"
+            preview = self.capture_cli("--dry-run", "--plan-output", str(plan))
+            applied = self.capture_cli(
+                "--expect-plan-file", str(plan), "--expect-fingerprint", preview["fingerprint"]
+            )
+            (client_id,) = [item for item in applied["changed_ids"] if item.startswith("entity_")]
+            return str(client_id)
+
+        original = save("North", 1)
+        self.assertEqual(original, save("North Coast", 2, original))
+        self.assertEqual(original, save("North", 3))
+        with v4.open_store(self.store_path, readonly=True) as store:
+            history = store.history(original)["history"]
+            self.assertEqual(
+                [(3, "North"), (2, "North Coast"), (1, "North")],
+                [
+                    (row["revision"], required_object_field(row, "payload")["name"])
+                    for row in history
+                ],
+            )
+            self.assertTrue(store.validate(full=True)["valid"])
+
     def test_crowded_aliases_cannot_hide_a_client_or_make_a_reference_unique(self) -> None:
         original = "entity_z_customer"
         customer = entity_change(original, namespace="audit", name="North")

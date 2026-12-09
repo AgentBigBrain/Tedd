@@ -19,6 +19,7 @@ import sqlite3
 from collections.abc import Sequence
 from typing import TypeAlias, TypedDict, cast
 
+from .v4_contracts import time_value
 from .v4_review_answers import StoredRecord
 
 JsonScalar: TypeAlias = None | bool | int | float | str
@@ -232,12 +233,9 @@ def _instant(value: object) -> dt.datetime | None:
     if not isinstance(value, str) or not value:
         return None
     try:
-        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return time_value(value)
     except ValueError:
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=dt.timezone.utc)
-    return parsed.astimezone(dt.timezone.utc)
 
 
 def _bounded(value: int, maximum: int, label: str) -> int:

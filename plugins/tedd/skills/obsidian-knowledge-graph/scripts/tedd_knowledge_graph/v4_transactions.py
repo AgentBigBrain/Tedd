@@ -874,8 +874,7 @@ def _write_record_revisions(
         rowid = rowid_row[0]
         connection.execute("DELETE FROM records_fts WHERE rowid=?", (rowid,))
         connection.execute(
-            "INSERT INTO records_fts(rowid,record_id,collection,search_text) "
-            "VALUES(?,?,?,tedd_normalize_key(?))",
+            "INSERT INTO records_fts(rowid,record_id,collection,search_text) VALUES(?,?,?,?)",
             (
                 rowid,
                 record_id,

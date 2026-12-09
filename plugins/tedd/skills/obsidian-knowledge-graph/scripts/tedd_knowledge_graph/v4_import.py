@@ -449,7 +449,7 @@ def _rebuild_record_indexes(
             store._apply_surface_registry(record_id, payload, baseline_watermark)
     connection.execute(
         "INSERT INTO records_fts(rowid,record_id,collection,search_text) "
-        "SELECT rowid,record_id,collection,tedd_normalize_key(search_text) FROM records"
+        "SELECT rowid,record_id,collection,search_text FROM records"
     )
 
 

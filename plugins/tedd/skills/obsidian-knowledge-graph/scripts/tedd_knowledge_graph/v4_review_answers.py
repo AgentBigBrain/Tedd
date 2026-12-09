@@ -434,7 +434,7 @@ def build_answers_packet(
             record was observed after ``document.observed_at``.
     """
 
-    answered_at = dt.datetime.fromisoformat(document.observed_at)
+    answered_at = parse_iso_datetime(document.observed_at)
     rulings = {answer.record_id: answer.answer for answer in document.answers}
     decisions: list[JsonValue] = []
     loops: list[JsonValue] = []

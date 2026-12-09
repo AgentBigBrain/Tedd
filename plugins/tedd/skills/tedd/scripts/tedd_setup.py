@@ -35,6 +35,7 @@ from tedd_knowledge_graph.preferences import (  # noqa: E402
     validate_preference_record,
 )
 from tedd_knowledge_graph.source_contracts import SourceArchiveError, parse_json  # noqa: E402
+from tedd_knowledge_graph.v4_contracts import parse_iso_datetime  # noqa: E402
 
 if Path(graph.__file__).resolve() != (GRAPH_SCRIPTS / "knowledge_graph.py").resolve():
     raise ImportError("Refusing an unexpected graph module")
@@ -802,7 +803,7 @@ def decode_bindings(value: object) -> list[dict[str, object]]:
         if len(timestamp) > 64:
             raise ValueError("Binding confirmation must be a UTC timestamp")
         try:
-            confirmation = dt.datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            confirmation = parse_iso_datetime(timestamp)
         except ValueError as error:
             raise ValueError("Binding confirmation must be a UTC timestamp") from error
         if confirmation.utcoffset() != dt.timedelta(0):

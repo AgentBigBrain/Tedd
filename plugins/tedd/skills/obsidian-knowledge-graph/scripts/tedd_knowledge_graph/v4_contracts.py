@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 
 NETWORK_FS_TYPES = frozenset(
     {
@@ -54,7 +54,20 @@ def parse_iso_datetime(value: str) -> datetime:
         lambda match: "." + match[1][:6].ljust(6, "0"),
         value,
     )
-    return datetime.fromisoformat(normalized.replace("Z", "+00:00"))
+    if normalized.endswith("Z"):
+        normalized = normalized[:-1] + "+00:00"
+    return datetime.fromisoformat(normalized)
+
+
+def time_value(value: str) -> datetime:
+    """Return ISO text as an aware UTC datetime, treating a missing offset as UTC.
+
+    Invalid text raises ValueError.
+    """
+    parsed = parse_iso_datetime(value)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 DISCOVERY_KINDS: tuple[str, ...] = (

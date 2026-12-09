@@ -31,14 +31,12 @@ python3 -B scripts/knowledge_graph.py validate
 
 On Windows, keep `-B` and replace `python3` with `py -3` or the qualified Python path from your setup.
 
-Records indexed by RC18 or earlier can miss a word such as `Straße` when you
-search for `STRASSE`. After updating, run `reindex` once on the same configured
-graph, then run `validate --full`. This rebuilds the search index and preserves
-record IDs, spelling, history, and the graph watermark. New records use the
-updated index as soon as you save them.
-
-If you return to RC18, run its `reindex` and `validate --full` on that graph.
-RC18 expects its own spelling in the search index during validation.
+Updated clients can find `Straße` by searching for `Straße` or `STRASSE`,
+including on records written by RC17 or RC18. You can upgrade clients that
+share a graph independently. Each client keeps its own search behavior and
+reads and writes the same v4 index format. No reindex is required. For a
+ranked search term longer than 2,000 characters with many possible folded
+spellings, Tedd uses SQLite’s native literal matching to bound the work.
 
 ## Existing v3 graphs
 

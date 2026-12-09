@@ -17,10 +17,10 @@ Entry points on the service: ``upsert_entity``, ``upsert_relation``,
 
 from __future__ import annotations
 
-import unicodedata
 from collections.abc import Iterable
 
 from . import CapturePacketError
+from .entity_identity import derived_entity_id, identity_key_signature
 from .legacy_mutation_contracts import (
     IdentityDependencies,
     JsonObject,
@@ -58,12 +58,7 @@ class LegacyIdentityService:
         A blank namespace uses the supplied default. A blank scheme or value raises
         ValueError.
         """
-        scheme = self.dependencies.normalize_key(raw.get("scheme"))
-        namespace = self.dependencies.normalize_key(raw.get("namespace")) or default_namespace
-        value = unicodedata.normalize("NFC", str(raw.get("value") or "").strip())
-        if not scheme or not value:
-            raise ValueError("Entity identity keys require nonempty scheme and value fields")
-        return scheme, namespace, value
+        return identity_key_signature(raw, default_namespace, self.dependencies.normalize_key)
 
     def normalized_identity_keys(
         self, raw: JsonObject, default_namespace: str
@@ -228,20 +223,6 @@ class LegacyIdentityService:
             )
         explicit_id = self.dependencies.explicit_record_id(raw.get("id"))
         requested_keys = self.dependencies.normalized_identity_keys(raw, namespace)
-        derived_identity: JsonObject
-        if requested_keys:
-            derived_identity = {
-                "namespace": namespace,
-                "type": entity_type,
-                "identity_key": list(sorted(requested_keys))[0],
-            }
-        else:
-            derived_identity = {
-                "namespace": namespace,
-                "type": entity_type,
-                "name": self.dependencies.normalize_key(name),
-            }
-        derived_id = self.dependencies.stable_id("entity", derived_identity)
         by_id = self.dependencies.index_by_id(_records(graph, "entities"))
         key_matches = {
             self.dependencies.canonical_entity_id(graph, _string(item["id"]))
@@ -281,7 +262,17 @@ class LegacyIdentityService:
             raise ValueError(
                 f"Entity identity already belongs to {matched_id}; cannot assign {explicit_id}"
             )
-        candidate_id = explicit_canonical or matched_id or derived_id
+        candidate_id = (
+            explicit_canonical
+            or matched_id
+            or derived_entity_id(
+                namespace,
+                entity_type,
+                self.dependencies.normalize_key(name),
+                requested_keys,
+                self.dependencies.stable_id,
+            )
+        )
         existing = by_id.get(candidate_id)
         if existing and existing.get("lifecycle") == "redacted":
             return candidate_id, False

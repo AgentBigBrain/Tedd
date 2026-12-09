@@ -147,6 +147,8 @@ class SetupBehaviorTests(unittest.TestCase):
                 ("include_descendants", 1),
                 ("store_id", "x" * 1024),
                 ("confirmed_at", "not an approval time"),
+                ("confirmed_at", "2026-01-01T00:00:00.5"),
+                ("confirmed_at", "2026-01-01T00:00:00.5-05:00"),
             ):
                 with self.subTest(key=key, value=value):
                     with self.assertRaises(ValueError):
@@ -222,7 +224,7 @@ class SetupBehaviorTests(unittest.TestCase):
                         "record_ids": ["entity_alpha"],
                         "entity_ids": ["entity_alpha"],
                         "operator_id": "operator_fixture",
-                        "confirmed_at": "2026-01-01T00:00:00Z",
+                        "confirmed_at": "2026-01-01T00:00:00.5Z",
                     }
                 ],
             }

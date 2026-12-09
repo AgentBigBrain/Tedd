@@ -195,18 +195,23 @@ class V4QueryConsistencyTests(V4TestCase):
                         self.assertEqual("Straße Café", results[0]["payload"]["name"])
             self.assertTrue(store.validate(full=True)["valid"])
 
-    def test_reindex_normalizes_old_search_documents_without_changing_records(self) -> None:
+    def test_reindex_preserves_searchable_legacy_custom_documents_and_records(self) -> None:
         with self.create_store() as store:
             item = change("venue", name="Café")
             item["search_text"] = "Straße"
             applied(store, [item], fingerprint="custom-document")
             before = store.get_record("venue")
             state = store.state()
-            with store.connection:
-                store.connection.execute("UPDATE records_fts SET search_text='Straße'")
+            self.assertEqual(
+                "Straße",
+                store.connection.execute("SELECT search_text FROM records_fts").fetchone()[0],
+            )
             self.assertTrue(store.validate(full=True)["valid"])
-            self.assertEqual(0, store.search("STRASSE")["result_count"])
+            self.assertEqual(1, store.search("STRASSE")["result_count"])
 
+            with store.connection:
+                store.connection.execute("UPDATE records_fts SET search_text='strasse'")
+            self.assertFalse(store.validate(full=True)["valid"])
             self.assertEqual("rebuilt", v4_cli._reindex_store(store)["status"])
             self.assertEqual(1, store.search("STRASSE")["result_count"])
             self.assertEqual(0, store.search("cafe")["result_count"])
@@ -214,11 +219,11 @@ class V4QueryConsistencyTests(V4TestCase):
             self.assertEqual(state, store.state())
             self.assertEqual(
                 "Straße",
-                store.connection.execute("SELECT search_text FROM records").fetchone()[0],
+                store.connection.execute("SELECT search_text FROM records_fts").fetchone()[0],
             )
             self.assertTrue(store.validate(full=True)["valid"])
 
-    def test_v3_import_indexes_casefolded_name_and_preserves_payload(self) -> None:
+    def test_v3_imported_name_matches_casefolded_query_and_preserves_payload(self) -> None:
         graph = v3.blank_graph()
         graph["entities"] = [change("venue", name="Straße Café")["payload"]]
         digest = hashlib.sha256(canonical_v3_bytes(graph)).hexdigest()
@@ -226,6 +231,99 @@ class V4QueryConsistencyTests(V4TestCase):
             self.assertEqual(1, store.search("STRASSE")["result_count"])
             self.assertEqual(graph["entities"], [store.get_record("venue")["payload"]])
             self.assertTrue(store.validate(full=True)["valid"])
+
+    def test_sharp_s_matches_mixed_spellings_in_phrases_and_prefixes(self) -> None:
+        with self.create_store() as store:
+            names = {
+                "mixed": "Straßegasse Nußmaßstab",
+                "upper": "STRAẞEGASSE NUSSMAẞSTAB",
+                "separate": "Strassegasse unrelated Nussmassstab",
+                "near": "Strasegasse Nussmassstab",
+            }
+            applied(store, [change(k, name=v) for k, v in names.items()], fingerprint="spellings")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"all": True}, subscription_id="scope")
+            phrase = "STRASSEGASSE-NUSSMASSSTAB"
+            self.assertEqual(
+                {"mixed", "upper"},
+                {r["record_id"] for r in store.search(phrase)["results"]},
+            )
+            self.assertEqual(
+                ["mixed", "upper"],
+                [r["record_id"] for r in store.search_subscription("scope", phrase)["results"]],
+            )
+            for prefix, expected in (
+                ("stras*", set(names)),
+                ("strass*", {"mixed", "upper", "separate"}),
+            ):
+                with self.subTest(prefix=prefix):
+                    results = store.search_subscription("scope", prefix)["results"]
+                    self.assertEqual(expected, {r["record_id"] for r in results})
+
+    def test_partial_matches_count_each_folded_term_once(self) -> None:
+        with self.create_store() as store:
+            applied(
+                store,
+                [
+                    change("both", name="Straße Strasse"),
+                    change("winner", name="Straße Café"),
+                    change("foreign", name="Strasse Café"),
+                ],
+                fingerprint="partial",
+            )
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"record_ids": ["winner", "both"]}, subscription_id="scope")
+            result = store.search_subscription("scope", "STRASSE Café", match="any")
+            self.assertEqual(
+                [("winner", ["strasse", "café"]), ("both", ["strasse"])],
+                [(r["record_id"], r["matched_terms"]) for r in result["results"]],
+            )
+
+    def test_ligatures_match_full_words_and_prefixes_ending_inside_the_fold(self) -> None:
+        with self.create_store() as store:
+            applied(
+                store,
+                [change("venue", name="Coﬃn ﬁnal ﬂow ﬀoo")],
+                fingerprint="ligatures",
+            )
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"all": True}, subscription_id="scope")
+            for query in ("COFFIN", "coﬃn", "final", "flow", "ffoo"):
+                with self.subTest(query=query):
+                    self.assertEqual(1, store.search(query)["result_count"])
+                    self.assertEqual(1, store.search_subscription("scope", query)["result_count"])
+            self.assertEqual(1, store.search_subscription("scope", "coff*")["result_count"])
+
+    def test_long_mixed_sharp_s_token_finds_existing_spelling(self) -> None:
+        with self.create_store() as store:
+            name = "aßss" * 48
+            applied(store, [change("mixed", name=name)], fingerprint="many-folds")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"all": True}, subscription_id="scope")
+            for query in (name, name.upper()):
+                with self.subTest(query=query):
+                    self.assertEqual(1, store.search(query)["result_count"])
+                    self.assertEqual(1, store.search_subscription("scope", query)["result_count"])
+
+    def test_long_ranked_tokens_keep_native_matching_and_scoped_limit_counts_input(self) -> None:
+        long_name = "a" * 2_000 + "ß" * 5
+        scoped_name = "a" * 1_995 + "ß" * 5
+        with self.create_store() as store:
+            applied(
+                store,
+                [
+                    change("native", name=long_name.casefold()),
+                    change("variant", name=long_name),
+                    change("scoped", name=scoped_name),
+                ],
+                fingerprint="long-terms",
+            )
+            ranked = store.search(long_name.casefold())
+            self.assertEqual(["native"], [row["record_id"] for row in ranked["results"]])
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"all": True}, subscription_id="scope")
+            scoped = store.search_subscription("scope", scoped_name)
+            self.assertEqual(["scoped"], [row["record_id"] for row in scoped["results"]])
 
     def test_subscription_prefix_search_requires_all_terms_and_preserves_literal_queries(
         self,
