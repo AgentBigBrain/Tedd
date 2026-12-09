@@ -13,11 +13,10 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
-from datetime import datetime
 from typing import NoReturn, cast
 
 from .legacy_values import scrub_value, secret_hits
-from .v4_contracts import canonical_json
+from .v4_contracts import canonical_json, parse_iso_datetime
 
 MANIFEST_BYTES = 1024 * 1024
 READING_BYTES = 32 * 1024 * 1024
@@ -377,7 +376,7 @@ def decode_limits(value: object) -> ArchiveLimits:
 def timestamp(value: object) -> str:
     result = text(value)
     try:
-        instant = datetime.fromisoformat(result.replace("Z", "+00:00"))
+        instant = parse_iso_datetime(result)
     except ValueError as error:
         raise SourceArchiveError() from error
     if instant.tzinfo is None:

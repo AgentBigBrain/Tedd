@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import unittest
 from dataclasses import asdict, replace
 from typing import TYPE_CHECKING, cast
@@ -367,9 +368,23 @@ class SourceContractTests(unittest.TestCase):
             replace(base, kind="pdf")
         with self.assertRaises(SourceArchiveError):
             replace(base, capture_method="pdf_original")
-        for instant in ("yesterday", "2026-09-05T12:00:00"):
+        for instant in ("yesterday", "2026-09-05T12:00:00", "2026-09-05T12:00:00.5"):
             with self.subTest(instant=instant), self.assertRaises(SourceArchiveError):
                 replace(base, observed_at=instant)
+
+    def test_metadata_decoder_preserves_fractional_timestamp_text(self) -> None:
+        from tedd_knowledge_graph.source_contracts import decode_metadata
+
+        from tests.knowledge_graph.test_source_archive import metadata
+
+        wire = json.loads(json.dumps(asdict(metadata())))
+        captured_at = "2026-12-08T10:20:30.5Z"
+        observed_at = "2026-12-08T05:20:30.500-05:00"
+
+        decoded = decode_metadata({**wire, "captured_at": captured_at, "observed_at": observed_at})
+
+        self.assertEqual(decoded.captured_at, captured_at)
+        self.assertEqual(decoded.observed_at, observed_at)
 
     def test_units_reject_duplicate_anchors_and_unknown_fields(self) -> None:
         from tedd_knowledge_graph.source_contracts import (

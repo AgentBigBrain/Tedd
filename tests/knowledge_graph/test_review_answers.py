@@ -89,6 +89,28 @@ class DecodeAnswersTests(unittest.TestCase):
             decoded.record_ids(), ("loop_report", "loop_review", "decision_old", "decision_new")
         )
 
+    def test_fractional_times_normalize_to_utc_microseconds(self) -> None:
+        for fraction, microseconds in (
+            ("5", "500000"),
+            ("500", "500000"),
+            ("12345", "123450"),
+            ("1234567", "123456"),
+        ):
+            with self.subTest(fraction=fraction):
+                decoded = decode(
+                    document(
+                        {
+                            "id": "loop_report",
+                            "answer": "later",
+                            "checkpoint_at": f"2026-12-08T05:20:30.{fraction}-05:00",
+                        },
+                        observed_at=f"2026-12-08T10:20:30.{fraction}Z",
+                    )
+                )
+                expected = f"2026-12-08T10:20:30.{microseconds}+00:00"
+                self.assertEqual(decoded.observed_at, expected)
+                self.assertEqual(decoded.answers[0].checkpoint_at, expected)
+
     def test_the_largest_allowed_batch_is_accepted(self) -> None:
         batch = [{"id": f"loop_{index:02}", "answer": "accept"} for index in range(MAX_ANSWERS)]
 
@@ -106,6 +128,10 @@ class DecodeAnswersTests(unittest.TestCase):
             ),
             "naive time": (
                 {**document(accept), "observed_at": "2026-02-10T09:00:00"},
+                "observed_at must include a UTC offset",
+            ),
+            "naive fractional time": (
+                document(accept, observed_at="2026-02-10T09:00:00.5"),
                 "observed_at must include a UTC offset",
             ),
             "date only": (
@@ -452,8 +478,12 @@ class BuildAnswersPacketTests(unittest.TestCase):
     def test_an_answer_older_than_the_records_latest_observation_is_refused(self) -> None:
         batch = answers(Answer("loop_open", "later", checkpoint_at=ANSWERED_AT_UTC))
 
-        with self.assertRaisesRegex(AnswersError, "changed after these answers"):
-            build_answers_packet(batch, self.observed_loop("2026-02-10T14:00:01+00:00"))
+        for observed in ("2026-02-10T14:00:01+00:00", "2026-02-10T14:00:00.5Z"):
+            with (
+                self.subTest(observed=observed),
+                self.assertRaisesRegex(AnswersError, "changed after these answers"),
+            ):
+                build_answers_packet(batch, self.observed_loop(observed))
 
     def test_an_answer_at_or_after_the_latest_observation_is_accepted(self) -> None:
         batch = answers(Answer("loop_open", "later", checkpoint_at=ANSWERED_AT_UTC))
