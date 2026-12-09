@@ -7,8 +7,9 @@ and point to an existing file and, where an anchor is given, an existing
 heading; fenced shell examples that call one of Tedd's command-line scripts
 fit that script's own argument parser; ``mcp:`` markers and JSON ``tools/call``
 examples name tools and arguments that the MCP servers declare; fenced JSON
-examples are valid JSON; and the routing evaluation reports name the evaluator
-schema and hold no Codex task link.
+examples are valid JSON; the routing evaluation reports name the evaluator
+schema and hold no Codex task link; and the newest versioned changelog entry
+records its release checks.
 
 Links to ``http``, ``https``, ``mailto`` and ``codex`` addresses are skipped. No
 documented command is run: the parsers are built and given the documented
@@ -453,6 +454,35 @@ def routing_evaluation_errors(evaluations: Path = ROUTING_EVALUATIONS) -> list[s
     return errors
 
 
+def release_evidence_errors(changelog: str) -> list[str]:
+    """Check the two release outcomes in the newest versioned changelog section."""
+    # Ignore commented text and fenced examples when looking for headings and bullets.
+    visible = re.sub(
+        r"<!--.*?(?:-->|\Z)|^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}\1[`~]*[ \t]*$|\Z)",
+        "",
+        changelog,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    release = re.search(
+        r"^## (\d+\.\d+\.\d+\b[^\n]*)\n(.*?)(?=^## |\Z)",
+        visible,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    if release is None:
+        return ["CHANGELOG.md: missing versioned release heading"]
+    errors: list[str] = []
+    for label in ("Private MemoryBench", "Backup/restore rehearsal"):
+        outcomes = re.findall(rf"^- {label} ([^\n]*(?:\n  [^\n]+)*)", release[2], re.MULTILINE)
+        if len(outcomes) != 1 or not re.fullmatch(
+            r"passed(?:\.(?: .+)?)?|was not needed because .*\w.*", " ".join(outcomes[0].split())
+        ):
+            errors.append(
+                f"CHANGELOG.md ({release[1]}): record '{label} passed.' or "
+                f"'{label} was not needed because <reason>.' once."
+            )
+    return errors
+
+
 def main() -> int:
     files = markdown_files()
     link_errors, link_count = check_links(files)
@@ -461,6 +491,7 @@ def main() -> int:
     mcp_errors, mcp_count = check_mcp_examples(files, schemas)
     json_errors, json_count = check_json_examples(files, schemas)
     errors = link_errors + cli_errors + mcp_errors + json_errors + routing_evaluation_errors()
+    errors.extend(release_evidence_errors((ROOT / "CHANGELOG.md").read_text(encoding="utf-8")))
     if errors:
         print("Documentation check failed:", file=sys.stderr)
         for error in errors:

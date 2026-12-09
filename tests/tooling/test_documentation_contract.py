@@ -17,6 +17,31 @@ import check_documentation as documentation  # noqa: E402
 
 
 class DocumentationContractTests(unittest.TestCase):
+    def test_latest_version_requires_its_own_release_check_results(self) -> None:
+        passed = "- Private MemoryBench passed.\n- Backup/restore rehearsal passed.\n"
+        other_entries = f"## Unreleased\n{passed}\n## 2040-01-03: Repository updates\n{passed}"
+        for results, missing in (
+            (passed, []),
+            (
+                "- Backup/restore rehearsal was not needed because only recall changed.\n",
+                ["Private MemoryBench"],
+            ),
+            (
+                "- Private MemoryBench was not needed because only recovery changed.\n"
+                "- Backup/restore rehearsal was not needed because\n",
+                ["Backup/restore rehearsal"],
+            ),
+            (f"```markdown\n{passed}```\n", ["Private MemoryBench", "Backup/restore rehearsal"]),
+            (passed + "- Private MemoryBench failed.\n", ["Private MemoryBench"]),
+        ):
+            with self.subTest(results=results):
+                changelog = f"{other_entries}\n## 2.0.0-rc.1: 2040-01-02\n{results}\n## 1.9.0: 2040-01-01\n{passed}"
+                errors = documentation.release_evidence_errors(changelog)
+                self.assertEqual(len(missing), len(errors), errors)
+                for label, error in zip(missing, errors, strict=True):
+                    self.assertIn(label, error)
+        self.assertTrue(documentation.release_evidence_errors(other_entries))
+
     def test_indented_shell_fences_check_list_examples_and_stop_at_the_closing_fence(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -44,7 +44,7 @@ When preparing a package release:
 3. Run `./scripts/verify-release.sh` on macOS/Linux or `.\scripts\verify-release.ps1` on Windows. The direct cross-platform entrypoint is `python scripts/verify_release.py`; use `python3` when that is the installed Python 3.10+ command.
 4. Install the reviewed pip version (`python -m pip install pip==26.1.2`), install the PEP 735 developer group (`python -m pip install --group dev`), and run `python scripts/verify_release.py --quality` for Ruff, gradual mypy checks, and branch coverage.
 5. Validate the canonical skills, compatibility alias and repository-local Python guidance with the current Codex skill validators using the commands below. The required repository gate validates the Codex-native manifest, local MCP declarations, Agent Plugins v1 portable manifest and metadata parity. Validate the Claude-native manifest with the selected Claude Code installation as described below. Plugin Creator package validation is an optional additional check.
-6. Run the private production MemoryBench suite only when a read boundary changed. Run full graph validation and Graph Steward review for architecture, identity, authority, migration, privacy, or projection changes. Use isolated or explicitly authorized state and keep private evidence outside Git.
+6. Follow [Release check results](#release-check-results) to decide when to run private MemoryBench and rehearse backup and restore. Evaluate all changes since the previous release. Run full graph validation and Graph Steward review for architecture, identity, authority, migration, privacy, or projection changes. Use isolated or explicitly authorized state and keep private evidence outside Git.
 7. Verify the repository-local commit identity, commit the reviewed candidate, and run final gates from a clean checkout of that exact commit. Push when authorized and check its own CI run. CI runs on pull requests and on `main`, `fix/**`, and `tedd-*-beta.*` pushes; pushing another branch alone does not start it.
 8. Open a pull request when authorized. Require review and green CI before merge. Do not infer permission to merge or install from permission to push.
 9. After the reviewed merge and green CI, tag the release (`vMAJOR.MINOR.PATCH`, with its prerelease suffix for a beta) and verify the approved marketplace installation. Distributed artifacts are immutable; never replace an existing version with different bytes.
@@ -139,6 +139,31 @@ Every release note must state:
 - whether private MemoryBench and backup/restore rehearsals passed when applicable.
 
 Never use a plugin install hook to migrate or initialize live runtime state. A fresh operator explicitly runs the seed-free `init-v4` command; an existing v3 operator runs the digest-gated `upgrade-v4` flow after backup and review.
+
+### Release check results
+
+Run private MemoryBench when a release changes a **read boundary**. This includes
+changes to which store a request can reach, who can read from it, which records
+or source metadata the caller receives, how much is disclosed, or when access
+is withheld.
+Examples include adding a host that can look up source metadata, changing
+scope filters or result budgets, and refusing a missing configuration that
+previously selected the default graph. A wording change to an error for a
+request already refused leaves that boundary intact. Use focused tests for
+the specific host, scope, or refusal as well as the private recall suite.
+
+Rehearse backup and restore when a release changes how data is backed up,
+restored, migrated, or read across an upgrade or rollback. Use a disposable
+restore and verify that the target version can validate and read the saved data.
+
+Put one bullet for each check in the versioned changelog entry and copy both
+to the GitHub release notes. Start with `Private MemoryBench passed.` or
+`Backup/restore rehearsal passed.` and summarize what was verified. If a
+check does not apply, use the same name followed by `was not needed because`
+and the release-specific reason. Keep private cases and detailed reports
+outside Git. A required check that failed or is still pending keeps the
+release open. The documentation checker looks for both statements. Reviewers
+verify the evidence behind them.
 
 ## Optional MCP qualification
 
