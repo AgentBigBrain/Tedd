@@ -977,7 +977,7 @@ class KnowledgeGraphV4:
     ) -> list[_v4_queries.RecordSnapshot]:
         """Find identity-key or alias matches within one read snapshot.
 
-        Combine and sort matching IDs, cap the candidates, then filter by entity type.
+        Return matching records in ID order, applying the type filter before the limit.
         """
         with self.read_snapshot():
             return _v4_queries.find_entities(

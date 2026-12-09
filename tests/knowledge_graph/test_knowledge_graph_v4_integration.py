@@ -1077,6 +1077,88 @@ class CapturePlanIntegrationTests(TemporaryIntegrationCase):
         self.assertNotEqual(completed.returncode, 0)
         return {"error_output": completed.stdout + completed.stderr}
 
+    def test_crowded_aliases_cannot_hide_a_client_or_make_a_reference_unique(self) -> None:
+        original = "entity_z_customer"
+        customer = entity_change(original, namespace="audit", name="North")
+        customer["payload"]["type"] = "client"
+        sites = [
+            entity_change(f"entity_site_{n:03}", namespace="audit", name=f"Site {n}")
+            for n in range(510)
+        ]
+        for site in sites:
+            site["payload"]["aliases"] = ["North"]
+        self.packet("event_in_audit", "Reviewed customer update")
+        packet = json.loads(self.packet_path.read_bytes())
+        packet["entities"] = [{"name": "North", "type": "client", "namespace": "audit"}]
+        packet["events"][0]["entity_refs"] = ["North"]
+        private_write(self.packet_path, packet)
+        with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
+            store.apply_changes(
+                [*sites, customer],
+                fingerprint="crowded-alias-fixture",
+                producer_agent_id="agent-test",
+                task_id="task-test",
+                run_id="run-fixture",
+                based_on_watermark=store.watermark,
+                discovery_kind="verification",
+            )
+            self.assertTrue(store.validate(full=True)["valid"])
+
+        plan = self.root / "customer.plan"
+        preview = self.capture_cli("--dry-run", "--plan-output", str(plan))
+        applied = self.capture_cli(
+            "--expect-plan-file", str(plan), "--expect-fingerprint", preview["fingerprint"]
+        )
+        self.assertEqual("captured", applied["status"])
+        with v4.open_store(self.store_path, readonly=True) as store:
+            self.assertEqual(2, store.get_record(original)["revision"])
+            event = required_object_field(store.get_record("event_in_audit"), "payload")
+            self.assertEqual([original], event["entity_refs"])
+            clients = store.find_entities(names=["North"], namespace="audit", entity_type="client")
+            self.assertEqual([original], [item["record_id"] for item in clients])
+            self.assertTrue(store.validate(full=True)["valid"])
+
+            # Both declarations resolve to the same packet-local name.
+            packet["entities"].append({**packet["entities"][0], "id": original})
+            packet["events"][0]["id"] = "event_local_repeat"
+            packet["events"][0]["title"] = "Repeated declaration"
+            private_write(self.packet_path, packet)
+            self.assertEqual("would_capture", self.capture_cli("--dry-run")["status"])
+
+            del packet["entities"]
+            packet["events"][0]["id"] = "event_ambiguous"
+            private_write(self.packet_path, packet)
+            watermark = store.watermark
+            rejected = self.capture_cli("--dry-run", success=False)
+            self.assertIn("stable entity ID", rejected["error_output"])
+            self.assertEqual(watermark, store.watermark)
+
+    def test_capture_refuses_two_existing_client_identities_with_the_same_name(self) -> None:
+        clients = [
+            entity_change(record_id, namespace="audit", name="North")
+            for record_id in ("entity_first", "entity_second")
+        ]
+        for client in clients:
+            client["payload"]["type"] = "client"
+        self.packet("event_audit", "Conflicting customer names")
+        packet = json.loads(self.packet_path.read_bytes())
+        packet["entities"] = [{"name": "North", "namespace": "audit", "type": "client"}]
+        private_write(self.packet_path, packet)
+        with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
+            store.apply_changes(
+                clients,
+                fingerprint="duplicate-name-fixture",
+                producer_agent_id="agent-test",
+                task_id="task-test",
+                run_id="run-fixture",
+                based_on_watermark=store.watermark,
+                discovery_kind="verification",
+            )
+            before = store.state()
+            rejected = self.capture_cli("--dry-run", success=False)
+            self.assertIn("identity is ambiguous", rejected["error_output"])
+            self.assertEqual(before, store.state())
+
     def test_reviewed_capture_is_searchable_with_authority_and_source_privacy_intact(self) -> None:
         private_write(
             self.packet_path,

@@ -14,6 +14,7 @@ import copy
 import json
 import re
 import sqlite3
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from contextvars import ContextVar
@@ -24,6 +25,7 @@ from tedd_knowledge_graph.handoff_receipts import validate_prompt_id
 from tedd_knowledge_graph.preferences import is_preference_scope, validate_preference_record
 from tedd_knowledge_graph.v4_capture_hints import capture_suggestions
 from tedd_knowledge_graph.v4_cli_contracts import CaptureRequest, V4CLIError
+from tedd_knowledge_graph.v4_queries import entity_label_ids
 
 MAX_CAPTURE_SLICE_RECORDS = 2_000
 MAX_CAPTURE_RELATED_RECORDS = 2_000
@@ -433,12 +435,14 @@ def _coverage_existing_ids(packet: Mapping[str, object]) -> set[str]:
     return result
 
 
-def _reference_names(records: Mapping[str, Sequence[Mapping[str, object]]]) -> set[str]:
+def _external_reference_names(
+    store: CaptureStore,
+    records: Mapping[str, Sequence[Mapping[str, object]]],
+    packet: Mapping[str, object],
+    selected: set[str],
+) -> set[str]:
+    """Return references that still need a lookup after accounting for packet-local bindings."""
     names: set[str] = set()
-    for item in records["entities"]:
-        name = _legacy().normalize_space(item.get("name"))
-        if name:
-            names.add(name)
     for collection in records.values():
         for item in collection:
             for field in ("source", "target", "from", "to"):
@@ -453,6 +457,20 @@ def _reference_names(records: Mapping[str, Sequence[Mapping[str, object]]]) -> s
                         for value in values
                         if _legacy().normalize_space(value)
                     )
+    # The resolver gives explicit packet refs and unique packet-local names priority.
+    local_names = Counter(
+        _legacy().normalize_space(item.get("name")) for item in records["entities"]
+    )
+    names.difference_update(name for name, count in local_names.items() if count == 1)
+    names.difference_update(
+        _legacy().normalize_space(item.get(field))
+        for item in records["entities"]
+        for field in ("id", "ref")
+    )
+    if any(name in local_names for name in names):
+        # Repeated declarations can still resolve to one canonical entity.
+        graph, _ = _slice_graph(store, selected)
+        names.difference_update(_resolved_local_refs(graph, records, packet))
     return names
 
 
@@ -466,28 +484,64 @@ def _add_result_ids(target: set[str], results: Iterable[Mapping[str, object]]) -
 def _entity_candidates(
     store: CaptureStore,
     records: Mapping[str, Sequence[Mapping[str, object]]],
+    packet: Mapping[str, object],
     selected: set[str],
 ) -> None:
+    """Load declaration identities and unresolved name references for semantic capture.
+
+    Refuse an incomplete lookup before planning a creation or choosing an owner.
+    Packet-local references and exact IDs take precedence over unqualified aliases.
+    """
     for raw in records["entities"]:
         namespace = _legacy().normalize_key(raw.get("namespace")) or "global"
         entity_type = _legacy().normalize_key(raw.get("type")) or "thing"
         identity_keys = raw.get("identity_keys", [])
         if not isinstance(identity_keys, list):
             raise ValueError("Entity identity_keys must be a list")
-        found = store.find_entities(
-            identity_keys=[item for item in identity_keys if isinstance(item, Mapping)],
+        if identity_keys:
+            owners = store.find_entities(
+                identity_keys=[item for item in identity_keys if isinstance(item, Mapping)],
+                namespace=namespace,
+                limit=500,
+            )
+            if len(owners) == 500:
+                raise ValueError("Too many identity-key owners; use a stable entity ID")
+            _add_result_ids(selected, owners)
+        matches = entity_label_ids(
+            store.connection,
+            [_legacy().normalize_space(raw.get("name"))],
             namespace=namespace,
             entity_type=entity_type,
-            names=[_legacy().normalize_space(raw.get("name"))],
-            limit=100,
+            current_primary_name=True,
+            normalize_key=_legacy().normalize_key,
+            limit=501,
         )
-        _add_result_ids(selected, found)
-    # References often omit namespace. Load every exact alias candidate and let
-    # the mature resolver reject ambiguity instead of guessing.
-    names = sorted(_reference_names(records))
+        if len(matches) > 500:
+            raise ValueError("Too many matching entities to resolve this declaration safely")
+        selected.update(matches)
+    # Resolve remaining free-text references across namespaces. Exact IDs take
+    # precedence even when the same string is an alias on other entities.
+    names = sorted(_external_reference_names(store, records, packet, selected))
     for start in range(0, len(names), 100):
-        found = store.find_entities(names=names[start : start + 100], limit=500)
-        _add_result_ids(selected, found)
+        batch = names[start : start + 100]
+        placeholders = ",".join("?" for _ in batch)
+        exact = {
+            str(row[0])
+            for row in store.connection.execute(
+                f"SELECT record_id FROM records WHERE collection='entities' AND record_id IN ({placeholders})",
+                batch,
+            )
+        }
+        selected.update(exact)
+        matches = entity_label_ids(
+            store.connection,
+            [name for name in batch if name not in exact],
+            normalize_key=_legacy().normalize_key,
+            limit=501,
+        )
+        if len(matches) > 500:
+            raise ValueError("Too many matching entities; use a stable entity ID")
+        selected.update(matches)
 
 
 def _surface_candidates(
@@ -822,7 +876,7 @@ def _build_capture_slice(
     records = _packet_records(scrubbed_packet)
     selected = _record_ids_from_packet(records)
     selected.update(_coverage_existing_ids(scrubbed_packet))
-    _entity_candidates(store, records, selected)
+    _entity_candidates(store, records, scrubbed_packet, selected)
     surface_ids = _surface_candidates(store, records, selected)
     if records["entity_redirects"] and selected:
         redirect_surfaces = store.records_referencing(

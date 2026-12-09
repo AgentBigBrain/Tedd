@@ -7,6 +7,16 @@ for source and installation status; older entries retain their original test lim
 Tedd commit identifiers from before the public repository was created refer to records
 in the maintainers' private archive and are kept as historical references.
 
+## Unreleased
+
+- Capture updates the existing client when many sites share its name as an
+  alias. If the matching clients are ambiguous, supply the intended entity ID.
+- Scoped and ranked search now find words such as `Straße` with either
+  `Straße` or `STRASSE`. Results keep their original spelling. To update
+  older records, follow the [search index instructions](docs/KNOWLEDGE_GRAPH_COMPATIBILITY.md#existing-v4-graphs).
+- Source metadata and review answers accept fractional seconds consistently
+  across supported Python versions, including timestamps ending in `.5Z`.
+
 ## 2026-12-08: Repository updates
 
 - Check that the newest versioned release note records the results of MemoryBench

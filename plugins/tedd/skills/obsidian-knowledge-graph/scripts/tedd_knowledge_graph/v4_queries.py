@@ -398,6 +398,53 @@ def history(
     }
 
 
+def entity_label_ids(
+    connection: sqlite3.Connection,
+    names: Sequence[str],
+    *,
+    normalize_key: Callable[[object], str],
+    limit: int,
+    namespace: str | None = None,
+    entity_type: str | None = None,
+    current_primary_name: bool = False,
+) -> list[str]:
+    """Return distinct entity IDs matching the requested labels and type before the limit.
+
+    Capture resolves declarations by current primary name. Ordinary name references
+    may also match aliases. Registry rows retain old labels after renames.
+    """
+    if not names:
+        return []
+    placeholders = ",".join("?" for _ in names)
+    clause = f"a.label_norm IN ({placeholders})"
+    parameters: list[object] = [normalize_key(name) for name in names]
+    joins = ""
+    if namespace is not None:
+        clause += " AND a.namespace=?"
+        parameters.append(normalize_key(namespace) or "global")
+    if current_primary_name or entity_type is not None:
+        joins = " JOIN records r ON r.record_id=a.entity_id"
+    if entity_type is not None:
+        joins += " JOIN record_revision_payloads p ON p.record_id=r.record_id AND p.revision=r.current_revision"
+        type_key = "tedd_normalize_key(json_extract(p.payload_json,'$.type'))"
+        if current_primary_name:
+            type_key = f"COALESCE(NULLIF({type_key},''),'thing')"
+        clause += f" AND {type_key}=?"
+        parameters.append(normalize_key(entity_type))
+    if current_primary_name:
+        clause += " AND a.label_kind='name' AND a.last_watermark=r.last_watermark"
+        clause += " AND COALESCE(r.lifecycle,'')!='redacted'"
+    parameters.append(limit)
+    return [
+        str(row[0])
+        for row in connection.execute(
+            f"SELECT DISTINCT a.entity_id FROM entity_aliases a {joins} WHERE {clause} "
+            "ORDER BY a.entity_id LIMIT ?",
+            parameters,
+        )
+    ]
+
+
 def find_entities(
     connection: sqlite3.Connection,
     *,
@@ -416,8 +463,7 @@ def find_entities(
     ``global``, and its value is case-folded when the scheme's normalization is
     ``casefold``. ``names`` are matched against normalized alias labels, within
     ``namespace`` when one is given. The IDs from both lookups are merged, sorted
-    and cut to ``limit`` before the records are loaded; ``entity_type`` is applied
-    after that cut.
+    and cut to ``limit`` after matching the requested entity type.
 
     Args:
         limit: Clamped to the range 1 to 500. It also caps the alias lookup.
@@ -443,33 +489,26 @@ def find_entities(
         ).fetchone()
         if row:
             ids.add(str(row[0]))
-    normalized_names = [
-        dependencies.normalize_key(item) for item in names if dependencies.normalize_space(item)
-    ]
-    if normalized_names:
-        placeholders = ",".join("?" for _ in normalized_names)
-        parameters: list[object] = [*normalized_names]
-        clause = f"label_norm IN ({placeholders})"
-        if namespace is not None:
-            clause += " AND namespace=?"
-            parameters.append(dependencies.normalize_key(namespace) or "global")
-        parameters.append(limit)
-        ids.update(
-            str(row[0])
-            for row in connection.execute(
-                f"SELECT entity_id FROM entity_aliases WHERE {clause} LIMIT ?",
-                parameters,
-            )
-        )
-    records = records_loader(sorted(ids)[:limit])
-    if entity_type is not None:
+    if ids and entity_type is not None:
         target = dependencies.normalize_key(entity_type)
-        records = [
-            item
-            for item in records
+        ordered_ids = sorted(ids)
+        ids = {
+            item["record_id"]
+            for start in range(0, len(ordered_ids), 500)
+            for item in records_loader(ordered_ids[start : start + 500])
             if dependencies.normalize_key(_record_payload(item).get("type")) == target
-        ]
-    return records
+        }
+    ids.update(
+        entity_label_ids(
+            connection,
+            names,
+            namespace=namespace,
+            entity_type=entity_type,
+            limit=limit,
+            normalize_key=dependencies.normalize_key,
+        )
+    )
+    return records_loader(sorted(ids)[:limit])
 
 
 def _reference_targets(target_ids: Iterable[str], dependencies: QueryDependencies) -> list[str]:
