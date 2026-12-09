@@ -10,7 +10,7 @@ in the maintainers' private archive and are kept as historical references.
 ## Unreleased
 
 - Capture updates the existing client when many sites share its name as an
-  alias. If the matching clients are ambiguous, supply the intended entity ID.
+  alias. If multiple clients match the declaration, capture refuses the save.
 - Scoped and ranked search now find words such as `Straße` with either
   `Straße` or `STRASSE`. Results keep their original spelling. To update
   older records, follow the [search index instructions](docs/KNOWLEDGE_GRAPH_COMPATIBILITY.md#existing-v4-graphs).
