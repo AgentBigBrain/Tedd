@@ -7,6 +7,12 @@ for source and installation status; older entries retain their original test lim
 Tedd commit identifiers from before the public repository was created refer to records
 in the maintainers' private archive and are kept as historical references.
 
+## 2026-12-08: Repository updates
+
+- Check that the newest versioned release note records the results of MemoryBench
+  and the backup/restore rehearsal. The [release guide](docs/RELEASING.md#release-check-results)
+  explains when to run each check.
+
 ## 1.2.0-rc.18: 2026-12-08
 
 In Codex, all eleven source commands accept named fields or an existing
@@ -19,6 +25,11 @@ graph schema v4, Obsidian projection format v4, and RC17's archive and reader
 formats. Upgrading requires no migration, reindex, or archive conversion.
 Callers rolling back to RC17 must use `argv` in Codex. The optional Claude
 source lookup requires RC18.
+
+- Private MemoryBench passed. All three cases passed twice on a frozen snapshot.
+- Backup/restore rehearsal passed. A populated RC17 backup was restored and
+  validated on RC18 and RC17. Both returned the same saved record.
+  [Verification in PR #43](https://github.com/AgentBigBrain/Tedd/pull/43)
 
 - `bind_memory` now tells named and flag-array callers when to run a new preview,
   fix the capture request, or check access to a packet or plan file. Source and
@@ -197,6 +208,10 @@ RC14 supports Python 3.10–3.14 on Windows, macOS, and Linux. It uses the same
 v4 graph and Obsidian projection formats and reads the same source archives as
 RC13. Upgrading requires no migration or index rebuild. RC13 can still read
 these data formats if you roll back.
+
+- Private MemoryBench passed. All three CLI recall cases passed twice on a frozen snapshot.
+- Backup/restore rehearsal was not needed because the change affected only reads.
+  [RC14 release notes](https://github.com/AgentBigBrain/Tedd/releases/tag/v1.2.0-rc.14)
 
 ## 2026-11-11: Repository updates
 

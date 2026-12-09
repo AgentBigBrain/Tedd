@@ -34,7 +34,7 @@ development guidance and historical evidence.
 | --- | --- |
 | [Contributing](../CONTRIBUTING.md) | Engineering workflow, cross-platform requirements, testing, commit messages, and squash pull requests |
 | [Maintaining documentation](DOCUMENTATION.md) | Document ownership, writing standards, and verification |
-| [Release process](RELEASING.md) | Versioning, source verification, and installation qualification |
+| [Release process](RELEASING.md) | Versioning, MemoryBench and backup/restore requirements, source verification, and installation checks |
 | [Changelog](../CHANGELOG.md) | Notable changes by version |
 | [Python development skill](../.agents/skills/python-development/SKILL.md) | Repository-only Python guidance: typed transport boundaries, failure categories, bounded parsing and focused rule cards |
 | [Graph storage compatibility](KNOWLEDGE_GRAPH_COMPATIBILITY.md) | What a v3 upgrade preserves, how to resume an interrupted switch, and what rollback requires |
