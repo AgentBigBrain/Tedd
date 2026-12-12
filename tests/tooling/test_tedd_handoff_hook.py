@@ -43,7 +43,10 @@ class HandoffHookTests(HandoffFixture):
         }
 
     def bound(self):
+        with v4.open_store(self.store_path, readonly=True) as store:
+            state = store.state()
         return {
+            "binding": {key: state[key] for key in ("store_id", "generation")},
             "consumer_id": "consumer_alpha",
             "agent_id": "agent_alpha",
             "task_id": "task_alpha",
@@ -424,12 +427,14 @@ class HandoffHookTests(HandoffFixture):
             str(config),
         ]
 
-        def run_event(name):
+        def run_event(name, prompt_id="prompt_alpha"):
             result = subprocess.run(
                 command,
                 input=json.dumps(
                     self.event(
                         name,
+                        prompt_id,
+                        turn_id=prompt_id,
                         prompt="private synthetic prompt",
                         transcript_path="never-open-this-file",
                     )
@@ -478,11 +483,38 @@ class HandoffHookTests(HandoffFixture):
             self.assertEqual(before, store.state())
             self.assertTrue(store.validate(full=True)["valid"])
 
-        # The same approved project must stop writing handoffs if its graph goes missing.
-        self.store_path.rename(self.root / "moved.sqlite3")
-        before_files = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
-        response = run_event("UserPromptSubmit")
-        self.assertNotIn("decision", response)
-        self.assertEqual(
-            {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}, before_files
-        )
+        def current():
+            result = subprocess.run(
+                [*command, "--current-prompt", "task_alpha"],
+                env=environment,
+                capture_output=True,
+                check=True,
+                timeout=20,
+            )
+            return json.loads(result.stdout)
+
+        for host in ("claude", "codex"):
+            command[command.index("--host") + 1] = host
+            with self.subTest(host=host):
+                run_event("UserPromptSubmit", "prompt_a")
+                self.assertEqual(current()["prompt_id"], "prompt_a")
+                moved = self.root / "moved.sqlite3"
+                self.store_path.rename(moved)
+                response = run_event("UserPromptSubmit", "prompt_b")
+                self.assertIn("pending", response["systemMessage"])
+                self.assertNotIn("private synthetic", str(response))
+                self.assertNotIn(str(self.root), str(response))
+                self.assertEqual({}, run_event("Stop", "prompt_b"))
+                self.assertFalse(self.store_path.exists())
+                moved.rename(self.store_path)
+                self.assertEqual(current(), {"prompt_id": None, "status": "pending"})
+                run_event("UserPromptSubmit", "prompt_c")
+                self.assertEqual(current()["prompt_id"], "prompt_c")
+                self.store_path.rename(moved)
+                with v4.create_store(self.store_path):
+                    self.assertEqual("pending", current()["status"])
+                    self.assertIn("systemMessage", run_event("UserPromptSubmit", "replacement"))
+                self.store_path.rename(self.root / (host + "-replacement.sqlite3"))
+                moved.rename(self.store_path)
+                self.assertEqual("pending", current()["status"])
+                self.assertEqual({}, run_event("Stop", "prompt_b"))

@@ -9,6 +9,8 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Warn once when a bound prompt cannot be registered. Clear the stale prompt and require matching host, session, and graph identity before reporting it as recorded.
+
 - Check the final encoded size of each setup file before publishing any changes so an oversized binding cannot block future sessions.
 
 - Require an explicit `--store` when creating a custom graph configuration. Setup previews show the store and vault. Existing configurations and default setup retain their targets.
