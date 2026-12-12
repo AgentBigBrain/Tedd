@@ -459,9 +459,15 @@ class Archive:
         paths = self._all_files()
         for path in paths:
             self._valid_relative(path.relative_to(self.root))
-            if path.parent.name == "pending":
-                raise SourceArchiveError("capture_incomplete")
+        self._verify_histories()
+        return paths
+
+    def _verify_histories(self) -> None:
+        """Refuse incomplete snapshots before recovery can discard orphaned heads."""
         for archive in self._scopes():
+            if archive._entries("pending"):
+                raise SourceArchiveError("capture_incomplete")
+            sources: set[str] = set()
             revoked = {
                 key for d in archive._denials() if d.disposition == "erase" for key in d.manifests
             }
@@ -470,8 +476,10 @@ class Archive:
                     raise SourceArchiveError("capture_incomplete")
                 manifest = archive._manifest(path.name)
                 archive._objects(manifest)
+                sources.add(manifest.metadata.logical_key)
                 archive._history(manifest.metadata.logical_key)
-        return paths
+            if sources != {head.name for head in archive._entries("heads")}:
+                raise SourceArchiveError("capture_incomplete")
 
     def _entries(self, name: str) -> tuple[Path, ...]:
         path = self.scoped / name
@@ -1819,6 +1827,9 @@ class Archive:
             for path, _ in approved:
                 if path.name != "archive.json":
                     cls._copy_file(backup / path, destination / path)
+            cls._copy_file(current.root / "archive.json", destination / "archive.json")
+            result = cls(destination, current.scope, readonly=False)
+            result._verify_histories()
             # A scope may have been created and forgotten after this backup.
             # Its exclusions need the same validated identity and directory layout.
             cls._copy_layout(current.root, destination)
@@ -1840,8 +1851,6 @@ class Archive:
                         source, DENIAL_BYTES
                     ):
                         raise SourceArchiveError()
-            cls._copy_file(current.root / "archive.json", destination / "archive.json")
-            result = cls(destination, current.scope, readonly=False)
             for archive in result._scopes():
                 archive.recover()
             # Failure above leaves an inert destination, never a readable partial

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import multiprocessing
 import os
 import tempfile
@@ -2251,6 +2252,44 @@ class SourceArchiveTests(unittest.TestCase):
         with self.assertRaises(SourceArchiveError):
             restored_other.read(receipt.ref)
         self.assertEqual(list((restored_other.scoped / "blobs").iterdir()), [])
+
+    def test_backup_and_restore_refuse_orphaned_heads_even_with_matching_inventory(self) -> None:
+        from tedd_knowledge_graph.source_archive import Archive
+
+        first = self.publish().ref
+        missing = self.archive.scoped / "versions" / first.manifest_sha256
+        original = missing.read_bytes()
+        missing.unlink()
+        with self.assertRaises(SourceArchiveError):
+            self.archive.backup(self.parent / "empty")
+        missing.write_bytes(original)
+        set_private_path_mode(missing, 0o600)
+        second = self.archive.publish(
+            payload=self.payload,
+            metadata=replace(metadata(), source_id="other-case"),
+            units=self.units,
+        ).ref
+        backup = self.parent / "snapshot"
+        self.archive.backup(backup)
+        intact = Archive.restore(backup, self.parent / "intact", current=self.archive)
+        for ref in (first, second):
+            self.assertEqual(intact.read(ref), self.archive.read(ref))
+
+        relative = missing.relative_to(self.root)
+        (backup / relative).unlink()
+        inventory = backup / "backup.json"
+        index = json.loads(inventory.read_bytes())
+        del index["files"][relative.as_posix()]
+        inventory.write_bytes(encode(index))
+        destination = self.parent / "incomplete"
+        with self.assertRaisesRegex(SourceArchiveError, "capture_incomplete"):
+            Archive.restore(backup, destination, current=self.archive)
+        with self.assertRaises(SourceArchiveError):
+            Archive.open(destination, scope=SCOPE)
+        self.assertEqual(original, missing.read_bytes())
+        missing.unlink()
+        with self.assertRaises(SourceArchiveError):
+            self.archive.backup(self.parent / "partial")
 
     def test_restoring_missing_inventory_entries_is_not_accepted(self) -> None:
         from tedd_knowledge_graph.source_archive import Archive

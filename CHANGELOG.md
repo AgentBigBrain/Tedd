@@ -9,6 +9,8 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Reject source backups and restores with missing version histories, including an orphaned head in an otherwise intact scope.
+
 - Exercise compatibility with disposable RC17 and RC18 graphs and verify protected names in the test suite.
 
 - Capture updates the existing client when many sites share its name as an
