@@ -1068,16 +1068,8 @@ def _validated_packet(request: CaptureRequest) -> dict[str, object]:
     return raw_packet
 
 
-def _execute_capture(
-    store: object,
-    request: CaptureRequest,
-) -> dict[str, object]:
-    """Execute the ``knowledge_graph_v4_cli.CaptureHandler`` contract."""
-    if not isinstance(store, _dependencies().store_type):
-        raise TypeError("Capture handler requires an open KnowledgeGraphV4 store")
-    capture_store = cast(CaptureStore, store)
-    if request.handoff_prompt_id is not None:
-        validate_prompt_id(request.handoff_prompt_id)
+def _require_capture_context(capture_store: CaptureStore, request: CaptureRequest) -> None:
+    """Reject a mismatched task owner, invalid watermark or unsigned absence check."""
     consumer = capture_store.connection.execute(
         "SELECT agent_id,task_id,parent_task_id FROM consumers WHERE consumer_id=?",
         (request.consumer_id,),
@@ -1114,6 +1106,70 @@ def _execute_capture(
         raise V4CLIError(
             "based_on_watermark exceeds current committed state", code="invalid_request"
         )
+
+
+def _validate_changed_preferences(
+    graph: Mapping[str, object], changes: Sequence[dict[str, object]]
+) -> None:
+    """Reject invalid preference records and claims with mixed global and local subjects."""
+    surfaces = {str(item["id"]): item for item in _graph_records(graph, "claim_surfaces")}
+    for change in changes:
+        payload = _object_dict(change["payload"], label="Preference admission payload")
+        validate_preference_record(str(change["collection"]), payload)
+        if change["collection"] == "claims" and payload.get("family") == "preference":
+            surface = surfaces[str(payload["surface_ref"])]
+            validate_preference_record("claim_surfaces", surface)
+            if any(
+                is_preference_scope(ref)
+                for ref in cast(list[object], payload.get("entity_refs", []))
+            ) and payload.get("entity_refs") != surface.get("subject_refs"):
+                raise ValueError("A preference can cite the global scope only as its sole subject")
+
+
+def _note_missing_checkpoint(
+    result: dict[str, object],
+    changes: Sequence[dict[str, object]],
+    before: Mapping[str, PriorRecord],
+) -> None:
+    """Flag a new unfinished loop without a checkpoint in the capture result."""
+    if any(
+        item["collection"] == "open_loops"
+        and item["record_id"] not in before
+        and _object_dict(item["payload"], label="New loop").get("checkpoint_at") is None
+        and _object_dict(item["payload"], label="New loop").get("status") in {"open", "candidate"}
+        for item in changes
+    ):
+        adjustments = result.get("policy_adjustments", [])
+        if not isinstance(adjustments, list):
+            raise ValueError("Capture policy adjustments must be a list")
+        result["policy_adjustments"] = [*adjustments, "loop_without_checkpoint"]
+
+
+def _validate_capture_graph(graph: dict[str, object]) -> dict[str, object]:
+    """Return the validation report or reject the proposed graph slice."""
+    validation = _object_dict(_legacy().validate_graph(graph), label="Capture validation")
+    if not bool(validation.get("valid")):
+        errors_value = validation.get("errors", [])
+        if not isinstance(errors_value, list):
+            raise _storage().ValidationError("Bounded semantic capture returned invalid errors")
+        errors = [str(item) for item in cast(Sequence[object], errors_value)]
+        raise _storage().ValidationError(
+            "Bounded semantic capture failed validation: " + "; ".join(errors)
+        )
+    return validation
+
+
+def _execute_capture(
+    store: object,
+    request: CaptureRequest,
+) -> dict[str, object]:
+    """Execute the ``knowledge_graph_v4_cli.CaptureHandler`` contract."""
+    if not isinstance(store, _dependencies().store_type):
+        raise TypeError("Capture handler requires an open KnowledgeGraphV4 store")
+    capture_store = cast(CaptureStore, store)
+    if request.handoff_prompt_id is not None:
+        validate_prompt_id(request.handoff_prompt_id)
+    _require_capture_context(capture_store, request)
     raw_packet = _validated_packet(request)
     # The reserved archive scheme needs exact current authorization even on an
     # idempotent replay. Ordinary sources do not open configuration or archives.
@@ -1189,42 +1245,13 @@ def _execute_capture(
     if fingerprint != preliminary_fingerprint:
         raise ValueError("Capture fingerprint changed between planning phases")
     changes = _changed_records(graph, before, identities)
-    surfaces = {str(item["id"]): item for item in _graph_records(graph, "claim_surfaces")}
-    for change in changes:
-        payload = _object_dict(change["payload"], label="Preference admission payload")
-        validate_preference_record(str(change["collection"]), payload)
-        if change["collection"] == "claims" and payload.get("family") == "preference":
-            surface = surfaces[str(payload["surface_ref"])]
-            validate_preference_record("claim_surfaces", surface)
-            if any(
-                is_preference_scope(ref)
-                for ref in cast(list[object], payload.get("entity_refs", []))
-            ) and payload.get("entity_refs") != surface.get("subject_refs"):
-                raise ValueError("A preference can cite the global scope only as its sole subject")
-    if any(
-        item["collection"] == "open_loops"
-        and item["record_id"] not in before
-        and _object_dict(item["payload"], label="New loop").get("checkpoint_at") is None
-        and _object_dict(item["payload"], label="New loop").get("status") in {"open", "candidate"}
-        for item in changes
-    ):
-        adjustments = result.get("policy_adjustments", [])
-        if not isinstance(adjustments, list):
-            raise ValueError("Capture policy adjustments must be a list")
-        result["policy_adjustments"] = [*adjustments, "loop_without_checkpoint"]
+    _validate_changed_preferences(graph, changes)
+    _note_missing_checkpoint(result, changes, before)
     if archived_source:
         _validate_source_binding(store, raw_packet, request, changes=changes)
     if not changes:
         raise ValueError("Capture produced no durable record changes")
-    validation = _object_dict(_legacy().validate_graph(graph), label="Capture validation")
-    if not bool(validation.get("valid")):
-        errors_value = validation.get("errors", [])
-        if not isinstance(errors_value, list):
-            raise _storage().ValidationError("Bounded semantic capture returned invalid errors")
-        errors = [str(item) for item in cast(Sequence[object], errors_value)]
-        raise _storage().ValidationError(
-            "Bounded semantic capture failed validation: " + "; ".join(errors)
-        )
+    validation = _validate_capture_graph(graph)
     read_ids = sorted(before)
     constraints = _constraint_expectations(graph)
     plan_token = capture_store.create_plan_token(

@@ -109,13 +109,6 @@
     "review_when": "Review when the host entitlement contract changes.",
     "C901": 28
   },
-  "plugins/tedd/skills/obsidian-knowledge-graph/scripts/tedd_knowledge_graph/v4_capture.py::_execute_capture": {
-    "owner": "Graph storage maintainers",
-    "reason": "Coordinates validation, projection of changes and the capture transaction.",
-    "review_when": "Review when the capture lifecycle changes.",
-    "C901": 39,
-    "PLR0915": 114
-  },
   "plugins/tedd/skills/obsidian-knowledge-graph/scripts/tedd_sources.py::parser": {
     "owner": "Source CLI maintainers",
     "reason": "Declares the source commands and their options in one parser.",
