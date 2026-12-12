@@ -9,6 +9,8 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Skip context prefixes whose sanitized records and fixed sections already exceed the budget. The final response and any signed read set still use the exact delivered rows.
+
 - In large Obsidian views, choose unfinished work and accepted decisions before resolved items and follow their evidence links within the existing limit.
 
 - Shorten long multibyte note names on byte-limited filesystems, reserving room for the temporary file used during refresh.

@@ -281,6 +281,66 @@ class GraphReadServiceTests(V4TestCase):
         assert isinstance(overdue, dict)
         self.assertEqual(overdue["items"], [])
 
+    def test_context_fitting_matches_exhaustive_prefixes_and_signs_only_delivered_rows(
+        self,
+    ) -> None:
+        from knowledge_graph_v4_integration import sanitize_review_safe_value
+        from tedd_knowledge_graph import v4_application_service
+
+        self._seed()
+        with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
+            applied(
+                store,
+                [
+                    change(
+                        f"row_{i:03}",
+                        name=f"City \u6771 /Users/example/reports/{i}" if i % 4 else "Long" * 35,
+                    )
+                    for i in range(80)
+                ],
+                fingerprint="overflow",
+            )
+        session = GraphReadSession(
+            agent_id="agent_beta", task_id="task_beta", run_id="run", consumer_id="consumer_beta"
+        )
+        scope = GraphReadScope(ReadScopeKind.SUBSCRIPTION, "subscription_beta")
+        for signed, budget in ((False, 12500), (False, 25000), (False, 50000), (True, 12500)):
+            with (
+                self.subTest(signed=signed, budget=budget),
+                mock.patch.object(v4, "utc_now", return_value="2026-09-07T12:00:00Z"),
+            ):
+                sanitizer = mock.Mock(
+                    side_effect=sanitize_review_safe_value if not signed else lambda value: value
+                )
+                service = self._service(sanitizer=sanitizer)
+                request = RecallContextRequest(
+                    session=session,
+                    scope=scope,
+                    max_items=100,
+                    max_chars=budget,
+                    plan_fingerprint="test" if signed else None,
+                )
+                result = service.recall_context(request).payload
+                passes = sanitizer.call_count
+                sanitizer.reset_mock()
+                with mock.patch.object(v4_application_service, "_record_ceiling", return_value=100):
+                    reference = service.recall_context(request).payload
+                self.assertEqual(result, reference)
+                self.assertLessEqual(len(json.dumps(result, ensure_ascii=False)), budget)
+                if budget == 25000:
+                    self.assertLess(passes, sanitizer.call_count)
+                if signed:
+                    token = v4.verify_plan_token(str(result["plan_token"]), PLAN_KEY)
+                    read_set = token["read_set"]
+                    records = result["records"]
+                    assert isinstance(read_set, list) and isinstance(records, list)
+                    self.assertEqual(
+                        {r["record_id"] for r in read_set},
+                        {r["record_id"] for r in records if isinstance(r, dict)},
+                    )
+                else:
+                    self.assertNotIn("/reports/", str(result))
+
     def test_subscription_context_never_returns_an_oversized_first_record(self) -> None:
         self._seed()
         with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
