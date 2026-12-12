@@ -2958,6 +2958,50 @@ class ProjectionIntegrationTests(TemporaryIntegrationCase):
             v3.recall_record(record, "review_safe"),
         )
 
+    def test_long_unicode_note_paths_fit_atomic_publication_and_repeat(self) -> None:
+        glyph = "\U0001f332"
+        edge = glyph * 60 + "ab"
+        self.assertEqual(edge, v3.safe_segment(edge))
+        if os.name != "nt":
+            self.assertLessEqual(len(os.fsencode(v3.safe_segment(edge + "c"))), 242)
+        graph = make_v3_graph(extra_entities=2)
+        for entity in graph["entities"]:
+            if entity["id"].startswith("entity_extra_"):
+                entity["name"] = glyph * 70 + entity["id"][-1]
+        path = self.root / "graph.sqlite3"
+        with v4.import_v3_graph(
+            graph,
+            path,
+            hashlib.sha256(json.dumps(graph).encode()).hexdigest(),
+            producer_agent_id="agent",
+            task_id="unicode",
+            plan_hmac_key=PLAN_KEY,
+        ):
+            pass
+        vault = self.root / "vault"
+        v3.ensure_private_directory(vault)
+
+        def refresh() -> dict[str, str]:
+            integration.project_v4(
+                path,
+                vault=vault,
+                root_name="Notes",
+                mode="review_safe",
+                manifest_key="7" * 64,
+                root_id="unicode",
+                timeout_seconds=5.0,
+            )
+            return json.loads((vault / "Notes" / v3.PROJECTION_MANIFEST).read_bytes())[
+                "content_hashes"
+            ]
+
+        initial = refresh()
+        long_notes = [name for name in initial if glyph in name]
+        self.assertEqual(len(long_notes), 2)
+        for name in long_notes:
+            self.assertTrue((vault / "Notes" / name).is_file())
+        self.assertEqual(initial, refresh())
+
     def test_v4_projection_manifest_distinguishes_canonical_and_payload_schema(self) -> None:
         graph = make_v3_graph(extra_entities=1)
         source = (json.dumps(graph, sort_keys=True) + "\n").encode("utf-8")

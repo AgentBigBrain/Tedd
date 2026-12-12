@@ -9,6 +9,8 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Shorten long multibyte note names on byte-limited filesystems, reserving room for the temporary file used during refresh.
+
 - Warn once when a bound prompt cannot be registered. Clear the stale prompt and require matching host, session, and graph identity before reporting it as recorded.
 
 - Check the final encoded size of each setup file before publishing any changes so an oversized binding cannot block future sessions.
