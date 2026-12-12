@@ -501,6 +501,17 @@ def _cell_position(value: str) -> tuple[int, int]:
     return row, column
 
 
+def _spreadsheet_text(item: ET.Element) -> str:
+    """Read visible spreadsheet text in order, excluding pronunciation guides."""
+    parts: list[str] = []
+    for child in item:
+        if child.tag == f"{{{S}}}t":
+            parts.append(child.text or "")
+        elif child.tag == f"{{{S}}}r":
+            parts.extend(node.text or "" for node in child.findall(f"{{{S}}}t"))
+    return "".join(parts)
+
+
 def _saved_cell(cell: ET.Element, strings: tuple[str, ...], gaps: set[str]) -> str:
     """Return one worksheet cell's saved value, formula text and style as a string.
 
@@ -532,7 +543,7 @@ def _saved_cell(cell: ET.Element, strings: tuple[str, ...], gaps: set[str]) -> s
             raise SourceArchiveError()
         saved = strings[int(value)]
     elif kind == "inlineStr":
-        saved = "".join(node.text or "" for node in cell.iter(f"{{{S}}}t"))
+        saved = "".join(_spreadsheet_text(item) for item in cell.findall(f"{{{S}}}is"))
     elif kind in ("n", "str", "b", "e", "d"):
         saved = value or ""
         if (
@@ -592,11 +603,7 @@ def _xlsx(parts: dict[str, ET.Element], gaps: set[str]) -> tuple[SourceUnit, ...
     root = _part(parts, "xl/workbook.xml")
     relations = _relationships(parts, "xl/workbook.xml", "worksheet")
     shared = parts.get("xl/sharedStrings.xml")
-    strings = (
-        tuple("".join(node.text or "" for node in item.iter(f"{{{S}}}t")) for item in shared)
-        if shared is not None
-        else ()
-    )
+    strings = tuple(_spreadsheet_text(item) for item in shared) if shared is not None else ()
     units: list[SourceUnit] = []
     seen: set[str] = set()
     names: set[str] = set()
@@ -843,7 +850,8 @@ def read_office(
         raise SourceArchiveError() from None
     reader = (
         "tedd-ooxml:9"
-        if kind == "pptx" and any(_contains(part, A, "br") for part in parts.values())
+        if (kind == "pptx" and any(_contains(part, A, "br") for part in parts.values()))
+        or (kind == "xlsx" and any(_contains(part, S, "rPh") for part in parts.values()))
         else "tedd-ooxml:8"
         if kind == "docx"
         and any(_contains(part, W, "moveFrom", "moveTo") for part in parts.values())

@@ -9,6 +9,8 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Read the visible text of shared and inline Excel strings without appending phonetic annotations. Previously archived readings retain their original reader IDs and text.
+
 - Preserve explicit PowerPoint line breaks in new slide and speaker-note readings. Reader 9 distinguishes affected readings without changing saved excerpts.
 
 - Warn about gaps detected by bounded keyword-index checks. Backup manifests distinguish matching index documents from graph validation and a rehearsed restore.
