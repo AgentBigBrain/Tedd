@@ -36,6 +36,11 @@ Ranked and scoped searches keep each word as typed. For example, searching for
 spellings, so `STRASSE` can find `Straße`. In a scoped search, only records
 visible to the subscription can guide that expansion.
 
+Ranked `recall` can give a word extra weight when you type a non-ASCII capital
+or a separate accent mark. With a limit of one result, `café bar` and `CAFÉ bar`
+can return different records. Scoped `search_memory`<!-- mcp:graph --> counts
+each distinct search term once.
+
 One search can check up to 512 indexed prefixes and add up to 64 alternate
 spellings across its terms. If a word would exceed a limit, Tedd still searches
 for that word as typed and in its normalized form. For ranked terms longer

@@ -37,7 +37,7 @@ development guidance and historical evidence.
 | [Release process](RELEASING.md) | Versioning, MemoryBench and backup/restore requirements, source verification, and installation checks |
 | [Changelog](../CHANGELOG.md) | Notable changes by version |
 | [Python development skill](../.agents/skills/python-development/SKILL.md) | Repository-only Python guidance: typed transport boundaries, failure categories, bounded parsing and focused rule cards |
-| [Graph storage compatibility](KNOWLEDGE_GRAPH_COMPATIBILITY.md) | Share a v4 graph across versions, upgrade a v3 graph, resume an interrupted upgrade, or roll back |
+| [Graph storage compatibility](KNOWLEDGE_GRAPH_COMPATIBILITY.md) | Share a v4 graph across versions, understand search ranking and limits, upgrade a v3 graph, resume an interrupted upgrade, or roll back |
 | [Memory evaluation protocol](../research/memory-eval-lab/PROTOCOL-V2.md) | Current public retrieval-evaluation method |
 | [Project recall protocol](../research/project-recall-lab/PROTOCOL.md) | Synthetic evaluation of reads from projects larger than one context, with its [recorded baseline](../research/project-recall-lab/BASELINE.md) |
 
