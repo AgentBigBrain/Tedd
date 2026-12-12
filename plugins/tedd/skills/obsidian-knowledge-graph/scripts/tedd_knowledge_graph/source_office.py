@@ -651,6 +651,18 @@ def _xlsx(parts: dict[str, ET.Element], gaps: set[str]) -> tuple[SourceUnit, ...
     return tuple(units)
 
 
+def _slide_text(shape: ET.Element) -> str:
+    """Join inline runs while preserving explicit breaks and paragraph boundaries."""
+    return "\n".join(
+        "".join(
+            "\n" if node.tag == f"{{{A}}}br" else node.text or ""
+            for node in paragraph.iter()
+            if node.tag in (f"{{{A}}}t", f"{{{A}}}br")
+        )
+        for paragraph in shape.iter(f"{{{A}}}p")
+    )
+
+
 def _pptx(parts: dict[str, ET.Element], gaps: set[str]) -> tuple[SourceUnit, ...]:
     """Convert a presentation into one ``slide`` unit per slide, in slide-list order.
 
@@ -678,10 +690,7 @@ def _pptx(parts: dict[str, ET.Element], gaps: set[str]) -> tuple[SourceUnit, ...
         relation = text(identity_node.get(f"{{{R}}}id"), maximum=256)
         part_name = relations.get(relation, "")
         slide = _part(parts, part_name)
-        content = "\n".join(
-            "".join(node.text or "" for node in paragraph.iter(f"{{{A}}}t"))
-            for paragraph in slide.iter(f"{{{A}}}p")
-        )
+        content = _slide_text(slide)
         if _contains(slide, P, "graphicFrame", "cxnSp", "pic"):
             gaps.add("visual_context_required")
         if _contains(slide, P, "timing", "transition"):
@@ -697,10 +706,7 @@ def _pptx(parts: dict[str, ET.Element], gaps: set[str]) -> tuple[SourceUnit, ...
                 if any(ph.get("type") == "body" for ph in shape.iter(f"{{{P}}}ph"))
             ]
             for body in bodies:
-                content += "\nSpeaker notes:\n" + "\n".join(
-                    "".join(node.text or "" for node in paragraph.iter(f"{{{A}}}t"))
-                    for paragraph in body.iter(f"{{{A}}}p")
-                )
+                content += "\nSpeaker notes:\n" + _slide_text(body)
         if not content.strip():
             content = "No readable text; visual source required."
             gaps.add("visual_context_required")
@@ -760,7 +766,7 @@ def read_office(
     The package is parsed in memory; nothing is rendered, calculated or written to
     disk. Text units come first, followed by one ``image_page`` unit per frame of
     each embedded image. The reading's gaps include ``office_layout_not_rendered``
-    in every case. Its reader ID is ``tedd-ooxml:`` followed by 2, 5, 6, 7 or 8,
+    in every case. Its reader ID is ``tedd-ooxml:`` followed by 2, 5, 6, 7, 8 or 9,
     chosen by the features the package uses.
 
     Args:
@@ -836,7 +842,9 @@ def read_office(
     ):
         raise SourceArchiveError() from None
     reader = (
-        "tedd-ooxml:8"
+        "tedd-ooxml:9"
+        if kind == "pptx" and any(_contains(part, A, "br") for part in parts.values())
+        else "tedd-ooxml:8"
         if kind == "docx"
         and any(_contains(part, W, "moveFrom", "moveTo") for part in parts.values())
         else "tedd-ooxml:7"

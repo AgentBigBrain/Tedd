@@ -116,6 +116,7 @@ OFFICE_IMAGE_READERS = (
     "tedd-ooxml:6",
     "tedd-ooxml:7",
     "tedd-ooxml:8",
+    "tedd-ooxml:9",
 )
 
 

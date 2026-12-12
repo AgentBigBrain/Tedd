@@ -1234,6 +1234,29 @@ class OfficeTests(unittest.TestCase):
         self.assertIn("displayed_value_unavailable", reading.gaps)
         self.assertIn("filter_view_state_requires_check", reading.gaps)
 
+    def test_slide_and_notes_distinguish_line_breaks_from_adjacent_runs(self) -> None:
+        from tedd_knowledge_graph.source_office import read_office
+
+        for separator, expected in (("<a:br/>", "10\n20"), ("</a:p><a:p>", "10\n20"), ("", "1020")):
+            with self.subTest(separator=separator):
+                text = f"<a:p><a:r><a:t>10</a:t></a:r>{separator}<a:r><a:t>20</a:t></a:r></a:p>"
+                raw = package(
+                    {
+                        "ppt/presentation.xml": f'<p:presentation xmlns:p="{P}" xmlns:r="{R}"><p:sldId id="257" r:id="r1"/></p:presentation>'.encode(),
+                        "ppt/_rels/presentation.xml.rels": f'<Relationships xmlns="{REL}"><Relationship Id="r1" Type="{R}/slide" Target="slides/slide1.xml"/></Relationships>'.encode(),
+                        "ppt/slides/slide1.xml": f'<p:sld xmlns:p="{P}" xmlns:a="{A}">{text}</p:sld>'.encode(),
+                        "ppt/slides/_rels/slide1.xml.rels": f'<Relationships xmlns="{REL}"><Relationship Id="n" Type="{R}/notesSlide" Target="../notesSlides/notesSlide1.xml"/></Relationships>'.encode(),
+                        "ppt/notesSlides/notesSlide1.xml": f'<p:notes xmlns:p="{P}" xmlns:a="{A}"><p:sp><p:ph type="body"/>{text}</p:sp></p:notes>'.encode(),
+                    }
+                )
+                reading = read_office(raw, "pptx")
+                (unit,) = reading.units
+                self.assertEqual(unit.text, f"{expected}\nSpeaker notes:\n{expected}")
+                self.assertEqual(unit.location, SourceLocation("slide", "257", 1, 1))
+                self.assertEqual(
+                    reading.reader_id, "tedd-ooxml:9" if separator == "<a:br/>" else "tedd-ooxml:2"
+                )
+
     def test_pptx_uses_presentation_order_not_zip_member_order(self) -> None:
         from tedd_knowledge_graph.source_office import read_office
 
