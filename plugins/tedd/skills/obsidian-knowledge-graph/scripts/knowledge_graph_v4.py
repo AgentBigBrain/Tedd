@@ -1347,6 +1347,7 @@ class KnowledgeGraphV4:
                 query,
                 predicate,
                 parameters,
+                collection_scope=bool(selector["collections"]),
                 limit=limit,
                 match=match,
                 records_loader=self.get_records,

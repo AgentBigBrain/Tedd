@@ -9,6 +9,7 @@ import os
 import tempfile
 import unittest
 from collections.abc import Callable, Iterable
+from functools import partial
 from pathlib import Path
 from typing import cast
 from unittest import mock
@@ -270,6 +271,56 @@ class V4QueryConsistencyTests(V4TestCase):
                         result = store.search_subscription("scope", "massegasse", match=mode)
                         self.assertEqual(["venue"], [r["record_id"] for r in result["results"]])
 
+    def test_missing_index_rows_warn_and_a_rescue_copy_can_be_repaired(self) -> None:
+        with self.create_store() as store:
+            applied(store, [change("venue", name="Harbor")], fingerprint="rescue")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"entity_ids": ["venue"]}, subscription_id="scope")
+            self.assertNotIn("warnings", store.search_subscription("scope", "absent"))
+            before = store.state()
+            with store.connection:
+                store.connection.execute("DELETE FROM records_fts")
+            self.assertFalse(store.validate(full=True)["valid"])
+            self.assertIn("warnings", store.search("Harbor"))
+            miss = store.search_subscription("scope", "Harbor")
+            self.assertFalse(miss["truncated"])
+            self.assertEqual(0, miss["result_count"])
+            self.assertIn("incomplete", miss["warnings"][0])
+            self.assertEqual(1, store.search_subscription("scope", "venue")["result_count"])
+            path = self.root / "rescue.sqlite3"
+            manifest = store.backup(path)
+            self.assertEqual("mismatch", manifest["index_documents"])
+            self.assertEqual("not_checked", manifest["canonical_validation"])
+            self.assertEqual("not_run", manifest["restore_rehearsal"])
+            self.assertEqual(manifest["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+            with v4.open_store(path, plan_hmac_key=FIXTURE_PLAN_KEY) as restored:
+                self.assertEqual(before, restored.state())
+                v4_cli._reindex_store(restored)
+                self.assertTrue(restored.validate(full=True)["valid"])
+                found = restored.search_subscription("scope", "Harbor")
+                self.assertEqual(1, found["result_count"])
+                self.assertNotIn("warnings", found)
+            self.assertEqual(before, store.state())
+            self.assertIn("warnings", store.search("Harbor"))
+
+    def test_interior_index_loss_warns_when_both_ends_are_intact(self) -> None:
+        with self.create_store() as store:
+            rows = [change(f"entry_{i}", name="Harbor") for i in range(200)]
+            applied(store, rows, fingerprint="interior")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"record_ids": ["entry_100"]}, subscription_id="scope")
+            self.assertEqual(1, store.search_subscription("scope", "Harbor")["result_count"])
+            with store.connection:
+                store.connection.execute("DELETE FROM records_fts WHERE rowid BETWEEN 9 AND 192")
+            ranked = store.search("Harbor")
+            self.assertEqual(16, ranked["result_count"])
+            self.assertIn("warnings", ranked)
+            miss = store.search_subscription("scope", "Harbor")
+            self.assertEqual([], miss["results"])
+            self.assertFalse(miss["truncated"])
+            self.assertEqual(ranked["warnings"], miss["warnings"])
+            self.assertFalse(store.validate(full=True)["valid"])
+
     def test_reindex_preserves_searchable_legacy_custom_documents_and_records(self) -> None:
         with self.create_store() as store:
             item = change("venue", name="Café")
@@ -490,6 +541,78 @@ class V4QueryConsistencyTests(V4TestCase):
             result = store.search_subscription("scope", "logo approv*", limit=1)
             self.assertEqual(["visible"], [r["record_id"] for r in result["results"]])
             self.assertFalse(result["truncated"])
+
+    def test_collection_fold_probes_preserve_selection_order_and_cutoff(self) -> None:
+        with self.create_store() as store:
+            applied(
+                store,
+                [
+                    change("a", name="Stra\u00dfe \u0130stanbul"),
+                    change("b", name="Strasse"),
+                    change("other", collection="events", name="Stra\u00dfe"),
+                ],
+                fingerprint="fold",
+            )
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"collections": ["entities"]}, subscription_id="collection")
+            store.subscribe("reader", {"record_ids": ["a", "b"]}, subscription_id="pair")
+            for term in (
+                "stra*",
+                "stras*",
+                "STRASSE",
+                "Stra\u00dfe",
+                "\u0130stanbul",
+                "a",
+                "other",
+                "absent",
+            ):
+                with self.subTest(term=term):
+                    result = store.search_subscription("collection", term, limit=1)
+                    reference = store.search_subscription("pair", term, limit=1)
+                    self.assertEqual(result, {**reference, "subscription_id": "collection"})
+                    if term == "stras*":
+                        self.assertTrue(result["truncated"])
+                        self.assertEqual(result["results"][0]["record_id"], "a")
+
+    def test_collection_filters_request_match_first_spelling_probes(self) -> None:
+        with self.create_store() as store:
+            applied(
+                store,
+                [
+                    change("a", name="Staffing"),
+                    change("b", name="Staffing"),
+                    change("extra", collection="events", name="Staffing"),
+                    change("foreign", collection="events", name="Staffing"),
+                ],
+                fingerprint="staffing",
+            )
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe(
+                "reader",
+                {"collections": ["entities"], "record_ids": ["extra"]},
+                subscription_id="mixed",
+            )
+            store.subscribe("reader", {"record_ids": ["a"]}, subscription_id="single")
+            scoped = partial(store.search_subscription, query="staffing")
+            section = partial(store.search, "staffing", collections=["entities"])
+            cases = (
+                ("mixed", lambda: scoped("mixed"), {"a", "b", "extra"}, True),
+                ("section", section, {"a", "b"}, True),
+                ("section and subject", lambda: section(subject_ids=["a"]), {"a"}, True),
+                ("single", lambda: scoped("single"), {"a"}, False),
+            )
+            for case, read, expected, match_first in cases:
+                with self.subTest(case=case):
+                    statements: list[str] = []
+                    store.connection.set_trace_callback(statements.append)
+                    try:
+                        result = read()
+                    finally:
+                        store.connection.set_trace_callback(None)
+                    self.assertEqual(expected, {row["record_id"] for row in result["results"]})
+                    # Check the requested join constraint, independent of SQLite's chosen plan.
+                    probes = [s for s in statements if "SELECT 1 FROM records_fts" in s]
+                    self.assertEqual({match_first}, {"CROSS JOIN" in s for s in probes})
 
     def test_subscription_search_uses_existing_selector_union_semantics(self) -> None:
         with self.create_store() as store:

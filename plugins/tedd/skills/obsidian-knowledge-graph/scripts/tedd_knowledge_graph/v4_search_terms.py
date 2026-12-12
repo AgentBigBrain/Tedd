@@ -173,6 +173,7 @@ def compile_query(
     parameters: Sequence[object],
     *,
     scoped: bool,
+    collection_scope: bool = False,
 ) -> list[tuple[str, str]]:
     """Pair each logical term with its MATCH expression, using eligible records for probes.
 
@@ -181,10 +182,14 @@ def compile_query(
     shared optional expansion budget runs out.
     """
 
+    # A collection index can restart MATCH for every row, even in a union
+    # or with a subject filter. Keep record-only lookups free to seek by ID.
+    join = "CROSS JOIN" if collection_scope else "JOIN"
+
     def prefix_exists(prefix: str) -> bool:
         return (
             connection.execute(
-                "SELECT 1 FROM records_fts JOIN records r ON r.rowid=records_fts.rowid "
+                f"SELECT 1 FROM records_fts {join} records r ON r.rowid=records_fts.rowid "
                 f"{eligibility_sql} AND records_fts MATCH ? LIMIT 1",
                 (*parameters, prefix),
             ).fetchone()

@@ -228,8 +228,10 @@ python3 -B scripts/knowledge_graph.py configure --vault "/absolute/path/to/vault
 
 Every configuration mutation uses the same local config lock. An operation that must also lock canonical state always acquires locks in `config -> store` order; do not add a path that reverses that order or writes configuration outside the shared lock.
 
-`--vault` chooses the Obsidian folder. Two new configurations created without
-`--store` share the same default graph for the user, even with different vaults.
+`--vault` chooses the Obsidian folder. New custom configurations require
+`--store`. Confirm the store and vault together. Choose the same store path
+only when the user intends to share memory. Ordinary default setup and
+existing configurations keep their previous store selection.
 For an isolated test or migration rehearsal, put the global `--config` option before
 the subcommand and pass `--store` to `configure` to select a separate graph.
 Production agents use their configured store. Once v4 is active, graph commands
@@ -288,7 +290,13 @@ Choose a new private destination for each backup.
 python3 -B scripts/knowledge_graph.py backup --output /absolute/private/path/graph-YYYYMMDD.sqlite3
 ```
 
-`backup` uses SQLite's online backup API and validates the snapshot. Keep the resulting database and its matching manifest together. The manifest contains the digest, watermark, and journal head and marks the backup complete. Copying the main database alone can lose changes while WAL is active. Keep the pre-migration snapshot and recent daily and weekly backups within your retention budget. Periodically restore one to a new sandbox path. Account for older backups in a redaction report because they can still contain the redacted records.
+Search checks the first and last eight records and up to three IDs spaced
+across the interior of the rowid range. A gap outside that sample or a
+stale document with the right ID can go unnoticed. If you see an incomplete
+index warning or a known record disappears from search, try its exact ID
+and run `validate --full` to compare all indexed documents with the graph.
+
+`backup` uses SQLite's online backup API. Its manifest records the SQLite check and whether indexed documents match records. A copy with `index_documents` set to `mismatch` can still rescue data. Before relying on a restore, verify the digest, store identity, generation, watermark, and journal head, then validate an isolated copy. For index-only damage, run `reindex` on that copy, repeat full validation, and check known reads. Rebuilding the index cannot repair canonical records. Keep the resulting database and its matching manifest together. The manifest contains the digest, watermark, and journal head and marks the backup complete. Copying the main database alone can lose changes while WAL is active. Keep the pre-migration snapshot and recent daily and weekly backups within your retention budget. Periodically restore one to a new sandbox path. Account for older backups in a redaction report because they can still contain the redacted records.
 
 ### Upgrade a v3 graph
 

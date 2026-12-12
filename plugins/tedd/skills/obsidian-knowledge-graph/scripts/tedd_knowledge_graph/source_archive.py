@@ -459,9 +459,15 @@ class Archive:
         paths = self._all_files()
         for path in paths:
             self._valid_relative(path.relative_to(self.root))
-            if path.parent.name == "pending":
-                raise SourceArchiveError("capture_incomplete")
+        self._verify_histories()
+        return paths
+
+    def _verify_histories(self) -> None:
+        """Refuse incomplete snapshots before recovery can discard orphaned heads."""
         for archive in self._scopes():
+            if archive._entries("pending"):
+                raise SourceArchiveError("capture_incomplete")
+            groups: dict[str, set[str]] = {}
             revoked = {
                 key for d in archive._denials() if d.disposition == "erase" for key in d.manifests
             }
@@ -470,8 +476,12 @@ class Archive:
                     raise SourceArchiveError("capture_incomplete")
                 manifest = archive._manifest(path.name)
                 archive._objects(manifest)
-                archive._history(manifest.metadata.logical_key)
-        return paths
+                groups.setdefault(manifest.metadata.logical_key, set()).add(path.name)
+            if groups.keys() != {head.name for head in archive._entries("heads")}:
+                raise SourceArchiveError("capture_incomplete")
+            # Keep only digests for the scope. A manifest can occupy a full MiB.
+            for source, committed in groups.items():
+                archive._history(source, committed=committed)
 
     def _entries(self, name: str) -> tuple[Path, ...]:
         path = self.scoped / name
@@ -567,27 +577,28 @@ class Archive:
         # reopens the immutable ref under that lock and rechecks local denials.
         self._authorize_manifest(manifest, operation)
 
-    def _history(self, source: str) -> tuple[tuple[str, SourceManifest], ...]:
+    def _history(
+        self, source: str, *, committed: set[str] | None = None
+    ) -> tuple[tuple[str, SourceManifest], ...]:
+        """Check one ordered head against membership from this same locked snapshot."""
+
         if not self.scoped.exists():
             return ()
         if (self.scoped / "pending" / source).exists():
             raise SourceArchiveError("capture_incomplete")
         path = self.scoped / "heads" / source
-        if not path.exists():
-            # Missing heads cannot silently conceal a committed, later version.
-            if any(
-                self._manifest(p.name).metadata.logical_key == source
+        if committed is None:
+            committed = {
+                p.name
                 for p in self._entries("versions")
-            ):
+                if self._manifest(p.name).metadata.logical_key == source
+            }
+        if not path.exists():
+            if committed:
                 raise SourceArchiveError("capture_incomplete")
             return ()
         obj = object_fields(parse_json(files.read_bytes(path, MANIFEST_BYTES)), {"versions"})
         fingerprints = _hashes(obj["versions"])
-        committed = {
-            p.name
-            for p in self._entries("versions")
-            if self._manifest(p.name).metadata.logical_key == source
-        }
         if set(fingerprints) != committed:
             raise SourceArchiveError("capture_incomplete")
         return self._validate_chain(source, fingerprints)
@@ -1058,21 +1069,31 @@ class Archive:
             else:
                 permitted.append((key, manifest))
         with self._lock():
+            entries = self._entries("versions")
             current = digest(
                 encode(
                     [
-                        [p.name for p in self._entries("versions")],
+                        [p.name for p in entries],
                         [d.source for d in self._denials()],
                     ]
                 )
             )
             if current != identity:
                 raise SourceArchiveError("capture_incomplete")
+            # Provider checks released the first lock. Rebuild just the requested
+            # memberships and validate each chain once before any delivery.
+            selected: dict[str, set[str]] = {m.metadata.logical_key: set() for _, m in permitted}
+            if selected:
+                for path in entries:
+                    source = self._manifest(path.name).metadata.logical_key
+                    if source in selected:
+                        selected[source].add(path.name)
+                for source, committed in selected.items():
+                    self._history(source, committed=committed)
             matches: list[SourceMatch] = []
             for key, manifest in permitted:
                 metadata = manifest.metadata
                 details = metadata.details
-                self._history(metadata.logical_key)
                 matches.append(
                     SourceMatch(
                         self._ref(key, manifest.anchor_ids[0]).as_uri(),
@@ -1819,6 +1840,9 @@ class Archive:
             for path, _ in approved:
                 if path.name != "archive.json":
                     cls._copy_file(backup / path, destination / path)
+            cls._copy_file(current.root / "archive.json", destination / "archive.json")
+            result = cls(destination, current.scope, readonly=False)
+            result._verify_histories()
             # A scope may have been created and forgotten after this backup.
             # Its exclusions need the same validated identity and directory layout.
             cls._copy_layout(current.root, destination)
@@ -1840,8 +1864,6 @@ class Archive:
                         source, DENIAL_BYTES
                     ):
                         raise SourceArchiveError()
-            cls._copy_file(current.root / "archive.json", destination / "archive.json")
-            result = cls(destination, current.scope, readonly=False)
             for archive in result._scopes():
                 archive.recover()
             # Failure above leaves an inert destination, never a readable partial

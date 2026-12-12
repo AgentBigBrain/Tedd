@@ -1221,6 +1221,37 @@ class OfficeTests(unittest.TestCase):
         with self.assertRaises(SourceArchiveError):
             read_office(raw, "docx")
 
+    def test_xlsx_reads_visible_strings_without_phonetic_guides(self) -> None:
+        from tedd_knowledge_graph.source_office import read_office
+
+        for annotation in ("", "<rPh sb='0' eb='2'><t>\u30c8\u30a6\u30ad\u30e7\u30a6</t></rPh>"):
+            with self.subTest(annotation=annotation):
+                value = (
+                    f'<r><t xml:space="preserve"> \u6771</t></r><r><t>\u4eac</t></r>{annotation}'
+                )
+                raw = package(
+                    {
+                        "xl/workbook.xml": f'<workbook xmlns="{S}" xmlns:r="{R}"><sheets><sheet name="Cities" sheetId="3" r:id="r1"/></sheets></workbook>'.encode(),
+                        "xl/_rels/workbook.xml.rels": f'<Relationships xmlns="{REL}"><Relationship Id="r1" Type="{R}/worksheet" Target="worksheets/grid.xml"/></Relationships>'.encode(),
+                        "xl/sharedStrings.xml": f'<sst xmlns="{S}"><si>{value}</si></sst>'.encode(),
+                        "xl/worksheets/grid.xml": f'<worksheet xmlns="{S}"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="inlineStr"><is>{value}</is></c><c r="C1"><v>7</v></c></row></sheetData></worksheet>'.encode(),
+                    }
+                )
+                reading = read_office(raw, "xlsx")
+                (unit,) = reading.units
+                self.assertEqual(unit.location, SourceLocation("cell", "3", 1, 1, 1, 3))
+                self.assertEqual(
+                    unit.text.splitlines()[1:],
+                    [
+                        "A1: saved s:  \u6771\u4eac",
+                        "B1: saved inlineStr:  \u6771\u4eac",
+                        "C1: saved n: 7; style: default",
+                    ],
+                )
+                self.assertEqual(
+                    reading.reader_id, "tedd-ooxml:9" if annotation else "tedd-ooxml:2"
+                )
+
     def test_xlsx_keeps_second_sheet_formula_and_saved_result_without_recalculation(self) -> None:
         from tedd_knowledge_graph.source_office import read_office
 
@@ -1233,6 +1264,29 @@ class OfficeTests(unittest.TestCase):
             self.assertIn(value, row.text)
         self.assertIn("displayed_value_unavailable", reading.gaps)
         self.assertIn("filter_view_state_requires_check", reading.gaps)
+
+    def test_slide_and_notes_distinguish_line_breaks_from_adjacent_runs(self) -> None:
+        from tedd_knowledge_graph.source_office import read_office
+
+        for separator, expected in (("<a:br/>", "10\n20"), ("</a:p><a:p>", "10\n20"), ("", "1020")):
+            with self.subTest(separator=separator):
+                text = f"<a:p><a:r><a:t>10</a:t></a:r>{separator}<a:r><a:t>20</a:t></a:r></a:p>"
+                raw = package(
+                    {
+                        "ppt/presentation.xml": f'<p:presentation xmlns:p="{P}" xmlns:r="{R}"><p:sldId id="257" r:id="r1"/></p:presentation>'.encode(),
+                        "ppt/_rels/presentation.xml.rels": f'<Relationships xmlns="{REL}"><Relationship Id="r1" Type="{R}/slide" Target="slides/slide1.xml"/></Relationships>'.encode(),
+                        "ppt/slides/slide1.xml": f'<p:sld xmlns:p="{P}" xmlns:a="{A}">{text}</p:sld>'.encode(),
+                        "ppt/slides/_rels/slide1.xml.rels": f'<Relationships xmlns="{REL}"><Relationship Id="n" Type="{R}/notesSlide" Target="../notesSlides/notesSlide1.xml"/></Relationships>'.encode(),
+                        "ppt/notesSlides/notesSlide1.xml": f'<p:notes xmlns:p="{P}" xmlns:a="{A}"><p:sp><p:ph type="body"/>{text}</p:sp></p:notes>'.encode(),
+                    }
+                )
+                reading = read_office(raw, "pptx")
+                (unit,) = reading.units
+                self.assertEqual(unit.text, f"{expected}\nSpeaker notes:\n{expected}")
+                self.assertEqual(unit.location, SourceLocation("slide", "257", 1, 1))
+                self.assertEqual(
+                    reading.reader_id, "tedd-ooxml:9" if separator == "<a:br/>" else "tedd-ooxml:2"
+                )
 
     def test_pptx_uses_presentation_order_not_zip_member_order(self) -> None:
         from tedd_knowledge_graph.source_office import read_office

@@ -254,6 +254,27 @@ class _ContextSections:
         return replace(self, preferences=section)
 
 
+def _record_ceiling(disclosed: JsonObject, budget: int) -> int:
+    """Bound a prefix by its already sanitized JSON, without estimating signature size.
+
+    Both output modes preserve each record independently. These sections stay
+    fixed while fitting records. Leave counts, flags, and the token out of the
+    lower bound because they can change when a prefix is shortened.
+    """
+    rows = disclosed["records"]
+    if not isinstance(rows, list):
+        raise TypeError("Context records must be a list")
+    used = sum(
+        len(json.dumps(disclosed[key], ensure_ascii=False))
+        for key in ("current_state", "waiting", "overdue", "preferences")
+    )
+    for index, record in enumerate(rows):
+        used += len(json.dumps(record, ensure_ascii=False)) + (2 if index else 0)
+        if used > budget:
+            return index
+    return len(rows)
+
+
 class GraphReadService:
     """Execute scope-safe graph reads without persisting any state."""
 
@@ -523,7 +544,10 @@ class GraphReadService:
             if size(candidate) <= request.max_chars:
                 chosen, safe = replace(chosen, records=records), candidate
                 break
-            records = records[:-1]
+            count = len(records) - 1
+            if records is full.records:
+                count = min(count, _record_ceiling(candidate, request.max_chars))
+            records = records[:count]
         chosen, safe = fill(chosen, safe, "overdue", OVERDUE_CHARS)
         chosen, safe = fill(chosen, safe, "preferences", PREFERENCE_CHARS)
         return safe

@@ -6,6 +6,12 @@ a person or project, follow its linked records, and inspect the evidence
 behind them. Changes to memory go through Tedd; editing these generated notes
 does not change the database.
 
+Up to 7,500 records, the projection includes the full current graph under
+the selected privacy mode. Above that size Tedd starts with up to 1,500
+records, giving unfinished work and current decisions priority over resolved
+items. It includes the records those entries reference and reduces the starting
+set if needed to stay within the limit. Older items remain in the graph.
+
 ## Start with a person or project
 
 After Tedd has [generated the view](../plugins/tedd/skills/obsidian-knowledge-graph/references/projection.md#projection-workflow),

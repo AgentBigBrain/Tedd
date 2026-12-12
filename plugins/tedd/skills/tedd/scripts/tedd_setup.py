@@ -222,7 +222,8 @@ def apply_setup(request: SetupRequest, fingerprint: object) -> dict[str, object]
 
     Raises:
         ValueError: The fingerprint or setup inputs no longer match, or the
-            requested preference scope still needs capture.
+            requested preference scope still needs capture, or a proposed file
+            exceeds the reader's byte limit.
         SetupApplyError: A check or write failed during replacement. The error
             identifies the backup and all attempted replacements. A file may
             already have been published when the failure occurred.
@@ -270,6 +271,12 @@ def apply_setup(request: SetupRequest, fingerprint: object) -> dict[str, object]
         if not preview["_binding_unchanged"]:
             replacements.append(
                 ("project_bindings", binding_path, previous_bindings, desired_bindings)
+            )
+        if any(
+            len(content.encode("utf-8")) > MAX_PRIVATE_BYTES for _, _, _, content in replacements
+        ):
+            raise ValueError(
+                "Setup output exceeds the private file size limit. Review unused bindings."
             )
         result = {key: value for key, value in preview.items() if not key.startswith("_")}
         result.update(
@@ -610,6 +617,8 @@ def preview_setup(request: SetupRequest) -> dict[str, object]:
         "host": request.host,
         "python": python,
         "graph_config": str(config_path),
+        "store_path": str(store_path),
+        "vault_path": config.get("vault_path"),
         "binding_path": str(binding_path),
         "host_config": str(host_config) if request.host == "codex" else None,
         "binding": binding,

@@ -535,6 +535,10 @@ class ExistingBrainSetupTests(unittest.TestCase):
         before = self.config.read_bytes(), self.profile.read_bytes(), self.store_path.read_bytes()
         preview = preview_setup(request)
         self.assertFalse(preview["connected"])
+        self.assertEqual(preview["store_path"], str(self.store_path))
+        self.assertEqual(
+            preview["vault_path"], json.loads(self.config.read_bytes()).get("vault_path")
+        )
         self.assertFalse((self.profile.parent / "project-bindings.json").exists())
         self.assertEqual(
             before,
@@ -553,6 +557,35 @@ class ExistingBrainSetupTests(unittest.TestCase):
             before,
             (self.config.read_bytes(), self.profile.read_bytes(), self.store_path.read_bytes()),
         )
+
+    def test_final_binding_bytes_must_fit_before_any_component_is_written(self) -> None:
+        request = self.request()
+        timestamp = "2026-12-01T00:00:00Z"
+        binding = {
+            **cast(dict[str, object], preview_setup(request)["binding"]),
+            "confirmed_at": timestamp,
+        }
+        prior = {
+            **binding,
+            "directory": str(self.root / "other"),
+            "record_ids": ["record_" + str(i) + "x" * 60 for i in range(80)],
+        }
+        path = self.profile.parent / "project-bindings.json"
+        graph.atomic_write(path, json.dumps({"version": 1, "bindings": [prior]}))
+        old = path.read_bytes()
+        preview = preview_setup(request)
+        final = (json.dumps({"version": 1, "bindings": [prior, binding]}, indent=2) + "\n").encode()
+        with mock.patch.object(graph, "utc_now", return_value=timestamp):
+            with mock.patch.object(setup, "MAX_PRIVATE_BYTES", len(final) - 1):
+                with self.assertRaisesRegex(ValueError, "file size limit"):
+                    apply_setup(request, preview["fingerprint"])
+                self.assertEqual(old, path.read_bytes())
+                self.assertEqual([], list(self.profile.parent.glob(".tedd-setup-backup-*")))
+            with mock.patch.object(setup, "MAX_PRIVATE_BYTES", len(final)):
+                apply_setup(request, preview["fingerprint"])
+                self.assertEqual(final, path.read_bytes())
+                self.assertTrue(preview_setup(request)["_binding_unchanged"])
+                self.assertEqual(session_binding(request, "session", "run")["binding"], binding)
 
     def test_preserves_pinned_source_endpoint(self) -> None:
         if shutil.which("codex") is None:
