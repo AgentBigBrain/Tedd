@@ -9,6 +9,8 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Add a separate synthetic recall experiment comparing a full question with one targeted search. The existing lab protocols and Tedd's read defaults stay unchanged.
+
 - Verify each source history once per locked backup or discovery pass, while rechecking the snapshot after any external access decision.
 
 - Use full-text matches to drive optional Unicode spelling probes for collection subscriptions, preserving narrow selectors and existing ranking.
