@@ -1160,8 +1160,8 @@ class KnowledgeGraphV4:
             concurrency_conflict_type=ConcurrencyConflict,
             identity_conflict_type=IdentityConflict,
         )
-        return _v4_transactions.apply_changes(
-            self.connection,
+        connection = self.connection
+        request = _v4_transactions.normalize_request(
             changes,
             fingerprint=fingerprint,
             action=action,
@@ -1178,8 +1178,10 @@ class KnowledgeGraphV4:
             capture_policy=capture_policy,
             details=details,
             redaction_count=redaction_count,
-            preflight=preflight,
             dependencies=dependencies,
+        )
+        return _v4_transactions.apply_changes(
+            connection, request, preflight=preflight, dependencies=dependencies
         )
 
     def search(

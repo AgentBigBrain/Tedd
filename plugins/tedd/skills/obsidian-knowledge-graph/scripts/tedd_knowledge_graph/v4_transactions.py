@@ -273,47 +273,13 @@ class PreparedMutation:
 
 def apply_changes(
     connection: sqlite3.Connection,
-    changes: Sequence[RecordChangeLike | Mapping[str, object]],
+    request: MutationRequest,
     *,
-    fingerprint: str,
-    action: str = "capture",
-    discovery_kind: str = "durable_discovery",
-    producer_agent_id: str | None = None,
-    task_id: str | None = None,
-    parent_task_id: str | None = None,
-    run_id: str | None = None,
-    based_on_watermark: int | None = None,
-    expected_revisions: Mapping[str, int | None] | None = None,
-    plan_token: str | None = None,
-    idempotency_key: str | None = None,
-    source_ref: str | None = None,
-    capture_policy: Mapping[str, object] | None = None,
-    details: Mapping[str, object] | None = None,
-    redaction_count: int = 0,
-    preflight: Callable[[], None] | None = None,
+    preflight: Callable[[], None] | None,
     dependencies: TransactionDependencies,
 ) -> MutationResult:
-    """Apply one packet atomically while owning its complete transaction."""
+    """Apply one normalized request atomically while owning its complete transaction."""
 
-    request = _normalize_request(
-        changes,
-        fingerprint=fingerprint,
-        action=action,
-        discovery_kind=discovery_kind,
-        producer_agent_id=producer_agent_id,
-        task_id=task_id,
-        parent_task_id=parent_task_id,
-        run_id=run_id,
-        based_on_watermark=based_on_watermark,
-        expected_revisions=expected_revisions,
-        plan_token=plan_token,
-        idempotency_key=idempotency_key,
-        source_ref=source_ref,
-        capture_policy=capture_policy,
-        details=details,
-        redaction_count=redaction_count,
-        dependencies=dependencies,
-    )
     if connection.in_transaction:
         raise dependencies.v4_error_type(
             "Mutation requires a connection with no active transaction"
@@ -461,7 +427,7 @@ def _require_capture_plan(value: Mapping[str, object]) -> CapturePlan:
     return {"read_set": read_set}
 
 
-def _normalize_request(
+def normalize_request(
     changes: Sequence[RecordChangeLike | Mapping[str, object]],
     *,
     fingerprint: str,
@@ -1069,4 +1035,4 @@ def _publish_mutation_journal(
     return mutation_id, entry_hash
 
 
-__all__ = ["TransactionDependencies", "apply_changes"]
+__all__ = ["TransactionDependencies", "apply_changes", "normalize_request"]
