@@ -1212,15 +1212,23 @@ class KnowledgeGraphV4:
                 ),
             )
 
+    def _current_scope(
+        self, subscription_id: str
+    ) -> tuple[_v4_feed.Selector, str, list[_v4_feed.SqlParameter]]:
+        """Resolve an active subscription inside the caller's read snapshot."""
+
+        subscription = self._subscription(subscription_id)
+        selector = cast(_v4_feed.Selector, json.loads(subscription["selector_json"]))
+        predicate, parameters = _v4_coordination.current_record_predicate(selector)
+        return selector, predicate, parameters
+
     def search_subscription(
         self, subscription_id: str, query: str, *, limit: int = 10, match: str = "all"
     ) -> _v4_queries.ScopedSearchResult:
         """Search current, non-sensitive records in one existing active scope."""
 
         with self.read_snapshot():
-            subscription = self._subscription(subscription_id)
-            selector = cast(_v4_feed.Selector, json.loads(subscription["selector_json"]))
-            predicate, parameters = _v4_coordination.current_record_predicate(selector)
+            selector, predicate, parameters = self._current_scope(subscription_id)
             return _v4_queries.search_scoped(
                 self.connection,
                 subscription_id,
@@ -1238,9 +1246,7 @@ class KnowledgeGraphV4:
     def preferences(self, subscription_id: str) -> dict[str, object]:
         """Read stated preferences without broadening the existing task scope."""
         with self.read_snapshot():
-            subscription = self._subscription(subscription_id)
-            selector = cast(_v4_feed.Selector, json.loads(subscription["selector_json"]))
-            predicate, parameters = _v4_coordination.current_record_predicate(selector)
+            selector, predicate, parameters = self._current_scope(subscription_id)
             return _v4_queries.preferences(
                 self.connection,
                 predicate,
@@ -1256,9 +1262,7 @@ class KnowledgeGraphV4:
         """Read unfinished, overdue loops within one existing subscription."""
 
         with self.read_snapshot():
-            subscription = self._subscription(subscription_id)
-            selector = cast(_v4_feed.Selector, json.loads(subscription["selector_json"]))
-            predicate, parameters = _v4_coordination.current_record_predicate(selector)
+            _, predicate, parameters = self._current_scope(subscription_id)
             return _v4_queries.review_loops(
                 self.connection,
                 subscription_id,
@@ -1273,9 +1277,7 @@ class KnowledgeGraphV4:
     def _review_scope(self, subscription_id: str) -> _ReviewScope:
         """Resolve one active subscription into the review kernels' SQL scope."""
 
-        subscription = self._subscription(subscription_id)
-        selector = cast(_v4_feed.Selector, json.loads(subscription["selector_json"]))
-        predicate, parameters = _v4_coordination.current_record_predicate(selector)
+        selector, predicate, parameters = self._current_scope(subscription_id)
         fold_clause, fold_parameters = _v4_coordination.folded_observation_clause(selector)
         return _ReviewScope(
             predicate=predicate,
