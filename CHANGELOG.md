@@ -9,6 +9,8 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Verify each source history once per locked backup or discovery pass, while rechecking the snapshot after any external access decision.
+
 - Use full-text matches to drive optional Unicode spelling probes for collection subscriptions, preserving narrow selectors and existing ranking.
 
 - Skip context prefixes whose sanitized records and fixed sections already exceed the budget. The final response and any signed read set still use the exact delivered rows.

@@ -1843,6 +1843,30 @@ class SourceArchiveTests(unittest.TestCase):
         with self.assertRaises(SourceArchiveError):
             self.archive.pdf_page(ref, 1)
 
+    def test_locked_verification_scales_with_versions_across_histories(self) -> None:
+        from tedd_knowledge_graph.source_archive import Archive
+
+        for i in range(4):
+            self.publish(f"v{i}")
+        for i in range(4):
+            self.archive.publish(
+                payload=self.payload,
+                metadata=replace(metadata(), source_id=f"extra{i}"),
+                units=self.units,
+            )
+        with mock.patch.object(
+            Archive, "_manifest", autospec=True, side_effect=Archive._manifest
+        ) as decoded:
+            snapshot = self.parent / "linear"
+            self.archive.backup(snapshot)
+            self.assertLessEqual(decoded.call_count, 2 * 8)
+            decoded.reset_mock()
+            page = self.archive.discover(limit=3)
+            self.assertEqual(3, len(page.sources))
+            self.assertLessEqual(decoded.call_count, 3 + 2 * 8)
+        restored = Archive.restore(snapshot, self.parent / "copy", current=self.archive)
+        self.assertEqual(page, restored.discover(limit=3))
+
     def test_metadata_discovery_is_bounded_scoped_and_exact_version_filtered(self) -> None:
         refs = [self.publish(f"v{i}").ref for i in range(1, 8)]
         first = self.archive.discover(query="case", limit=3)
