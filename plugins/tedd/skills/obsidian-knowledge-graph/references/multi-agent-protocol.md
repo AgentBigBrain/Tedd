@@ -73,7 +73,15 @@ For a saved project binding, copy the session check's selectors exactly:
 Empty selector lists stay empty. Adding the entity's own record still changes
 that approved selection and requires a new reviewed binding.
 
-For separately approved manual scope, use canonical IDs returned by exact recall. Use `--subject-id` for dependents of an entity or scope root; it matches current records whose references directly target that entity, but it does not match the entity's own record. Use `--record-id` for the approved scope entity itself and when an exact claim-surface, loop, decision, receipt, or other approved record must be included. Do not create subscriptions from free-text search results alone.
+For separately approved manual scope, use canonical IDs verified by exact recall.
+A search hit alone gives no authority to change a subscription.
+
+- `--record-id` selects one exact record, such as a decision, loop, or receipt.
+- `--subject-id` selects the entity itself and records that refer directly to it.
+  A relationship matches either endpoint and can show both IDs. Seeing an ID
+  in a link does not grant access to the linked entity or its other records.
+- A joint decision or observation can match either subject and include both
+  IDs in `entity_refs`, along with the saved text. Keep private details separate.
 
 ```bash
 python3 -B scripts/knowledge_graph.py subscribe \
@@ -88,7 +96,7 @@ python3 -B scripts/knowledge_graph.py subscribe \
 - Prefer a canonical client scope root plus the exact site, repository, task, stakeholder, or incident being worked on.
 - Subject matching is direct, not recursive: it does not follow arbitrary relations, infer membership, or use fuzzy text. Additional site, repository, task, stakeholder, or incident selectors need explicit scope approval.
 - Selector categories are unioned. `--collection` and `--discovery-kind` therefore select matching records across the entire store; do not combine them with client-scoped IDs unless that store-wide widening is deliberate.
-- Shared stakeholders or global operating policies require explicit additional subscriptions.
+- Broaden a selection to include a stakeholder's other work or global policies only with explicit approval.
 - Subscription changes create a new subscription version. Expanding scope requires an explicit historical backfill for the added subjects; an old acknowledgement must never imply those subjects were previously reviewed.
 - One task must not acknowledge or mutate another task's subscription or inbox state.
 
@@ -123,7 +131,7 @@ python3 -B scripts/knowledge_graph.py context \
 
 The `records` list shows matching current records, newest watermark first, with record ID breaking ties. Check `truncated` to see whether the item or character limit shortened the list. The same response can also show [stated preferences, current claims, waiting counts, and overdue items](recall.md#stated-preferences) within the subscription. Review the inbox separately for changes since the last acknowledgement.
 
-Exact selectors keep unrelated clients out; broad collection or `--all` subscriptions do not. Current evidence payloads are included when they match the selector, while historical revisions require `history --id <record-id>`. If a context pack is truncated, narrow or version the subscription and retrieve materially relevant exact records by stable ID rather than increasing context without review. Follow at most one relationship hop unless the task requires more.
+Current evidence payloads are included when they match the selector. Historical revisions require `history --id <record-id>`. If a context pack is truncated, narrow or version the subscription and retrieve materially relevant exact records by stable ID. Follow at most one relationship hop unless the task requires more.
 
 ## Inbox delivery and acknowledgement
 
