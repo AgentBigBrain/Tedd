@@ -288,7 +288,9 @@ Choose a new private destination for each backup.
 python3 -B scripts/knowledge_graph.py backup --output /absolute/private/path/graph-YYYYMMDD.sqlite3
 ```
 
-`backup` uses SQLite's online backup API and validates the snapshot. Keep the resulting database and its matching manifest together. The manifest contains the digest, watermark, and journal head and marks the backup complete. Copying the main database alone can lose changes while WAL is active. Keep the pre-migration snapshot and recent daily and weekly backups within your retention budget. Periodically restore one to a new sandbox path. Account for older backups in a redaction report because they can still contain the redacted records.
+Search checks a bounded sample of index entries on each read. An incomplete-index warning means even an empty result is unreliable. Exact IDs may still work. Run `validate --full` to check all rows. A missing warning alone cannot establish index health.
+
+`backup` uses SQLite's online backup API. Its manifest records the SQLite check and whether indexed documents match records. A copy with `index_documents` set to `mismatch` can still rescue data. Before relying on a restore, verify the digest, store identity, generation, watermark, and journal head, then validate an isolated copy. For index-only damage, run `reindex` on that copy, repeat full validation, and check known reads. Rebuilding the index cannot repair canonical records. Keep the resulting database and its matching manifest together. The manifest contains the digest, watermark, and journal head and marks the backup complete. Copying the main database alone can lose changes while WAL is active. Keep the pre-migration snapshot and recent daily and weekly backups within your retention budget. Periodically restore one to a new sandbox path. Account for older backups in a redaction report because they can still contain the redacted records.
 
 ### Upgrade a v3 graph
 

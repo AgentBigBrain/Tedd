@@ -102,7 +102,11 @@ class HistoryResult(TypedDict):
     next_before_revision: int | None
 
 
-class SearchResult(TypedDict):
+class _SearchWarnings(TypedDict, total=False):
+    warnings: list[str]
+
+
+class SearchResult(_SearchWarnings):
     query: str
     watermark: int
     result_count: int
@@ -115,7 +119,7 @@ class ScopedRecordSnapshot(RecordSnapshot, total=False):
     matched_terms: list[str]
 
 
-class ScopedSearchResult(TypedDict):
+class ScopedSearchResult(_SearchWarnings):
     """Result of a search limited to the records one subscription may read.
 
     ``match_mode`` is ``all_terms`` or ``any_terms`` and names the pass that
@@ -744,6 +748,30 @@ def _display_term(term: str) -> str:
     return f"{term[1:-2]}*" if term.endswith("*") else term[1:-1]
 
 
+def _index_warnings(connection: sqlite3.Connection) -> _SearchWarnings:
+    """Flag visible gaps without scanning the index or certifying unsampled rows.
+
+    Probe both ends of this snapshot by rowid. A watermark cannot detect
+    index-only damage or repair. Never disclose sample IDs or counts.
+    """
+    missing = connection.execute(
+        """
+        WITH sample AS (
+            SELECT * FROM (SELECT rowid, record_id FROM records ORDER BY rowid LIMIT 8)
+            UNION ALL
+            SELECT * FROM (SELECT rowid, record_id FROM records ORDER BY rowid DESC LIMIT 8)
+        )
+        SELECT 1 FROM sample s LEFT JOIN records_fts f ON f.rowid=s.rowid
+        WHERE f.record_id IS NOT s.record_id LIMIT 1
+        """
+    ).fetchone()
+    if missing:
+        return {
+            "warnings": ["Search index is incomplete. Validate the graph before relying on search."]
+        }
+    return {}
+
+
 def search_scoped(
     connection: sqlite3.Connection,
     subscription_id: str,
@@ -806,6 +834,7 @@ def search_scoped(
             "truncated": found > limit,
             "match_mode": mode,
             "considered_terms": [_display_term(term) for term in considered],
+            **_index_warnings(connection),
         }
 
     if match != "any":
@@ -965,6 +994,7 @@ def search(
         "watermark": watermark_loader(),
         "result_count": len(records),
         "results": records,
+        **_index_warnings(connection),
     }
 
 

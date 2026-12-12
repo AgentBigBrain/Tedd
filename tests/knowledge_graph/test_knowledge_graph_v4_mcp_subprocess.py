@@ -152,6 +152,21 @@ class McpSubprocessTests(unittest.TestCase):
                 self.assertEqual(consumer, store.consumer_status("reader"))
                 self.assertEqual(subscription, store.subscription_identity("scope"))
 
+                with store.connection:
+                    store.connection.execute("DELETE FROM records_fts")
+                damaged = subprocess.run(
+                    completed.args,
+                    input=("\n".join(json.dumps(r) for r in requests[:2]) + "\n").encode(),
+                    capture_output=True,
+                    timeout=20,
+                    check=True,
+                )
+                warning = json.loads(damaged.stdout.splitlines()[-1])["result"]["structuredContent"]
+                self.assertEqual([], warning["results"])
+                self.assertFalse(warning["truncated"])
+                self.assertIn("incomplete", warning["warnings"][0])
+                self.assertNotIn("foreign", json.dumps(warning))
+
     def test_prefix_search_and_refusals_use_the_real_read_only_endpoint(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

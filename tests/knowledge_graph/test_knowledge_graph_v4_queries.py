@@ -270,6 +270,38 @@ class V4QueryConsistencyTests(V4TestCase):
                         result = store.search_subscription("scope", "massegasse", match=mode)
                         self.assertEqual(["venue"], [r["record_id"] for r in result["results"]])
 
+    def test_missing_index_rows_warn_and_a_rescue_copy_can_be_repaired(self) -> None:
+        with self.create_store() as store:
+            applied(store, [change("venue", name="Harbor")], fingerprint="rescue")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"entity_ids": ["venue"]}, subscription_id="scope")
+            self.assertNotIn("warnings", store.search_subscription("scope", "absent"))
+            before = store.state()
+            with store.connection:
+                store.connection.execute("DELETE FROM records_fts")
+            self.assertFalse(store.validate(full=True)["valid"])
+            self.assertIn("warnings", store.search("Harbor"))
+            miss = store.search_subscription("scope", "Harbor")
+            self.assertFalse(miss["truncated"])
+            self.assertEqual(0, miss["result_count"])
+            self.assertIn("incomplete", miss["warnings"][0])
+            self.assertEqual(1, store.search_subscription("scope", "venue")["result_count"])
+            path = self.root / "rescue.sqlite3"
+            manifest = store.backup(path)
+            self.assertEqual("mismatch", manifest["index_documents"])
+            self.assertEqual("not_checked", manifest["canonical_validation"])
+            self.assertEqual("not_run", manifest["restore_rehearsal"])
+            self.assertEqual(manifest["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+            with v4.open_store(path, plan_hmac_key=FIXTURE_PLAN_KEY) as restored:
+                self.assertEqual(before, restored.state())
+                v4_cli._reindex_store(restored)
+                self.assertTrue(restored.validate(full=True)["valid"])
+                found = restored.search_subscription("scope", "Harbor")
+                self.assertEqual(1, found["result_count"])
+                self.assertNotIn("warnings", found)
+            self.assertEqual(before, store.state())
+            self.assertIn("warnings", store.search("Harbor"))
+
     def test_reindex_preserves_searchable_legacy_custom_documents_and_records(self) -> None:
         with self.create_store() as store:
             item = change("venue", name="Café")
