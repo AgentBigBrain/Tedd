@@ -302,10 +302,17 @@ decoding with format and exposed-metadata checks. Numeric EXIF dimensions,
 resolution and orientation, plus bounded standard RGB/gray matrix colour profiles,
 are validated rather than categorically refused. Text in accepted profiles still
 passes credential screening. GPS, maker notes, XMP, comments and unknown metadata
-remain refused. These checks do not detect all hidden encoded data. New image
-readings use `tedd-ooxml:6`, `tedd-ooxml:7` with Word note callouts, or
-`tedd-ooxml:8` with tracked moves;
-earlier saved readings and originals are not rewritten.
+remain refused. These checks do not detect all hidden encoded data. Image-bearing
+Office readings normally use `tedd-ooxml:6`. Word note callouts use
+`tedd-ooxml:7` and tracked moves take precedence with `tedd-ooxml:8`.
+
+PowerPoint files with explicit line breaks and Excel files with phonetic
+guides use `tedd-ooxml:9`, with or without images. Slide and speaker-note
+text keeps the line breaks. Excel values omit pronunciation guides. RC18
+can read the saved text but cannot open embedded images from reader 9.
+Use a compatible source endpoint for those images. Earlier readings and
+originals stay unchanged.
+
 Animated GIF/WEBP/AVIF must decode every frame; each receives a separate anchor.
 Animated PNG, TIFF, HEIC/HEIF and SVG remain unsupported. These are embedded-image
 capabilities, not a standalone-image intake route.

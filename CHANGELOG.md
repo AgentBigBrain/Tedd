@@ -7,53 +7,72 @@ for source and installation status; older entries retain their original test lim
 Tedd commit identifiers from before the public repository was created refer to records
 in the maintainers' private archive and are kept as historical references.
 
-## Unreleased
+## 1.2.0-rc.19: 2026-12-12
 
-- Clarify which records a subject selection includes and when shared links, decisions, and notes can reveal other IDs. Selection rules are unchanged.
+RC19 improves graph recovery, search, and Office readings. All eleven Codex
+source commands still accept named fields or `argv`. Claude Code supports both
+forms for scoped source lookup.
 
-- Add a separate synthetic recall experiment comparing a full question with one targeted search. The existing lab protocols and Tedd's read defaults stay unchanged.
+### Compatibility and upgrades
 
-- Verify each source history once per locked backup or discovery pass, while rechecking the snapshot after any external access decision.
+- Tedd 1.2.0-rc.19 supports Python 3.10 through 3.14 on Windows, macOS, and
+  Linux. It keeps graph schema v4 and Obsidian projection format v4. Existing
+  v4 graphs and source archives need no migration, reindex, or conversion.
+- New PowerPoint readings with explicit line breaks and Excel readings with
+  phonetic guides use `tedd-ooxml:9`. Previous readings keep their original text
+  and reader IDs. RC18 can read the saved text of a reader 9 document but
+  returns `source_unavailable` for its embedded images. Keep an RC19 source
+  endpoint for those images. [Check compatibility before rollback](docs/sources/setup.md#choose-the-build-and-preserve-a-rollback-path).
+- Private MemoryBench passed. All three cases passed twice on the configured
+  graph and twice on a frozen snapshot.
+- Backup/restore rehearsal passed. Restored and validated disposable RC17 and
+  RC18 graphs. Source archive tests checked missing histories, revocations,
+  exclusions, and forgetting.
 
-- Use full-text matches to drive spelling checks for collection subscriptions, including mixed selectors, and for recall with `--section`, with or without `--subject-id`. Ranking and scope stay the same.
+### Memory and search
 
-- Skip context prefixes whose sanitized records and fixed sections already exceed the budget. The final response and any signed read set still use the exact delivered rows.
+- Saving a client by name finds the existing record even when hundreds of
+  sites share its name as an alias. A save under a renamed client's original
+  name updates the same ID. Ambiguous matches still require clarification.
+- Scoped and ranked searches find `Straße` with `STRASSE` and find `İstanbul`
+  as typed. Alternate spellings have a work limit. Existing records are
+  searchable immediately. [See how spelling affects ranking](docs/KNOWLEDGE_GRAPH_COMPATIBILITY.md#existing-v4-graphs).
+- Filtered searches avoid repeated spelling checks for collections, mixed
+  subscriptions, and `recall --section` with or without a subject. Context
+  fitting skips results that cannot fit and preserves the delivered records
+  and signed read set.
+- A separate recall experiment compared ordinary and targeted follow-up
+  searches. Retrieval defaults stay the same.
+- The [scope guide](docs/MEMORY_WORKFLOW.md#what-a-task-can-see) explains how
+  shared links and joint records can reveal IDs or text. Access rules are
+  unchanged.
+- Fractional timestamps such as `.5Z` work consistently in capture, recall,
+  preferences, source metadata, review answers, and projections.
 
-- In large Obsidian views, choose unfinished work and accepted decisions before resolved items and follow their evidence links within the existing limit.
+### Recovery and setup
 
-- Shorten long multibyte note names on byte-limited filesystems, reserving room for the temporary file used during refresh.
+- Search warns when it detects missing index entries in samples taken from
+  the edges and interior. Small gaps can escape sampling. Use `validate --full`
+  to check the entire index. Backup manifests report index consistency.
+- Source backups and restores reject incomplete version histories. Tedd
+  verifies each history once per locked backup or discovery pass and checks
+  the snapshot again after an external access decision.
+- Creating a custom graph configuration requires an explicit `--store`.
+  Setup previews show the store and vault. Existing configurations and
+  default setup keep their targets. Setup checks file sizes before writing.
+- Concurrent subscriptions for one consumer receive consecutive versions.
+  If prompt registration fails, Tedd warns once and clears the previous
+  prompt so it cannot be reported as current.
 
-- Warn once when a bound prompt cannot be registered. Clear the stale prompt and require matching host, session, and graph identity before reporting it as recorded.
+### Documents and Obsidian
 
-- Check the final encoded size of each setup file before publishing any changes so an oversized binding cannot block future sessions.
-
-- Require an explicit `--store` when creating a custom graph configuration. Setup previews show the store and vault. Existing configurations and default setup retain their targets.
-
-- Allocate subscription versions inside the writer transaction so concurrent subscriptions for the same consumer get consecutive versions.
-
-- Accept Google Sheets tab IDs through 2,147,483,647 while keeping row and column limits separate.
-
-- Read the visible text of shared and inline Excel strings without appending phonetic annotations. Previously archived readings retain their original reader IDs and text.
-
-- Preserve explicit PowerPoint line breaks in new slide and speaker-note readings. Reader 9 distinguishes affected readings without changing saved excerpts.
-
-- Check both ends and the interior of the keyword index for missing entries. Search warns about gaps it samples. Backup manifests distinguish matching index documents from graph validation and a rehearsed restore.
-
-- Reject source backups and restores with missing version histories, including an orphaned head in an otherwise intact scope.
-
-- Exercise compatibility with disposable RC17 and RC18 graphs and verify protected names in the test suite.
-
-- Capture updates the existing client when many sites share its name as an
-  alias. Saving a renamed client under its original name updates the same ID.
-  If multiple clients match the declaration, capture refuses the save.
-- Scoped and ranked search now find words such as `Straße` with either
-  `Straße` or `STRASSE`, including records written by RC17 and RC18. Results
-  keep their original spelling. Searches also find words such as `İstanbul`
-  exactly as typed. Each search limits the work spent on alternate spellings
-  and can use the existing index immediately.
-- Capture, recall, preferences, source metadata, review answers, and Obsidian
-  projections accept fractional seconds consistently across supported Python
-  versions, including timestamps ending in `.5Z`.
+- PowerPoint slides and speaker notes preserve explicit line breaks. Excel
+  shared and inline strings retain their visible text without pronunciation
+  guides. Google Sheets accepts tab IDs up to 2,147,483,647 independently of
+  row and column limits.
+- Obsidian refreshes shorten long multibyte filenames to fit the filesystem.
+  When the view reaches its limit, unfinished work and accepted decisions
+  take priority over resolved items.
 
 ## 2026-12-08: Repository updates
 
