@@ -58,6 +58,8 @@ On Windows PowerShell:
 
 For direct cross-platform execution, run `python scripts/verify_release.py` (or `python3 scripts/verify_release.py` when that is the installed Python 3.10+ command). The Bash wrapper keeps shell syntax validation mandatory; the direct Python and PowerShell paths run it whenever Bash is available.
 
+Fetch the release tags `v1.2.0-rc.17` and `v1.2.0-rc.18` before running the full suite. The compatibility tests check each tag against its pinned commit and build disposable graphs offline. A shallow clone needs both tags and the corresponding objects.
+
 Repository-only tests live under `tests/`; they are not shipped inside
 `plugins/tedd`. The release verifier gives test processes a disposable home
 so graph commands discover only test data. To run selected tests in the same

@@ -9,6 +9,8 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Exercise compatibility with disposable RC17 and RC18 graphs and verify protected names in the test suite.
+
 - Capture updates the existing client when many sites share its name as an
   alias. Saving a renamed client under its original name updates the same ID.
   If multiple clients match the declaration, capture refuses the save.
