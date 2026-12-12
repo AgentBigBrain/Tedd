@@ -303,6 +303,24 @@ class V4QueryConsistencyTests(V4TestCase):
             self.assertEqual(before, store.state())
             self.assertIn("warnings", store.search("Harbor"))
 
+    def test_interior_index_loss_warns_when_both_ends_are_intact(self) -> None:
+        with self.create_store() as store:
+            rows = [change(f"entry_{i}", name="Harbor") for i in range(200)]
+            applied(store, rows, fingerprint="interior")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"record_ids": ["entry_100"]}, subscription_id="scope")
+            self.assertEqual(1, store.search_subscription("scope", "Harbor")["result_count"])
+            with store.connection:
+                store.connection.execute("DELETE FROM records_fts WHERE rowid BETWEEN 9 AND 192")
+            ranked = store.search("Harbor")
+            self.assertEqual(16, ranked["result_count"])
+            self.assertIn("warnings", ranked)
+            miss = store.search_subscription("scope", "Harbor")
+            self.assertEqual([], miss["results"])
+            self.assertFalse(miss["truncated"])
+            self.assertEqual(ranked["warnings"], miss["warnings"])
+            self.assertFalse(store.validate(full=True)["valid"])
+
     def test_reindex_preserves_searchable_legacy_custom_documents_and_records(self) -> None:
         with self.create_store() as store:
             item = change("venue", name="Café")

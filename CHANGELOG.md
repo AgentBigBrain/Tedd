@@ -35,7 +35,7 @@ in the maintainers' private archive and are kept as historical references.
 
 - Preserve explicit PowerPoint line breaks in new slide and speaker-note readings. Reader 9 distinguishes affected readings without changing saved excerpts.
 
-- Warn about gaps detected by bounded keyword-index checks. Backup manifests distinguish matching index documents from graph validation and a rehearsed restore.
+- Check both ends and the interior of the keyword index for missing entries. Search warns about gaps it samples. Backup manifests distinguish matching index documents from graph validation and a rehearsed restore.
 
 - Reject source backups and restores with missing version histories, including an orphaned head in an otherwise intact scope.
 

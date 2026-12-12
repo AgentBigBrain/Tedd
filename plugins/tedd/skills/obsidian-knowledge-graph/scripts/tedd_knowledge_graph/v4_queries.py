@@ -751,15 +751,26 @@ def _display_term(term: str) -> str:
 def _index_warnings(connection: sqlite3.Connection) -> _SearchWarnings:
     """Flag visible gaps without scanning the index or certifying unsampled rows.
 
-    Probe both ends of this snapshot by rowid. A watermark cannot detect
-    index-only damage or repair. Never disclose sample IDs or counts.
+    Check both ends and three interior rowids in this snapshot. Derive
+    the range from the edges to avoid counting or paging through the index.
+    A watermark cannot detect index-only damage or repair. Never disclose
+    sample IDs or counts.
     """
     missing = connection.execute(
         """
-        WITH sample AS (
+        WITH edges AS (
             SELECT * FROM (SELECT rowid, record_id FROM records ORDER BY rowid LIMIT 8)
             UNION ALL
             SELECT * FROM (SELECT rowid, record_id FROM records ORDER BY rowid DESC LIMIT 8)
+        ), bounds AS (
+            SELECT MIN(rowid) AS lo, MAX(rowid) AS hi FROM edges
+        ), quarters(n) AS (VALUES (1), (2), (3)),
+        sample AS (
+            SELECT * FROM edges
+            UNION ALL
+            SELECT rowid, record_id FROM records WHERE rowid IN (
+                SELECT lo + (hi - lo) * n / 4 FROM bounds, quarters
+            )
         )
         SELECT 1 FROM sample s LEFT JOIN records_fts f ON f.rowid=s.rowid
         WHERE f.record_id IS NOT s.record_id LIMIT 1
