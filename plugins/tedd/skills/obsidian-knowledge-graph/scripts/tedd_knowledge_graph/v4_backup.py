@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, cast
 
+from knowledge_graph_v4_validation import append_search_index_errors
+
 from tedd_knowledge_graph.v4_queries import GraphState, JsonValue
 
 JsonObject = dict[str, JsonValue]
@@ -368,7 +370,7 @@ def backup(
     overwrite: bool = False,
     dependencies: BackupDependencies,
 ) -> dict[str, JsonValue]:
-    """Create a verified SQLite snapshot whose manifest is the completion marker."""
+    """Publish a digest-checked rescue copy without certifying graph validity or restore."""
 
     if overwrite:
         raise ValueError("Backup overwrite is not supported; choose a new destination")
@@ -405,6 +407,8 @@ def backup(
             check = backup_connection.execute("PRAGMA quick_check").fetchone()
             if check is None or str(check[0]).lower() != "ok":
                 raise dependencies.validation_error_type("Online backup failed SQLite quick_check")
+            index_errors: list[str] = []
+            append_search_index_errors(backup_connection, index_errors)
             snapshot = backup_connection.execute(
                 "SELECT store_id,generation,committed_watermark,journal_head_hash "
                 "FROM graph_state WHERE singleton=1"
@@ -435,6 +439,10 @@ def backup(
             "watermark": cast(JsonValue, snapshot["committed_watermark"]),
             "journal_head_hash": cast(JsonValue, snapshot["journal_head_hash"]),
             "plan_key_included": False,
+            "sqlite_quick_check": "ok",
+            "index_documents": "mismatch" if index_errors else "match",
+            "canonical_validation": "not_checked",
+            "restore_rehearsal": "not_run",
         }
         manifest_bytes = (
             dependencies.json_dumps(manifest, indent=2, sort_keys=True) + "\n"

@@ -11,6 +11,19 @@ them. Start with [Codex setup](../README.md#quick-start) or
 knowledge. Both hosts can use the same private profile and graph on one computer.
 Each task still needs its own approved project scope and reading position.
 
+## What a task can see
+
+A task following a subject can read the subject's own record and records
+that refer directly to it. For example, if two projects use the same
+provider, a task following the provider can see both project IDs in the
+links. Each project can see the provider ID in its own link. The link alone
+gives neither project access to the provider's separate billing notes.
+
+A decision or note about two subjects can appear for either one, including
+both IDs and the saved text. Keep details meant for only one audience in a
+separate record for that audience. If the connection itself is private,
+leave it out of shared records. See [how task scope works](../plugins/tedd/skills/obsidian-knowledge-graph/references/multi-agent-protocol.md#subscribe-to-exact-scope).
+
 ## Make Tedd part of everyday work
 
 Invoke Tedd in the host you use, then ask it to save relevant project knowledge

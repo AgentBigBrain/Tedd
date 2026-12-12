@@ -254,6 +254,11 @@ def _append_current_record_errors(
     ).fetchone()[0]
     if dangling_current:
         errors.append(f"{dangling_current} records lack a current revision/payload")
+    return append_search_index_errors(connection, errors)
+
+
+def append_search_index_errors(connection: sqlite3.Connection, errors: list[str]) -> int:
+    """Compare all indexed documents with their records and return the record count."""
     fts_count = connection.execute("SELECT COUNT(*) FROM records_fts").fetchone()[0]
     record_count = connection.execute("SELECT COUNT(*) FROM records").fetchone()[0]
     if fts_count != record_count:

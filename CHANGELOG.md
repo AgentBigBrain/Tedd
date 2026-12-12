@@ -9,6 +9,40 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Clarify which records a subject selection includes and when shared links, decisions, and notes can reveal other IDs. Selection rules are unchanged.
+
+- Add a separate synthetic recall experiment comparing a full question with one targeted search. The existing lab protocols and Tedd's read defaults stay unchanged.
+
+- Verify each source history once per locked backup or discovery pass, while rechecking the snapshot after any external access decision.
+
+- Use full-text matches to drive spelling checks for collection subscriptions, including mixed selectors, and for recall with `--section`, with or without `--subject-id`. Ranking and scope stay the same.
+
+- Skip context prefixes whose sanitized records and fixed sections already exceed the budget. The final response and any signed read set still use the exact delivered rows.
+
+- In large Obsidian views, choose unfinished work and accepted decisions before resolved items and follow their evidence links within the existing limit.
+
+- Shorten long multibyte note names on byte-limited filesystems, reserving room for the temporary file used during refresh.
+
+- Warn once when a bound prompt cannot be registered. Clear the stale prompt and require matching host, session, and graph identity before reporting it as recorded.
+
+- Check the final encoded size of each setup file before publishing any changes so an oversized binding cannot block future sessions.
+
+- Require an explicit `--store` when creating a custom graph configuration. Setup previews show the store and vault. Existing configurations and default setup retain their targets.
+
+- Allocate subscription versions inside the writer transaction so concurrent subscriptions for the same consumer get consecutive versions.
+
+- Accept Google Sheets tab IDs through 2,147,483,647 while keeping row and column limits separate.
+
+- Read the visible text of shared and inline Excel strings without appending phonetic annotations. Previously archived readings retain their original reader IDs and text.
+
+- Preserve explicit PowerPoint line breaks in new slide and speaker-note readings. Reader 9 distinguishes affected readings without changing saved excerpts.
+
+- Check both ends and the interior of the keyword index for missing entries. Search warns about gaps it samples. Backup manifests distinguish matching index documents from graph validation and a rehearsed restore.
+
+- Reject source backups and restores with missing version histories, including an orphaned head in an otherwise intact scope.
+
+- Exercise compatibility with disposable RC17 and RC18 graphs and verify protected names in the test suite.
+
 - Capture updates the existing client when many sites share its name as an
   alias. Saving a renamed client under its original name updates the same ID.
   If multiple clients match the declaration, capture refuses the save.

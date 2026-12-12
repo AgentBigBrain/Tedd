@@ -211,6 +211,36 @@ class MissingStoreTests(V4TestCase):
                 else:
                     self.assertTrue(self.cli(config, "validate", "--full")["valid"])
 
+    def test_custom_setup_requires_a_deliberate_store_choice(self) -> None:
+        default = self.root / "ordinary.json"
+        shared = self.root / "shared.json"
+        other = self.root / "other.json"
+        vault = self.root / "vault"
+        kg.ensure_private_directory(vault)
+        args = ("configure", "--vault", str(vault))
+        with patch.multiple(
+            kg,
+            DEFAULT_CONFIG_PATH=default,
+            DEFAULT_STORE_PATH=self.root / "old.json",
+            DEFAULT_V4_STORE_PATH=self.store_path,
+        ):
+            before = snapshot(self.root)
+            for path in (shared, self.root / "typo" / "new.json"):
+                error = self.cli(path, *args, expected=1)
+                self.assertIn("--store", str(error))
+            self.assertEqual(before, snapshot(self.root))
+            self.assertEqual(self.cli(None, *args)["config"]["store_path"], str(self.store_path))
+            with self.create_store() as store:
+                applied(store, [change("marker")], fingerprint="intentional")
+            self.cli(shared, *args, "--store", str(self.store_path))
+            self.assertEqual(self.cli(shared, *args)["config"]["store_path"], str(self.store_path))
+            self.assertIn("marker", str(self.cli(shared, "get", "--id", "marker")))
+            isolated = self.root / "isolated.sqlite3"
+            self.cli(other, *args, "--store", str(isolated))
+            self.cli(other, "init-v4")
+            self.assertEqual(self.cli(other, "recall", "marker")["result_count"], 0)
+            self.assertIn("marker", str(self.cli(shared, "get", "--id", "marker")))
+
     def test_configuration_can_precede_graph_creation(self) -> None:
         config, store, _ = self.fixture("setup")
         config.unlink()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import multiprocessing
 import os
 import tempfile
@@ -1842,6 +1843,30 @@ class SourceArchiveTests(unittest.TestCase):
         with self.assertRaises(SourceArchiveError):
             self.archive.pdf_page(ref, 1)
 
+    def test_locked_verification_scales_with_versions_across_histories(self) -> None:
+        from tedd_knowledge_graph.source_archive import Archive
+
+        for i in range(4):
+            self.publish(f"v{i}")
+        for i in range(4):
+            self.archive.publish(
+                payload=self.payload,
+                metadata=replace(metadata(), source_id=f"extra{i}"),
+                units=self.units,
+            )
+        with mock.patch.object(
+            Archive, "_manifest", autospec=True, side_effect=Archive._manifest
+        ) as decoded:
+            snapshot = self.parent / "linear"
+            self.archive.backup(snapshot)
+            self.assertLessEqual(decoded.call_count, 2 * 8)
+            decoded.reset_mock()
+            page = self.archive.discover(limit=3)
+            self.assertEqual(3, len(page.sources))
+            self.assertLessEqual(decoded.call_count, 3 + 2 * 8)
+        restored = Archive.restore(snapshot, self.parent / "copy", current=self.archive)
+        self.assertEqual(page, restored.discover(limit=3))
+
     def test_metadata_discovery_is_bounded_scoped_and_exact_version_filtered(self) -> None:
         refs = [self.publish(f"v{i}").ref for i in range(1, 8)]
         first = self.archive.discover(query="case", limit=3)
@@ -2251,6 +2276,44 @@ class SourceArchiveTests(unittest.TestCase):
         with self.assertRaises(SourceArchiveError):
             restored_other.read(receipt.ref)
         self.assertEqual(list((restored_other.scoped / "blobs").iterdir()), [])
+
+    def test_backup_and_restore_refuse_orphaned_heads_even_with_matching_inventory(self) -> None:
+        from tedd_knowledge_graph.source_archive import Archive
+
+        first = self.publish().ref
+        missing = self.archive.scoped / "versions" / first.manifest_sha256
+        original = missing.read_bytes()
+        missing.unlink()
+        with self.assertRaises(SourceArchiveError):
+            self.archive.backup(self.parent / "empty")
+        missing.write_bytes(original)
+        set_private_path_mode(missing, 0o600)
+        second = self.archive.publish(
+            payload=self.payload,
+            metadata=replace(metadata(), source_id="other-case"),
+            units=self.units,
+        ).ref
+        backup = self.parent / "snapshot"
+        self.archive.backup(backup)
+        intact = Archive.restore(backup, self.parent / "intact", current=self.archive)
+        for ref in (first, second):
+            self.assertEqual(intact.read(ref), self.archive.read(ref))
+
+        relative = missing.relative_to(self.root)
+        (backup / relative).unlink()
+        inventory = backup / "backup.json"
+        index = json.loads(inventory.read_bytes())
+        del index["files"][relative.as_posix()]
+        inventory.write_bytes(encode(index))
+        destination = self.parent / "incomplete"
+        with self.assertRaisesRegex(SourceArchiveError, "capture_incomplete"):
+            Archive.restore(backup, destination, current=self.archive)
+        with self.assertRaises(SourceArchiveError):
+            Archive.open(destination, scope=SCOPE)
+        self.assertEqual(original, missing.read_bytes())
+        missing.unlink()
+        with self.assertRaises(SourceArchiveError):
+            self.archive.backup(self.parent / "partial")
 
     def test_restoring_missing_inventory_entries_is_not_accepted(self) -> None:
         from tedd_knowledge_graph.source_archive import Archive

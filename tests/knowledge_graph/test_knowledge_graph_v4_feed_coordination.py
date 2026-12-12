@@ -8,7 +8,9 @@ import hashlib
 import inspect
 import json
 import sqlite3
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import cast
 from unittest import mock
@@ -81,6 +83,38 @@ EXPECTED_METHOD_SIGNATURES = {
 
 
 class V4FeedAndCoordinationFacadeTests(V4TestCase):
+    def test_competing_subscriptions_allocate_consecutive_versions(self) -> None:
+        with self.create_store() as store:
+            applied(store, [change("alpha"), change("beta")], fingerprint="two")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+
+        # Synchronize immediately *before* SQLite takes the writer lock. The
+        # previous implicit BEGIN happened after both version reads.
+        writers = threading.Barrier(2, timeout=10)
+
+        def subscribe(subject: str) -> dict[str, object]:
+            with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as db:
+
+                def before_write(sql: str) -> None:
+                    if sql.startswith("BEGIN"):
+                        writers.wait()
+
+                db.connection.set_trace_callback(before_write)
+                return db.subscribe(
+                    "reader", {"entity_ids": [subject]}, subscription_id="scope_" + subject
+                )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            rows = list(pool.map(subscribe, ("alpha", "beta")))
+        self.assertFalse(writers.broken)
+        self.assertEqual({1, 2}, {r["version"] for r in rows})
+        self.assertEqual([1, 1], [r["last_ack_watermark"] for r in rows])
+        with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as db:
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.subscribe("reader", {"all": True}, subscription_id="scope_alpha")
+            self.assertFalse(db.connection.in_transaction)
+            self.assertTrue(db.validate(full=True)["valid"])
+
     def test_context_records_and_watermark_share_a_snapshot(self) -> None:
         with self.create_store() as store:
             applied(store, [change("entity_one")], fingerprint="context-before")

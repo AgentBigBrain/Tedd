@@ -90,6 +90,15 @@ def session_path(host: str, session_id: str) -> Path:
     return receipts.handoff_directory() / "sessions" / (key + ".json")
 
 
+class BoundSessionUnavailable(ValueError):
+    """A matching project binding exists but its graph or session cannot be verified."""
+
+
+def graph_configuration(config: Path | None) -> Path:
+    """Resolve the host's graph configuration without selecting another graph."""
+    return config or Path(os.environ.get("TEDD_GRAPH_CONFIG", str(setup.graph.DEFAULT_CONFIG_PATH)))
+
+
 def session_context(
     event: HookRequest, config: Path | None
 ) -> tuple[Path, dict[str, object]] | None:
@@ -98,9 +107,7 @@ def session_context(
     A bound project can have a new session whose consumer is still unregistered.
     If a consumer already exists, its owner and subscription must match the binding.
     """
-    config = config or Path(
-        os.environ.get("TEDD_GRAPH_CONFIG", str(setup.graph.DEFAULT_CONFIG_PATH))
-    )
+    config = graph_configuration(config)
     profile = setup.tedd_profile.DEFAULT_PROFILE.expanduser().absolute()
     project = setup.real_directory(event.directory)
     bindings = setup.decode_bindings(setup.private_object(profile.parent / "project-bindings.json"))
@@ -118,8 +125,11 @@ def session_context(
         host_home=Path.home() / ".codex",
         python=Path(sys.executable),
     )
-    context = setup.session_binding(request, event.session, "run_handoff_check")
-    return setup.existing_store_path(config, setup.private_object(config)), context
+    try:
+        context = setup.session_binding(request, event.session, "run_handoff_check")
+        return setup.existing_store_path(config, setup.private_object(config)), context
+    except (OSError, ValueError, sqlite3.Error, setup.storage.V4Error) as error:
+        raise BoundSessionUnavailable from error
 
 
 def _state(value: object) -> dict[str, object]:
@@ -148,6 +158,37 @@ def _state(value: object) -> dict[str, object]:
         if not isinstance(value[key], str) or len(value[key]) > 200:
             raise ValueError("invalid handoff session field")
     return value
+
+
+def _invalidate_prompt(host: str, session: str) -> None:
+    """Clear stale prompt evidence only in this host's existing private session."""
+    path = session_path(host, session)
+    if not path.exists():
+        return
+    path = _safe_output_path(str(path), "Handoff session", force=True)
+    with setup.graph.store_lock(path):
+        previous = _state(_read_handoff_file(path))
+        if previous.get("host") == host and previous.get("session_id") == session:
+            _write_handoff_file(
+                path, {**previous, "prompt_id": "", "blocked_prompt": "", "reminded_prompt": ""}
+            )
+
+
+def _current_prompt(host: str, session: str, config: Path | None) -> str | None:
+    """Report an existing prompt only for the recorded host, session and live graph."""
+    state = _state(_read_handoff_file(session_path(host, session)))
+    if state.get("host") != host or state.get("session_id") != session or not state["prompt_id"]:
+        return None
+    path = graph_configuration(config)
+    try:
+        store_path = setup.existing_store_path(path, setup.private_object(path))
+        with setup.storage.open_store(store_path, readonly=True) as store:
+            current = store.state()
+    except (OSError, ValueError, sqlite3.Error, setup.storage.V4Error):
+        return None
+    if current["store_id"] != state["store_id"] or current["generation"] != state["generation"]:
+        return None
+    return receipts.validate_prompt_id(state["prompt_id"])
 
 
 def handle_event(
@@ -184,7 +225,13 @@ def _handle_request(event: HookRequest, config: Path | None) -> dict[str, object
         return {}
     if name == "SessionStart" and event.source not in {"clear", "fork"}:
         return {}
-    bound = session_context(event, config)
+    try:
+        bound = session_context(event, config)
+    except BoundSessionUnavailable:
+        if name == "Stop":
+            return {}
+        _invalidate_prompt(host, session)
+        return {"systemMessage": "Tedd could not register this turn. Memory handoff is pending."}
     if bound is None:
         return {}
     store_path, context = bound
@@ -202,6 +249,13 @@ def _handle_request(event: HookRequest, config: Path | None) -> dict[str, object
     with setup.graph.store_lock(path), setup.storage.open_store(store_path, readonly=True) as store:
         guard()
         graph_state = store.state()
+        binding = context["binding"]
+        if (
+            not isinstance(binding, dict)
+            or binding["store_id"] != graph_state["store_id"]
+            or binding["generation"] != graph_state["generation"]
+        ):
+            raise ValueError("Bound graph changed during handoff")
         previous = _state(_read_handoff_file(path))
         fresh = {
             "version": 1,
@@ -273,8 +327,8 @@ def main(argv: list[str] | None = None) -> int:
 
     After argument parsing, ``TEDD_NO_LOCAL_WRITES=1`` exits before reading
     standard input or the handoff state. Otherwise ``--current-prompt`` reports
-    ``recorded`` if a state file exists, even if a clear or fork reset its
-    prompt ID to an empty string. Missing state gives a null ID and ``pending``.
+    ``recorded`` for a live graph and a matching nonempty session prompt.
+    Unavailable or cleared prompts give a null ID and ``pending``.
 
     In event mode, empty hook results and missing setup produce no output.
     Handled input, storage and privacy errors produce a fixed warning with no
@@ -290,10 +344,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.current_prompt:
             session = receipts.validate_prompt_id(args.current_prompt)
-            state = _state(_read_handoff_file(session_path(args.host, session)))
+            prompt = _current_prompt(args.host, session, args.config)
             result: dict[str, object] = {
-                "prompt_id": state.get("prompt_id"),
-                "status": "recorded" if state else "pending",
+                "prompt_id": prompt,
+                "status": "recorded" if prompt else "pending",
             }
         else:
             payload = sys.stdin.buffer.read(2 * 1024 * 1024 + 1)

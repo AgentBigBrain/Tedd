@@ -239,6 +239,31 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(reading.units[1].location, SourceLocation("utf16", "later", 2, 20))
         self.assertIn("unresolved_suggestions", reading.gaps)
 
+    def test_google_sheet_tab_identity_is_independent_of_cell_positions(self) -> None:
+        from tedd_knowledge_graph.source_documents import read_document
+
+        def workbook(tab: object, *, duplicate: bool = False, **positions: int) -> bytes:
+            block = {"rowData": [{"values": [{"formattedValue": "Marker"}]}], **positions}
+            sheet = {"properties": {"sheetId": tab, "title": "Costs"}, "data": [block]}
+            return encode({"sheets": [sheet, sheet] if duplicate else [sheet]})
+
+        for tab in (0, 999_999_999, 1_000_000_000, 1_234_567_890, 2_147_483_647):
+            with self.subTest(tab=tab):
+                (unit,) = read_document(workbook(tab), "google_sheet").units
+                self.assertEqual(unit.location, SourceLocation("cell", str(tab), 1, 1, 1, 1))
+                self.assertIn("Marker", unit.text)
+        for raw in (
+            workbook(-1),
+            workbook(True),
+            workbook(1).replace(b'"sheetId":1', b'"sheetId":1.25'),
+            workbook(2_147_483_648),
+            workbook(1, duplicate=True),
+            workbook(1, startRow=1_000_000_000),
+            workbook(1, startColumn=1_000_000_000),
+        ):
+            with self.subTest(raw=raw), self.assertRaises(SourceArchiveError):
+                read_document(raw, "google_sheet")
+
     def test_google_sheet_preserves_native_formula_result_display_and_header(self) -> None:
         from tedd_knowledge_graph.source_documents import read_document
 

@@ -576,6 +576,7 @@ def _legacy_configuration_dependencies() -> _legacy_configuration.ConfigurationD
 
     return _legacy_configuration.ConfigurationDependencies(
         config_schema_version=CONFIG_SCHEMA_VERSION,
+        default_config_path=DEFAULT_CONFIG_PATH,
         default_root_name=DEFAULT_ROOT_NAME,
         default_store_path=DEFAULT_STORE_PATH,
         default_v4_store_path=DEFAULT_V4_STORE_PATH,
@@ -1938,6 +1939,9 @@ def configure(
 ) -> _legacy_configuration.ConfigurationOutcome:
     """Mutate projection/store configuration under the shared config lock."""
 
+    # Refuse an unchosen target before creating even a parent or lock file.
+    if not args.store and config_path != DEFAULT_CONFIG_PATH and not config_path.is_file():
+        raise ValueError("Choose --store explicitly for a new custom configuration")
     with store_lock(config_path, lock_timeout):
         return _configure_locked(args, config_path)
 

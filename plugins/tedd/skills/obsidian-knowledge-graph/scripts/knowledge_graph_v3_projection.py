@@ -20,6 +20,7 @@ decided by ``projection_value`` and ``projection_refs``.
 from __future__ import annotations
 
 import json
+import os
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -258,6 +259,8 @@ def safe_segment(
     internal-link targets. Whitespace is then normalized and an empty result becomes
     ``Untitled``. Text longer than ``max_length`` is cut to ``max_length`` minus 21
     characters and gets a hyphen and a 20-character hash of the full text appended.
+    On POSIX reserve space within 255 bytes for .md and the atomic writer's
+    two dots and eight random characters. Windows uses UTF-16 component limits.
     """
     text = re.sub(r"[<>:\"/\\|?*\x00-\x1f]", " ", dependencies.normalize_space(value))
     # Obsidian reserves these characters or sequences inside internal-link
@@ -267,10 +270,15 @@ def safe_segment(
     for delimiter in ("[[", "]]", "%%"):
         text = text.replace(delimiter, " ")
     text = dependencies.normalize_space(text) or "Untitled"
-    if len(text) <= max_length:
+    byte_limit = 255 - len(".md") - len("..XXXXXXXX")
+    if len(text) <= max_length and (os.name == "nt" or len(os.fsencode(text)) <= byte_limit):
         return text
-    suffix = dependencies.stable_hash(text, 20)
-    return f"{text[: max_length - 21].rstrip()}-{suffix}"
+    suffix = "-" + dependencies.stable_hash(text, 20)
+    prefix = text[: max_length - len(suffix)]
+    if os.name != "nt":
+        while len(os.fsencode(prefix)) + len(suffix) > byte_limit:
+            prefix = prefix[:-1]
+    return prefix.rstrip() + suffix
 
 
 def note_path(

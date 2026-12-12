@@ -218,8 +218,9 @@ On PowerShell, use the interpreter path reported above:
 & "<absolute-python-executable>" -B scripts\tedd_setup.py --host claude --graph-config "<absolute-config-path>" --project "<absolute-project-directory>" --record-id "<saved-project-id>" --entity-id "<saved-project-id>"
 ```
 
-`--record-id` includes the project record itself; `--entity-id` includes records
-that refer to it. Review that selection. Add other exact records only when they
+`--record-id` selects one record. `--entity-id` selects the project itself and
+records that refer directly to it, including [shared links and notes](MEMORY_WORKFLOW.md#what-a-task-can-see).
+Review that selection. Add other exact records only when they
 belong in the task's approved scope. Child directories are excluded unless
 `--include-descendants` is separately previewed and approved. Select
 `--operator-id` if the private profile contains multiple operators.

@@ -480,7 +480,10 @@ def _google_sheet(value: dict[str, object]) -> tuple[tuple[SourceUnit, ...], tup
     for sheet_value in _array(value.get("sheets")):
         sheet = _object(sheet_value)
         properties = _object(sheet.get("properties"))
-        sheet_id = str(_zero_index(properties.get("sheetId")))
+        tab = properties.get("sheetId")
+        if type(tab) is not int or not 0 <= tab <= 2_147_483_647:
+            raise SourceArchiveError()
+        sheet_id = str(tab)
         if sheet_id in seen:
             raise SourceArchiveError()
         seen.add(sheet_id)

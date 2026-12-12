@@ -79,7 +79,9 @@ def build_parser(
         "--root-name",
         help="Generated folder (new default: Tedd Knowledge; preserves existing roots)",
     )
-    configure_parser.add_argument("--store")
+    configure_parser.add_argument(
+        "--store", help="Required for a new custom config. Use an existing path to share a graph."
+    )
 
     for name in ("doctor", "validate"):
         sub.add_parser(name).add_argument("--store")
