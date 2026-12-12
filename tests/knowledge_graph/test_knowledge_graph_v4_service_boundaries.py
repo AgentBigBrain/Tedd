@@ -135,6 +135,33 @@ class FacadeSignatureTests(unittest.TestCase):
 
 
 class CallTimeBindingTests(unittest.TestCase):
+    def test_record_search_text_keeps_normalized_aliases_in_order(self) -> None:
+        payload = {
+            "id": "entity_a",
+            "name": "River   House",
+            "aliases": ["Riverside", "River  Place"],
+        }
+        self.assertEqual(
+            "entities entity_a River House Riverside River Place",
+            v4._payload_search_text("entities", payload),
+        )
+
+    def test_reference_deduplication_keeps_positions_and_resolves_ordinal_collisions(self) -> None:
+        payload = {
+            "entity_refs": ["entity_a", "entity_a", "entity_b"],
+            "identity_keys": [{"evidence_refs": ["entity_a"]}],
+        }
+        explicit = [{"target_id": "entity_c", "kind": "ENTITY", "ordinal": 0}]
+        self.assertEqual(
+            [
+                {"kind": "entity", "target_id": "entity_a", "ordinal": 0},
+                {"kind": "entity", "target_id": "entity_b", "ordinal": 2},
+                {"kind": "entity", "target_id": "entity_c", "ordinal": 3},
+                {"kind": "identity_evidence", "target_id": "entity_a", "ordinal": 0},
+            ],
+            v4._extract_refs(payload, explicit),
+        )
+
     def test_store_path_policy_is_resolved_per_call(self) -> None:
         assessment: store_service.StorePathAssessment = {
             "path": "unused.sqlite",

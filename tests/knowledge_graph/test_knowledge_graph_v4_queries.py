@@ -179,6 +179,46 @@ class V4SchemaAndQueryFacadeTests(unittest.TestCase):
 
 
 class V4QueryConsistencyTests(V4TestCase):
+    def test_relationship_matches_either_endpoint_without_expanding_scope(self) -> None:
+        item = partial(change, namespace="neutral")
+        link = item("partnership", collection="relations", name="Juniper link")
+        # Keep the record ID out of full-text matches so the two queries exercise distinct paths.
+        link["search_text"] = "Juniper"
+        link["payload"].update(source_entity_id="alpha", target_entity_id="beta")
+        with self.create_store() as store:
+            applied(
+                store,
+                [
+                    item("alpha", name="Aster"),
+                    item("beta", name="Cedar"),
+                    link,
+                    item("glade", refs=[{"target_id": "alpha"}]),
+                    item("marsh", refs=[{"target_id": "beta"}]),
+                ],
+                fingerprint="shared",
+            )
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            for subject, kind, own, other, private in (
+                ("alpha", "relation_source", "glade", "beta", "marsh"),
+                ("beta", "relation_target", "marsh", "alpha", "glade"),
+            ):
+                scope = "only_" + subject
+                store.subscribe("reader", {"entity_ids": [subject]}, subscription_id=scope)
+                for query in ("Juniper", "partnership"):
+                    with self.subTest(subject=subject, query=query):
+                        rows = store.search_subscription(scope, query)["results"]
+                        self.assertEqual(["partnership"], [row["record_id"] for row in rows])
+                        self.assertEqual("alpha", rows[0]["payload"]["source_entity_id"])
+                        self.assertEqual("beta", rows[0]["payload"]["target_entity_id"])
+                with self.subTest(subject=subject):
+                    links = store.records_referencing([subject], ref_kinds=[kind])
+                    self.assertEqual(["partnership"], [row["record_id"] for row in links])
+                    for key in (subject, own):
+                        rows = store.search_subscription(scope, key)["results"]
+                        self.assertIn(key, [row["record_id"] for row in rows])
+                    for key in (other, private):
+                        self.assertEqual([], store.search_subscription(scope, key)["results"])
+
     def test_unicode_name_matches_both_search_paths_with_original_spelling(self) -> None:
         with self.create_store() as store:
             applied(store, [change("venue", name="Straße Café")], fingerprint="unicode-name")
