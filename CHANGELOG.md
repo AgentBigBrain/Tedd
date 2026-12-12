@@ -7,6 +7,11 @@ for source and installation status; older entries retain their original test lim
 Tedd commit identifiers from before the public repository was created refer to records
 in the maintainers' private archive and are kept as historical references.
 
+## Unreleased
+
+- Simplify how Tedd prepares graph writes and resolves subscriptions for
+  scoped reads. Existing graphs and integrations need no changes.
+
 ## 1.2.0-rc.19: 2026-12-12
 
 RC19 improves graph recovery, search, and Office readings. All eleven Codex

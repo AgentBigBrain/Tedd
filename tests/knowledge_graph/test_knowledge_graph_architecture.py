@@ -315,6 +315,10 @@ def _cycle_witnesses(graph: dict[str, frozenset[str]]) -> list[str]:
 
 
 class KnowledgeGraphArchitectureTests(unittest.TestCase):
+    def test_architecture_checks_cover_every_private_module(self) -> None:
+        parsed = {module.path for module in _parse_private_modules().values()}
+        self.assertEqual(set(_PACKAGE_DIR.rglob("*.py")), parsed)
+
     def test_mcp_contracts_are_a_dependency_free_leaf_and_stdio_points_inward(self) -> None:
         modules = _parse_private_modules()
         contracts = modules[f"{_PACKAGE_NAME}.v4_mcp_contracts"]
