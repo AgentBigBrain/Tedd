@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+from datetime import datetime, timezone
 
 NETWORK_FS_TYPES = frozenset(
     {
@@ -39,6 +41,33 @@ def canonical_json(value: object) -> str:
     return json.dumps(
         value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
     )
+
+
+def parse_iso_datetime(value: str) -> datetime:
+    """Parse ISO text without assigning a timezone to a naive input.
+
+    Python 3.10 requires three or six fractional digits. Use microsecond
+    precision for fractional seconds, matching newer datetime parsers.
+    """
+    normalized = re.sub(
+        r"(?<=:[0-9]{2}:[0-9]{2})[.,]([0-9]+)",
+        lambda match: "." + match[1][:6].ljust(6, "0"),
+        value,
+    )
+    if normalized.endswith("Z"):
+        normalized = normalized[:-1] + "+00:00"
+    return datetime.fromisoformat(normalized)
+
+
+def time_value(value: str) -> datetime:
+    """Return ISO text as an aware UTC datetime, treating a missing offset as UTC.
+
+    Invalid text raises ValueError.
+    """
+    parsed = parse_iso_datetime(value)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 DISCOVERY_KINDS: tuple[str, ...] = (

@@ -7,6 +7,20 @@ for source and installation status; older entries retain their original test lim
 Tedd commit identifiers from before the public repository was created refer to records
 in the maintainers' private archive and are kept as historical references.
 
+## Unreleased
+
+- Capture updates the existing client when many sites share its name as an
+  alias. Saving a renamed client under its original name updates the same ID.
+  If multiple clients match the declaration, capture refuses the save.
+- Scoped and ranked search now find words such as `Straße` with either
+  `Straße` or `STRASSE`, including records written by RC17 and RC18. Results
+  keep their original spelling. Searches also find words such as `İstanbul`
+  exactly as typed. Each search limits the work spent on alternate spellings
+  and can use the existing index immediately.
+- Capture, recall, preferences, source metadata, review answers, and Obsidian
+  projections accept fractional seconds consistently across supported Python
+  versions, including timestamps ending in `.5Z`.
+
 ## 2026-12-08: Repository updates
 
 - Check that the newest versioned release note records the results of MemoryBench

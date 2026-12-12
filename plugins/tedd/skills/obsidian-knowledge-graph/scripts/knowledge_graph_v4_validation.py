@@ -263,7 +263,8 @@ def _append_current_record_errors(
         SELECT COUNT(*) FROM records r
         LEFT JOIN records_fts f ON f.rowid=r.rowid
         WHERE f.rowid IS NULL OR f.record_id<>r.record_id
-          OR f.collection<>r.collection OR f.search_text<>r.search_text
+          OR f.collection<>r.collection
+          OR f.search_text IS NOT r.search_text
         """
     ).fetchone()[0]
     if fts_mismatch:

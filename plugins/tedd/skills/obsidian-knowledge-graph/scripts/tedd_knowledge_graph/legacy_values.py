@@ -17,6 +17,7 @@ from typing import cast
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from .review_paths import PATH_MARKER, path_field, redact_local_paths, route_field_value
+from .v4_contracts import time_value as time_value
 
 SAFE_RECORD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 SENSITIVE_FIELD_KEYS = {
@@ -219,28 +220,12 @@ def parse_time(
     text = normalize_space(value)
     if not text:
         text = fallback or clock()
-    candidate = text.replace("Z", "+00:00")
     try:
-        parsed = dt.datetime.fromisoformat(candidate)
+        parsed = time_value(text)
     except ValueError as error:
         raise ValueError(f"Invalid ISO 8601 timestamp: {text}") from error
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=dt.timezone.utc)
-    parsed = parsed.astimezone(dt.timezone.utc)
     timespec = "microseconds" if parsed.microsecond else "seconds"
     return parsed.isoformat(timespec=timespec).replace("+00:00", "Z")
-
-
-def time_value(value: str) -> dt.datetime:
-    """Return ISO 8601 timestamp text as an aware UTC ``datetime``.
-
-    A value without a time zone is taken as UTC. Text that
-    ``datetime.fromisoformat`` cannot parse raises its ``ValueError``.
-    """
-    parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=dt.timezone.utc)
-    return parsed.astimezone(dt.timezone.utc)
 
 
 def latest_time(left: str | None, right: str) -> str:

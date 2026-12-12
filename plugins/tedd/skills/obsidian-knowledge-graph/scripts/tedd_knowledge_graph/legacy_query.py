@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, TypedDict, cast
 
+from .v4_contracts import time_value
+
 JsonObject = dict[str, object]
 RecordIndex = dict[str, JsonObject]
 
@@ -668,12 +670,10 @@ def _score_recall_record(
         reasons.append("verified_receipt")
     timestamp = dependencies.record_timestamp(record)
     try:
-        moment = dt.datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-        if moment.tzinfo is None:
-            moment = moment.replace(tzinfo=dt.timezone.utc)
+        moment = time_value(timestamp)
         age_days = max(
             0.0,
-            (dependencies.now_utc() - moment.astimezone(dt.timezone.utc)).total_seconds() / 86400,
+            (dependencies.now_utc() - moment).total_seconds() / 86400,
         )
         if age_days <= 30:
             score += 1

@@ -15,6 +15,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import NoReturn, TypeAlias, TypedDict, cast
 
+from .v4_contracts import parse_iso_datetime
+
 JsonScalar: TypeAlias = None | bool | int | float | str
 JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
 JsonObject: TypeAlias = dict[str, JsonValue]
@@ -146,7 +148,7 @@ def _utc_time(value: object, label: str) -> str:
 
     text = _text(value, label, 64)
     try:
-        parsed = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+        parsed = parse_iso_datetime(text)
     except ValueError as error:
         raise AnswersError(f"{label} must be an ISO 8601 time") from error
     if parsed.tzinfo is None or parsed.utcoffset() is None:
@@ -304,7 +306,7 @@ def _require_newer_answer(
     if not isinstance(observed, str) or not observed:
         return
     try:
-        latest = dt.datetime.fromisoformat(observed.replace("Z", "+00:00"))
+        latest = parse_iso_datetime(observed)
     except ValueError:
         return
     if latest.tzinfo is None:
@@ -432,7 +434,7 @@ def build_answers_packet(
             record was observed after ``document.observed_at``.
     """
 
-    answered_at = dt.datetime.fromisoformat(document.observed_at)
+    answered_at = parse_iso_datetime(document.observed_at)
     rulings = {answer.record_id: answer.answer for answer in document.answers}
     decisions: list[JsonValue] = []
     loops: list[JsonValue] = []

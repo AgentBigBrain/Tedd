@@ -808,6 +808,8 @@ class KnowledgeGraphV4:
         plan_hmac_key: bytes | None,
     ) -> None:
         """Take ownership of an open connection and its read-only and plan-key settings."""
+        # Entity declarations and stored type names use the same Unicode normalization.
+        connection.create_function("tedd_normalize_key", 1, normalize_key, deterministic=True)
         self._session = _v4_store.StoreSession(
             path,
             connection,
@@ -975,7 +977,7 @@ class KnowledgeGraphV4:
     ) -> list[_v4_queries.RecordSnapshot]:
         """Find identity-key or alias matches within one read snapshot.
 
-        Combine and sort matching IDs, cap the candidates, then filter by entity type.
+        Return matching records in ID order, applying the type filter before the limit.
         """
         with self.read_snapshot():
             return _v4_queries.find_entities(

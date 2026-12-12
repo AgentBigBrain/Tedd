@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 import unittest
+from dataclasses import replace
 from typing import cast
 from unittest import mock
 
@@ -63,6 +65,20 @@ def graph_with_changes() -> dict[str, object]:
 
 
 class LegacyQueryServiceTests(unittest.TestCase):
+    def test_recall_counts_a_short_fractional_observation_as_recent(self) -> None:
+        graph = graph_with_changes()
+        entity = object_records(graph["entities"], label="Graph entities")[0]
+        entity["observed_at"] = "2026-12-08T10:20:30.5Z"
+        dependencies = replace(
+            kg._legacy_query_dependencies(),
+            now_utc=lambda: dt.datetime(2026, 12, 9, tzinfo=dt.timezone.utc),
+        )
+        with mock.patch.object(kg, "_legacy_query_dependencies", return_value=dependencies):
+            recall = kg.recall_graph(graph, "Alpha", 10, 12_000, skip_validation=True)
+
+        result = object_records(recall["results"], label="Recall results")[0]
+        self.assertIn("recent", cast(list[str], result["reasons"]))
+
     def test_recall_facade_matches_typed_service(self) -> None:
         graph = graph_with_changes()
         dependencies = kg._legacy_query_dependencies()

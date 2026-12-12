@@ -7,14 +7,15 @@ transactions, and never imports the facade back into itself.
 
 from __future__ import annotations
 
-import datetime as dt
 import json
-import re
 import sqlite3
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import AbstractSet, Protocol, TypeAlias, TypedDict, cast
+
+from .v4_contracts import time_value
+from .v4_search_terms import MAX_SCOPED_SEARCH_CHARS, compile_query
 
 JsonScalar: TypeAlias = None | bool | int | float | str
 JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
@@ -398,6 +399,53 @@ def history(
     }
 
 
+def entity_label_ids(
+    connection: sqlite3.Connection,
+    names: Sequence[str],
+    *,
+    normalize_key: Callable[[object], str],
+    limit: int,
+    namespace: str | None = None,
+    entity_type: str | None = None,
+    current_primary_name: bool = False,
+) -> list[str]:
+    """Return distinct entity IDs matching the requested labels and type before the limit.
+
+    Capture resolves declarations by current primary name. Ordinary name references
+    may also match aliases. Registry rows retain old labels after renames.
+    """
+    if not names:
+        return []
+    placeholders = ",".join("?" for _ in names)
+    clause = f"a.label_norm IN ({placeholders})"
+    parameters: list[object] = [normalize_key(name) for name in names]
+    joins = ""
+    if namespace is not None:
+        clause += " AND a.namespace=?"
+        parameters.append(normalize_key(namespace) or "global")
+    if current_primary_name or entity_type is not None:
+        joins = " JOIN records r ON r.record_id=a.entity_id"
+    if entity_type is not None:
+        joins += " JOIN record_revision_payloads p ON p.record_id=r.record_id AND p.revision=r.current_revision"
+        type_key = "tedd_normalize_key(json_extract(p.payload_json,'$.type'))"
+        if current_primary_name:
+            type_key = f"COALESCE(NULLIF({type_key},''),'thing')"
+        clause += f" AND {type_key}=?"
+        parameters.append(normalize_key(entity_type))
+    if current_primary_name:
+        clause += " AND a.label_kind='name' AND a.last_watermark=r.last_watermark"
+        clause += " AND COALESCE(r.lifecycle,'')!='redacted'"
+    parameters.append(limit)
+    return [
+        str(row[0])
+        for row in connection.execute(
+            f"SELECT DISTINCT a.entity_id FROM entity_aliases a {joins} WHERE {clause} "
+            "ORDER BY a.entity_id LIMIT ?",
+            parameters,
+        )
+    ]
+
+
 def find_entities(
     connection: sqlite3.Connection,
     *,
@@ -416,8 +464,7 @@ def find_entities(
     ``global``, and its value is case-folded when the scheme's normalization is
     ``casefold``. ``names`` are matched against normalized alias labels, within
     ``namespace`` when one is given. The IDs from both lookups are merged, sorted
-    and cut to ``limit`` before the records are loaded; ``entity_type`` is applied
-    after that cut.
+    and cut to ``limit`` after matching the requested entity type.
 
     Args:
         limit: Clamped to the range 1 to 500. It also caps the alias lookup.
@@ -443,33 +490,26 @@ def find_entities(
         ).fetchone()
         if row:
             ids.add(str(row[0]))
-    normalized_names = [
-        dependencies.normalize_key(item) for item in names if dependencies.normalize_space(item)
-    ]
-    if normalized_names:
-        placeholders = ",".join("?" for _ in normalized_names)
-        parameters: list[object] = [*normalized_names]
-        clause = f"label_norm IN ({placeholders})"
-        if namespace is not None:
-            clause += " AND namespace=?"
-            parameters.append(dependencies.normalize_key(namespace) or "global")
-        parameters.append(limit)
-        ids.update(
-            str(row[0])
-            for row in connection.execute(
-                f"SELECT entity_id FROM entity_aliases WHERE {clause} LIMIT ?",
-                parameters,
-            )
-        )
-    records = records_loader(sorted(ids)[:limit])
-    if entity_type is not None:
+    if ids and entity_type is not None:
         target = dependencies.normalize_key(entity_type)
-        records = [
-            item
-            for item in records
+        ordered_ids = sorted(ids)
+        ids = {
+            item["record_id"]
+            for start in range(0, len(ordered_ids), 500)
+            for item in records_loader(ordered_ids[start : start + 500])
             if dependencies.normalize_key(_record_payload(item).get("type")) == target
-        ]
-    return records
+        }
+    ids.update(
+        entity_label_ids(
+            connection,
+            names,
+            namespace=namespace,
+            entity_type=entity_type,
+            limit=limit,
+            normalize_key=dependencies.normalize_key,
+        )
+    )
+    return records_loader(sorted(ids)[:limit])
 
 
 def _reference_targets(target_ids: Iterable[str], dependencies: QueryDependencies) -> list[str]:
@@ -704,36 +744,6 @@ def _display_term(term: str) -> str:
     return f"{term[1:-2]}*" if term.endswith("*") else term[1:-1]
 
 
-def _scoped_search_terms(query: str) -> list[str]:
-    """Keep literal tokenization; admit only explicit, unquoted word prefixes."""
-
-    terms: list[str] = []
-    quote: str | None = None
-    for word in query.split():
-        if "*" in word:
-            if quote is not None or re.fullmatch(r"[a-z0-9]{4,}\*", word) is None:
-                raise ValueError(
-                    "A search prefix must be an unquoted word of at least four ASCII letters or digits followed by one star"
-                )
-            terms.append(f'"{word[:-1]}"*')
-        else:
-            terms.extend(f'"{token}"' for token in re.findall(r"[\w][\w._:-]*", word))
-        # Quotes remain ordinary literal punctuation, but cannot enclose a
-        # prefix or let a partially quoted phrase widen its search silently.
-        for index, character in enumerate(word):
-            if character in {"'", '"'}:
-                # Apostrophes inside or after words are literal punctuation,
-                # not the start/end of a single-quoted phrase.
-                if quote is None and (character == '"' or index == 0):
-                    quote = character
-                elif character == quote and (character == '"' or index == len(word) - 1):
-                    quote = None
-    terms = list(dict.fromkeys(terms))
-    if not terms or len(terms) > 32:
-        raise ValueError("Search query must contain 1 to 32 terms")
-    return terms
-
-
 def search_scoped(
     connection: sqlite3.Connection,
     subscription_id: str,
@@ -754,14 +764,13 @@ def search_scoped(
     matches only when no eligible record contains every term.
     """
 
-    if not isinstance(query, str) or not query.strip() or len(query) > 2_000:
+    if not isinstance(query, str) or not query.strip() or len(query) > MAX_SCOPED_SEARCH_CHARS:
         raise ValueError("Search query must contain 1 to 2,000 characters")
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
         raise ValueError("Search limit must be between 1 and 100")
     if match not in SCOPED_MATCH_MODES:
         raise ValueError("Search match must be all, any or auto")
     query = dependencies.normalize_space(query)
-    terms = _scoped_search_terms(dependencies.normalize_key(query))
     current = """
         JOIN record_revision_headers h
           ON h.record_id=r.record_id AND h.revision=r.current_revision
@@ -772,6 +781,18 @@ def search_scoped(
         WHERE ({predicate}) AND r.sensitive=0
           AND COALESCE(r.lifecycle,'') NOT IN ('redacted','tombstoned')
     """
+
+    expressions = dict(
+        compile_query(
+            connection,
+            query,
+            dependencies.normalize_key,
+            current + eligible,
+            parameters,
+            scoped=True,
+        )
+    )
+    terms = list(expressions)
 
     def result(
         records: list[ScopedRecordSnapshot], found: int, mode: str, considered: Sequence[str]
@@ -802,7 +823,7 @@ def search_scoped(
                      r.last_watermark DESC,r.record_id
             LIMIT ?
             """,
-            [*parameters, query, " AND ".join(terms), query, limit + 1],
+            [*parameters, query, " AND ".join(expressions.values()), query, limit + 1],
         ).fetchall()
         partial_terms = _partial_match_terms(terms)
         # A one-term query has no partial form: the strict pass already ran it.
@@ -838,7 +859,7 @@ def search_scoped(
         ORDER BY m.matched_count DESC, r.last_watermark DESC, r.record_id
         LIMIT ?
         """,
-        [*partial_terms, *parameters, limit + 1],
+        [*(expressions[term] for term in partial_terms), *parameters, limit + 1],
     ).fetchall()
     matched_terms = {
         str(row[0]): [
@@ -913,16 +934,17 @@ def search(
     ).fetchone()
     if exact:
         ids.append(str(exact[0]))
-    tokens = re.findall(
-        r"[\w][\w._:-]{1,}",
-        dependencies.normalize_key(query),
-        flags=re.UNICODE,
-    )
-    if tokens:
-        expression = " OR ".join(
-            f'"{token.replace(chr(34), chr(34) * 2)}"' for token in tokens[:32]
+    try:
+        terms = compile_query(
+            connection,
+            query,
+            dependencies.normalize_key,
+            f"WHERE 1 {filters}",
+            filter_values,
+            scoped=False,
         )
-        try:
+        if terms:
+            expression = " OR ".join(expr for _, expr in terms)
             rows = connection.execute(
                 "SELECT r.record_id FROM records_fts JOIN records r ON r.rowid=records_fts.rowid "
                 f"WHERE records_fts MATCH ?{filters} "
@@ -933,10 +955,10 @@ def search(
                 record_id = str(row[0])
                 if record_id not in ids:
                     ids.append(record_id)
-        except sqlite3.OperationalError as error:
-            raise dependencies.validation_error_type(
-                f"FTS query failed; run validation/reindex: {error}"
-            ) from error
+    except sqlite3.OperationalError as error:
+        raise dependencies.validation_error_type(
+            f"FTS query failed; run validation/reindex: {error}"
+        ) from error
     records = records_loader(ids[:limit])
     return {
         "query": query,
@@ -952,10 +974,7 @@ def _preference_time(value: object) -> str | None:
         return None
     if not isinstance(value, str):
         raise ValueError("Preference dates must be ISO text")
-    parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=dt.timezone.utc)
-    return parsed.astimezone(dt.timezone.utc).isoformat(timespec="microseconds")
+    return time_value(value).isoformat(timespec="microseconds")
 
 
 def preferences(

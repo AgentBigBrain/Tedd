@@ -165,6 +165,18 @@ class LegacyValueServiceTests(unittest.TestCase):
         with mock.patch.object(kg, "utc_now", return_value=fixed_now):
             self.assertEqual(kg.parse_time(""), "2026-08-03T12:34:56Z")
 
+    def test_fractional_capture_times_compare_as_the_same_utc_instant(self) -> None:
+        for value in (
+            "2026-12-08T10:20:30.5Z",
+            "2026-12-08T05:20:30.500-05:00",
+            "2026-12-08T10:20:30.5",
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(kg.parse_time(value), "2026-12-08T10:20:30.500000Z")
+                self.assertEqual(
+                    kg.time_value(value).isoformat(), "2026-12-08T10:20:30.500000+00:00"
+                )
+
     def test_nested_boundary_values_are_bounded_and_redacted(self) -> None:
         value: object = {
             "clientSecret": "do-not-persist",

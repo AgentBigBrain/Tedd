@@ -24,7 +24,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Protocol, TypeAlias, TypedDict, cast
 
 from tedd_knowledge_graph.legacy_values import explicit_record_id
@@ -35,6 +35,7 @@ from tedd_knowledge_graph.source_presentation import (
     RetainedSourceView,
     render_source_view,
 )
+from tedd_knowledge_graph.v4_contracts import time_value
 
 JsonScalar: TypeAlias = None | bool | int | float | str
 JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
@@ -586,14 +587,10 @@ def _record_timestamp(record: ProjectionRecord) -> str:
 def _parse_timestamp(value: object) -> datetime | None:
     if not isinstance(value, str) or not value:
         return None
-    normalized = f"{value[:-1]}+00:00" if value.endswith("Z") else value
     try:
-        parsed = datetime.fromisoformat(normalized)
+        return time_value(value)
     except ValueError:
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
 
 
 def _display_timestamp(value: object, missing: str) -> str:
@@ -2431,14 +2428,9 @@ def _latest_record_timestamp(record: ProjectionRecord, timestamp_key: str) -> st
     for candidate in candidates:
         if not isinstance(candidate, str) or not candidate:
             continue
-        normalized = f"{candidate[:-1]}+00:00" if candidate.endswith("Z") else candidate
-        try:
-            instant = datetime.fromisoformat(normalized)
-        except ValueError:
-            continue
-        if instant.tzinfo is None:
-            instant = instant.replace(tzinfo=timezone.utc)
-        parsed.append((instant.astimezone(timezone.utc), candidate))
+        instant = _parse_timestamp(candidate)
+        if instant is not None:
+            parsed.append((instant, candidate))
     if parsed:
         return max(parsed, key=lambda item: item[0])[1]
     return next(

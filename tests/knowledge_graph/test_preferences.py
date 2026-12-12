@@ -555,7 +555,7 @@ class PreferenceRecallTests(PreferenceFixture):
                         self.preference(
                             key="half_second",
                             surface_id="surface_half",
-                            valid_from="2026-02-10T12:00:00.500000Z",
+                            valid_from="2026-02-10T12:00:00.5Z",
                         ),
                     ]
                 ),
@@ -567,7 +567,7 @@ class PreferenceRecallTests(PreferenceFixture):
                 self.assertIn("surface_whole", surfaces)
                 self.assertNotIn("surface_micro", surfaces)
                 self.assertNotIn("surface_half", surfaces)
-            with mock.patch.object(v4, "utc_now", return_value="2026-02-10T12:00:01Z"):
+            with mock.patch.object(v4, "utc_now", return_value="2026-02-10T12:00:00.5Z"):
                 surfaces = [
                     item["surface_ref"] for item in store.preferences("prefs_alpha")["items"]
                 ]
