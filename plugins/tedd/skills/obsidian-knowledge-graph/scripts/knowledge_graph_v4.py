@@ -1347,13 +1347,7 @@ class KnowledgeGraphV4:
                 query,
                 predicate,
                 parameters,
-                collection_scope=bool(selector["collections"])
-                and not (
-                    selector["all"]
-                    or selector["entity_ids"]
-                    or selector["record_ids"]
-                    or selector["discovery_kinds"]
-                ),
+                collection_scope=bool(selector["collections"]),
                 limit=limit,
                 match=match,
                 records_loader=self.get_records,

@@ -9,6 +9,7 @@ import os
 import tempfile
 import unittest
 from collections.abc import Callable, Iterable
+from functools import partial
 from pathlib import Path
 from typing import cast
 from unittest import mock
@@ -554,6 +555,46 @@ class V4QueryConsistencyTests(V4TestCase):
                     if term == "stras*":
                         self.assertTrue(result["truncated"])
                         self.assertEqual(result["results"][0]["record_id"], "a")
+
+    def test_collection_filters_request_match_first_spelling_probes(self) -> None:
+        with self.create_store() as store:
+            applied(
+                store,
+                [
+                    change("a", name="Staffing"),
+                    change("b", name="Staffing"),
+                    change("extra", collection="events", name="Staffing"),
+                    change("foreign", collection="events", name="Staffing"),
+                ],
+                fingerprint="staffing",
+            )
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe(
+                "reader",
+                {"collections": ["entities"], "record_ids": ["extra"]},
+                subscription_id="mixed",
+            )
+            store.subscribe("reader", {"record_ids": ["a"]}, subscription_id="single")
+            scoped = partial(store.search_subscription, query="staffing")
+            section = partial(store.search, "staffing", collections=["entities"])
+            cases = (
+                ("mixed", lambda: scoped("mixed"), {"a", "b", "extra"}, True),
+                ("section", section, {"a", "b"}, True),
+                ("section and subject", lambda: section(subject_ids=["a"]), {"a"}, True),
+                ("single", lambda: scoped("single"), {"a"}, False),
+            )
+            for case, read, expected, match_first in cases:
+                with self.subTest(case=case):
+                    statements: list[str] = []
+                    store.connection.set_trace_callback(statements.append)
+                    try:
+                        result = read()
+                    finally:
+                        store.connection.set_trace_callback(None)
+                    self.assertEqual(expected, {row["record_id"] for row in result["results"]})
+                    # Check the requested join constraint, independent of SQLite's chosen plan.
+                    probes = [s for s in statements if "SELECT 1 FROM records_fts" in s]
+                    self.assertEqual({match_first}, {"CROSS JOIN" in s for s in probes})
 
     def test_subscription_search_uses_existing_selector_union_semantics(self) -> None:
         with self.create_store() as store:

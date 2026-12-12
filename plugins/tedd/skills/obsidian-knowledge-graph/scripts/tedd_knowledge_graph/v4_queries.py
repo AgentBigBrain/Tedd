@@ -973,6 +973,7 @@ def search(
             f"WHERE 1 {filters}",
             filter_values,
             scoped=False,
+            collection_scope=bool(collection_filter),
         )
         if terms:
             expression = " OR ".join(expr for _, expr in terms)

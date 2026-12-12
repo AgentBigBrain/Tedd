@@ -182,8 +182,8 @@ def compile_query(
     shared optional expansion budget runs out.
     """
 
-    # On a collection index SQLite can probe FTS once per record. Drive
-    # those probes from MATCH, leaving narrow selectors to the planner.
+    # A collection index can restart MATCH for every row, even in a union
+    # or with a subject filter. Keep record-only lookups free to seek by ID.
     join = "CROSS JOIN" if collection_scope else "JOIN"
 
     def prefix_exists(prefix: str) -> bool:
