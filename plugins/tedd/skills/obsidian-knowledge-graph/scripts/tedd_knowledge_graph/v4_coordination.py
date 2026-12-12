@@ -355,26 +355,29 @@ def subscribe(
     consumer_id = dependencies.valid_record_id(consumer_id)
     normalized = dependencies.selector_normalizer(selector)
     selector_hash = dependencies.stable_hash(normalized)
-    state = dependencies.state_loader()
-    start = int(state["watermark"] if start_watermark is None else start_watermark)
-    if not state["journal_anchor_watermark"] <= start <= state["watermark"]:
-        raise dependencies.subscription_error_type("Subscription start watermark is unavailable")
-    if not connection.execute(
-        "SELECT 1 FROM consumers WHERE consumer_id=?", (consumer_id,)
-    ).fetchone():
-        raise dependencies.subscription_error_type(f"Unknown consumer: {consumer_id}")
-    version = int(
-        connection.execute(
-            "SELECT COALESCE(MAX(version),0)+1 FROM subscriptions WHERE consumer_id=?",
-            (consumer_id,),
-        ).fetchone()[0]
-    )
-    subscription_id = dependencies.valid_record_id(
-        subscription_id
-        or f"subscription_{dependencies.stable_hash({'consumer': consumer_id, 'version': version, 'selector': selector_hash})[:32]}"
-    )
-    now = dependencies.utc_now()
     with connection:
+        connection.execute("BEGIN IMMEDIATE")
+        state = dependencies.state_loader()
+        start = int(state["watermark"] if start_watermark is None else start_watermark)
+        if not state["journal_anchor_watermark"] <= start <= state["watermark"]:
+            raise dependencies.subscription_error_type(
+                "Subscription start watermark is unavailable"
+            )
+        if not connection.execute(
+            "SELECT 1 FROM consumers WHERE consumer_id=?", (consumer_id,)
+        ).fetchone():
+            raise dependencies.subscription_error_type(f"Unknown consumer: {consumer_id}")
+        version = int(
+            connection.execute(
+                "SELECT COALESCE(MAX(version),0)+1 FROM subscriptions WHERE consumer_id=?",
+                (consumer_id,),
+            ).fetchone()[0]
+        )
+        subscription_id = dependencies.valid_record_id(
+            subscription_id
+            or f"subscription_{dependencies.stable_hash({'consumer': consumer_id, 'version': version, 'selector': selector_hash})[:32]}"
+        )
+        now = dependencies.utc_now()
         connection.execute(
             "INSERT INTO subscriptions(subscription_id,consumer_id,version,selector_json,"
             "selector_hash,last_ack_watermark,active,created_at,updated_at) "
