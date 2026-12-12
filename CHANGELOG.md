@@ -9,6 +9,8 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Use full-text matches to drive optional Unicode spelling probes for collection subscriptions, preserving narrow selectors and existing ranking.
+
 - Skip context prefixes whose sanitized records and fixed sections already exceed the budget. The final response and any signed read set still use the exact delivered rows.
 
 - In large Obsidian views, choose unfinished work and accepted decisions before resolved items and follow their evidence links within the existing limit.

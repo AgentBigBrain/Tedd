@@ -781,6 +781,7 @@ def search_scoped(
     *,
     limit: int = 10,
     match: str = "all",
+    collection_scope: bool = False,
     records_loader: RecordsLoader,
     watermark_loader: Callable[[], int],
     dependencies: QueryDependencies,
@@ -818,6 +819,7 @@ def search_scoped(
             current + eligible,
             parameters,
             scoped=True,
+            collection_scope=collection_scope,
         )
     )
     terms = list(expressions)

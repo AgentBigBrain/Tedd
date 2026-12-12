@@ -523,6 +523,38 @@ class V4QueryConsistencyTests(V4TestCase):
             self.assertEqual(["visible"], [r["record_id"] for r in result["results"]])
             self.assertFalse(result["truncated"])
 
+    def test_collection_fold_probes_preserve_selection_order_and_cutoff(self) -> None:
+        with self.create_store() as store:
+            applied(
+                store,
+                [
+                    change("a", name="Stra\u00dfe \u0130stanbul"),
+                    change("b", name="Strasse"),
+                    change("other", collection="events", name="Stra\u00dfe"),
+                ],
+                fingerprint="fold",
+            )
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"collections": ["entities"]}, subscription_id="collection")
+            store.subscribe("reader", {"record_ids": ["a", "b"]}, subscription_id="pair")
+            for term in (
+                "stra*",
+                "stras*",
+                "STRASSE",
+                "Stra\u00dfe",
+                "\u0130stanbul",
+                "a",
+                "other",
+                "absent",
+            ):
+                with self.subTest(term=term):
+                    result = store.search_subscription("collection", term, limit=1)
+                    reference = store.search_subscription("pair", term, limit=1)
+                    self.assertEqual(result, {**reference, "subscription_id": "collection"})
+                    if term == "stras*":
+                        self.assertTrue(result["truncated"])
+                        self.assertEqual(result["results"][0]["record_id"], "a")
+
     def test_subscription_search_uses_existing_selector_union_semantics(self) -> None:
         with self.create_store() as store:
             applied(
