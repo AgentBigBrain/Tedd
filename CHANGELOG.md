@@ -9,6 +9,8 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Check the final encoded size of each setup file before publishing any changes so an oversized binding cannot block future sessions.
+
 - Require an explicit `--store` when creating a custom graph configuration. Setup previews show the store and vault. Existing configurations and default setup retain their targets.
 
 - Allocate subscription versions inside the writer transaction so concurrent subscriptions for the same consumer get consecutive versions.
