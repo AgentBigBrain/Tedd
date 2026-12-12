@@ -610,6 +610,8 @@ def preview_setup(request: SetupRequest) -> dict[str, object]:
         "host": request.host,
         "python": python,
         "graph_config": str(config_path),
+        "store_path": str(store_path),
+        "vault_path": config.get("vault_path"),
         "binding_path": str(binding_path),
         "host_config": str(host_config) if request.host == "codex" else None,
         "binding": binding,

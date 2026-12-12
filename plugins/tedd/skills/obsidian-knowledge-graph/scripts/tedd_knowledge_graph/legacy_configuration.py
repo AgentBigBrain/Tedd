@@ -87,6 +87,7 @@ class ConfigurationDependencies:
     """Live facade hooks and policy values used by configuration operations."""
 
     config_schema_version: str
+    default_config_path: Path
     default_root_name: str
     default_store_path: Path
     default_v4_store_path: Path
@@ -136,6 +137,8 @@ def configure_locked(
 
     vault = Path(args.vault).expanduser().resolve()
     config = dependencies.load_config(config_path)
+    if not config and not args.store and config_path != dependencies.default_config_path:
+        raise ValueError("Choose --store explicitly for a new custom configuration")
     existing_root = dependencies.normalize_space(config.get("root_name")) or (
         LEGACY_IMPLICIT_ROOT_NAME if config.get("vault_path") else dependencies.default_root_name
     )

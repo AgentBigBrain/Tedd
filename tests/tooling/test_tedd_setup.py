@@ -535,6 +535,10 @@ class ExistingBrainSetupTests(unittest.TestCase):
         before = self.config.read_bytes(), self.profile.read_bytes(), self.store_path.read_bytes()
         preview = preview_setup(request)
         self.assertFalse(preview["connected"])
+        self.assertEqual(preview["store_path"], str(self.store_path))
+        self.assertEqual(
+            preview["vault_path"], json.loads(self.config.read_bytes()).get("vault_path")
+        )
         self.assertFalse((self.profile.parent / "project-bindings.json").exists())
         self.assertEqual(
             before,

@@ -228,8 +228,10 @@ python3 -B scripts/knowledge_graph.py configure --vault "/absolute/path/to/vault
 
 Every configuration mutation uses the same local config lock. An operation that must also lock canonical state always acquires locks in `config -> store` order; do not add a path that reverses that order or writes configuration outside the shared lock.
 
-`--vault` chooses the Obsidian folder. Two new configurations created without
-`--store` share the same default graph for the user, even with different vaults.
+`--vault` chooses the Obsidian folder. New custom configurations require
+`--store`. Confirm the store and vault together. Choose the same store path
+only when the user intends to share memory. Ordinary default setup and
+existing configurations keep their previous store selection.
 For an isolated test or migration rehearsal, put the global `--config` option before
 the subcommand and pass `--store` to `configure` to select a separate graph.
 Production agents use their configured store. Once v4 is active, graph commands

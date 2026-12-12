@@ -9,6 +9,8 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Require an explicit `--store` when creating a custom graph configuration. Setup previews show the store and vault. Existing configurations and default setup retain their targets.
+
 - Allocate subscription versions inside the writer transaction so concurrent subscriptions for the same consumer get consecutive versions.
 
 - Accept Google Sheets tab IDs through 2,147,483,647 while keeping row and column limits separate.
