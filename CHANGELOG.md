@@ -14,7 +14,9 @@ in the maintainers' private archive and are kept as historical references.
   If multiple clients match the declaration, capture refuses the save.
 - Scoped and ranked search now find words such as `Straße` with either
   `Straße` or `STRASSE`, including records written by RC17 and RC18. Results
-  keep their original spelling. Existing graphs can be searched immediately.
+  keep their original spelling. Searches also find words such as `İstanbul`
+  exactly as typed. Each search limits the work spent on alternate spellings
+  and can use the existing index immediately.
 - Capture, recall, preferences, source metadata, review answers, and Obsidian
   projections accept fractional seconds consistently across supported Python
   versions, including timestamps ending in `.5Z`.

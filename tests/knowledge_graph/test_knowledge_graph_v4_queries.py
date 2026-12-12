@@ -17,7 +17,7 @@ import knowledge_graph as v3  # noqa: E402
 import knowledge_graph_v4 as v4  # noqa: E402
 import knowledge_graph_v4_cli as v4_cli  # noqa: E402
 from platform_support import set_private_path_mode  # noqa: E402
-from tedd_knowledge_graph import v4_queries, v4_schema  # noqa: E402
+from tedd_knowledge_graph import v4_queries, v4_schema, v4_search_terms  # noqa: E402
 
 from tests.support.graph_cases import (  # noqa: E402
     PLAN_KEY as FIXTURE_PLAN_KEY,
@@ -194,6 +194,81 @@ class V4QueryConsistencyTests(V4TestCase):
                         self.assertEqual(["venue"], [row["record_id"] for row in results])
                         self.assertEqual("Straße Café", results[0]["payload"]["name"])
             self.assertTrue(store.validate(full=True)["valid"])
+
+    def test_original_spelling_is_one_literal_term_on_both_search_paths(self) -> None:
+        words = ("İstanbul", "καΐκι", "αΰπνια", "I\u0307zmir", "a\uf900b")
+        with self.create_store() as store:
+            applied(
+                store,
+                [change("venue", name=" ".join(words)), change("fragment", name="stanbul")],
+                fingerprint="original-spellings",
+            )
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"all": True}, subscription_id="scope")
+            for word in words:
+                with self.subTest(word=word):
+                    ranked = store.search(word)
+                    strict = store.search_subscription("scope", word)
+                    partial = store.search_subscription("scope", word + " absent", match="any")
+                    for result in (ranked, strict, partial):
+                        self.assertEqual(["venue"], [r["record_id"] for r in result["results"]])
+                    self.assertEqual(1, len(strict["considered_terms"]))
+                    self.assertEqual(
+                        strict["considered_terms"], partial["results"][0]["matched_terms"]
+                    )
+
+    def test_fold_work_is_shared_across_terms_and_keeps_literal_fallbacks(self) -> None:
+        with self.create_store() as store:
+            applied(
+                store,
+                [change("venue", name="Maße Gasse Maßegaße"), change("other", name="Gaße")],
+                fingerprint="bounded",
+            )
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"all": True}, subscription_id="scope")
+            with mock.patch.object(v4_search_terms, "_MAX_FOLD_SPELLINGS", 1):
+                # One optional spelling finds Maße; the second term still finds Gasse literally.
+                for query, expected in (("masse gasse", 1), ("gasse masse", 0), ("gasse Maße", 1)):
+                    with self.subTest(query=query):
+                        self.assertEqual(
+                            expected, store.search_subscription("scope", query)["result_count"]
+                        )
+                ranked = store.search("masse gasse")
+                self.assertEqual(["venue"], [r["record_id"] for r in ranked["results"]])
+                self.assertEqual(1, store.search("masse masse")["result_count"])
+            with (
+                mock.patch.object(v4_search_terms, "_MAX_UNPROBED_FOLD_ALTERNATIVES", 0),
+                mock.patch.object(v4_search_terms, "_MAX_FOLD_PROBES", 3),
+            ):
+                for read in (store.search, lambda q: store.search_subscription("scope", q)):
+                    queries: list[str] = []
+                    store.connection.set_trace_callback(queries.append)
+                    try:
+                        result = read("Maße Gasse Maßegaße")
+                    finally:
+                        store.connection.set_trace_callback(None)
+                    probes = [sql for sql in queries if "SELECT 1 FROM records_fts" in sql]
+                    self.assertEqual(3, len(probes))
+                    self.assertEqual(["venue"], [r["record_id"] for r in result["results"]])
+
+    def test_hidden_spellings_cannot_consume_a_subscriptions_fold_budget(self) -> None:
+        with (
+            self.create_store() as store,
+            mock.patch.object(v4_search_terms, "_MAX_UNPROBED_FOLD_ALTERNATIVES", 0),
+            mock.patch.object(v4_search_terms, "_MAX_FOLD_PROBES", 4),
+        ):
+            applied(store, [change("venue", name="Maßegaße")], fingerprint="visible")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"record_ids": ["venue", "private"]}, subscription_id="scope")
+            for extra in (None, "foreign", "private"):
+                if extra is not None:
+                    item = change(extra, name="Massegasse")
+                    item["payload"]["sensitive"] = extra == "private"
+                    applied(store, [item], fingerprint=extra)
+                with self.subTest(extra=extra):
+                    for mode in ("all", "any"):
+                        result = store.search_subscription("scope", "massegasse", match=mode)
+                        self.assertEqual(["venue"], [r["record_id"] for r in result["results"]])
 
     def test_reindex_preserves_searchable_legacy_custom_documents_and_records(self) -> None:
         with self.create_store() as store:

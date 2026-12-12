@@ -31,12 +31,18 @@ python3 -B scripts/knowledge_graph.py validate
 
 On Windows, keep `-B` and replace `python3` with `py -3` or the qualified Python path from your setup.
 
-Updated clients can find `Straße` by searching for `Straße` or `STRASSE`,
-including on records written by RC17 or RC18. You can upgrade clients that
-share a graph independently. Each client keeps its own search behavior and
-reads and writes the same v4 index format. No reindex is required. For a
-ranked search term longer than 2,000 characters with many possible folded
-spellings, Tedd uses SQLite’s native literal matching to bound the work.
+Ranked and scoped searches keep each word as typed. For example, searching for
+`İstanbul` finds a record spelled `İstanbul`. Tedd also tries case-folded
+spellings, so `STRASSE` can find `Straße`. In a scoped search, only records
+visible to the subscription can guide that expansion.
+
+One search can check up to 512 indexed prefixes and add up to 64 alternate
+spellings across its terms. If a word would exceed a limit, Tedd still searches
+for that word as typed and in its normalized form. For ranked terms longer
+than 2,000 characters, Tedd skips expansions that would need prefix checks.
+
+These searches work on records written by RC17 and RC18. Clients can upgrade
+independently and share the existing v4 index without a rebuild.
 
 ## Existing v3 graphs
 

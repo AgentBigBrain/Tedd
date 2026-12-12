@@ -8,16 +8,14 @@ transactions, and never imports the facade back into itself.
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 import unicodedata
-from bisect import bisect_left
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from itertools import chain
 from typing import AbstractSet, Protocol, TypeAlias, TypedDict, cast
 
 from .v4_contracts import time_value
+from .v4_search_terms import MAX_SCOPED_SEARCH_CHARS, compile_query
 
 JsonScalar: TypeAlias = None | bool | int | float | str
 JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
@@ -720,8 +718,6 @@ def semantic_key_owner(
 
 
 SCOPED_MATCH_MODES = ("all", "any", "auto")
-_MAX_SCOPED_SEARCH_CHARS = 2_000
-_MAX_UNPROBED_FOLD_ALTERNATIVES = 4
 
 # Function words dropped only when ranking partial matches. An all-terms search
 # still requires every literal word, so this list never widens a strict match.
@@ -748,107 +744,6 @@ def _display_term(term: str) -> str:
     return f"{term[1:-2]}*" if term.endswith("*") else term[1:-1]
 
 
-def _multi_letter_folds() -> dict[str, list[tuple[str, str]]]:
-    """Group single-character spellings by the first letter of their query token."""
-    by_initial: dict[str, list[tuple[str, str]]] = {}
-    # All alphanumeric multi-character case folds in the supported Unicode
-    # databases occur below U+2000 or in Alphabetic Presentation Forms.
-    for point in chain(range(0x2000), range(0xFB00, 0xFB18)):
-        character = chr(point)
-        folded = character.casefold()
-        if len(folded) > 1 and folded.isalnum() and character == character.lower():
-            by_initial.setdefault(folded[0], []).append((folded, character))
-    return by_initial
-
-
-_FOLDS_BY_INITIAL = _multi_letter_folds()
-
-
-def _folded_expression(
-    connection: sqlite3.Connection, term: str, *, allow_prefix_probes: bool = True
-) -> str:
-    """Match full-letter case folds against original spellings in the unicode61 index.
-
-    With several possible contractions, discard absent phrase prefixes through
-    the existing index before branching again. Keep the whole quoted phrase
-    together so punctuation-separated tokens must still be adjacent and ordered.
-    """
-    prefix = term.endswith("*")
-    literal = term[1:-2] if prefix else term[1:-1]
-    alternatives: dict[int, list[tuple[str, int]]] = {}
-    alternative_count = 0
-    for position, character in enumerate(literal):
-        for folded, spelling in _FOLDS_BY_INITIAL.get(character, ()):
-            end = position + len(folded)
-            # The last letters in a prefix may cover only part of a fold,
-            # e.g. "stras*" matches "Straße" and "coff*" matches "coﬃn".
-            if literal.startswith(folded, position) or (
-                prefix and end > len(literal) and folded.startswith(literal[position:])
-            ):
-                alternative_count += 1
-                if not allow_prefix_probes and alternative_count > _MAX_UNPROBED_FOLD_ALTERNATIVES:
-                    return term
-                alternatives.setdefault(position, []).append((spelling, end))
-    if not alternatives:
-        return term
-    positions = list(alternatives)
-    probe_prefixes = alternative_count > _MAX_UNPROBED_FOLD_ALTERNATIVES
-    pending = [("", 0)]
-    spellings = []
-    while pending:
-        head, start = pending.pop()
-        next_position = bisect_left(positions, start)
-        if next_position == len(positions):
-            spelling = head + literal[start:]
-            spellings.append(f'"{spelling}"' + ("*" if prefix else ""))
-            continue
-        position = positions[next_position]
-        head += literal[start:position]
-        for extension, end in [(literal[position], position + 1), *alternatives[position]]:
-            candidate = head + extension
-            if probe_prefixes:
-                witness = connection.execute(
-                    "SELECT 1 FROM records_fts WHERE records_fts MATCH ? LIMIT 1",
-                    (f'"{candidate}"*',),
-                ).fetchone()
-                if witness is None:
-                    continue
-            pending.append((candidate, end))
-    if not spellings:
-        return term
-    return "(" + " OR ".join(spellings) + ")"
-
-
-def _scoped_search_terms(query: str) -> list[str]:
-    """Keep literal tokenization; admit only explicit, unquoted word prefixes."""
-
-    terms: list[str] = []
-    quote: str | None = None
-    for word in query.split():
-        if "*" in word:
-            if quote is not None or re.fullmatch(r"[a-z0-9]{4,}\*", word) is None:
-                raise ValueError(
-                    "A search prefix must be an unquoted word of at least four ASCII letters or digits followed by one star"
-                )
-            terms.append(f'"{word[:-1]}"*')
-        else:
-            terms.extend(f'"{token}"' for token in re.findall(r"[\w][\w._:-]*", word))
-        # Quotes remain ordinary literal punctuation, but cannot enclose a
-        # prefix or let a partially quoted phrase widen its search silently.
-        for index, character in enumerate(word):
-            if character in {"'", '"'}:
-                # Apostrophes inside or after words are literal punctuation,
-                # not the start/end of a single-quoted phrase.
-                if quote is None and (character == '"' or index == 0):
-                    quote = character
-                elif character == quote and (character == '"' or index == len(word) - 1):
-                    quote = None
-    terms = list(dict.fromkeys(terms))
-    if not terms or len(terms) > 32:
-        raise ValueError("Search query must contain 1 to 32 terms")
-    return terms
-
-
 def search_scoped(
     connection: sqlite3.Connection,
     subscription_id: str,
@@ -869,15 +764,13 @@ def search_scoped(
     matches only when no eligible record contains every term.
     """
 
-    if not isinstance(query, str) or not query.strip() or len(query) > _MAX_SCOPED_SEARCH_CHARS:
+    if not isinstance(query, str) or not query.strip() or len(query) > MAX_SCOPED_SEARCH_CHARS:
         raise ValueError("Search query must contain 1 to 2,000 characters")
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
         raise ValueError("Search limit must be between 1 and 100")
     if match not in SCOPED_MATCH_MODES:
         raise ValueError("Search match must be all, any or auto")
     query = dependencies.normalize_space(query)
-    terms = _scoped_search_terms(dependencies.normalize_key(query))
-    expressions = {term: _folded_expression(connection, term) for term in terms}
     current = """
         JOIN record_revision_headers h
           ON h.record_id=r.record_id AND h.revision=r.current_revision
@@ -888,6 +781,18 @@ def search_scoped(
         WHERE ({predicate}) AND r.sensitive=0
           AND COALESCE(r.lifecycle,'') NOT IN ('redacted','tombstoned')
     """
+
+    expressions = dict(
+        compile_query(
+            connection,
+            query,
+            dependencies.normalize_key,
+            current + eligible,
+            parameters,
+            scoped=True,
+        )
+    )
+    terms = list(expressions)
 
     def result(
         records: list[ScopedRecordSnapshot], found: int, mode: str, considered: Sequence[str]
@@ -1029,24 +934,17 @@ def search(
     ).fetchone()
     if exact:
         ids.append(str(exact[0]))
-    tokens = re.findall(
-        r"[\w][\w._:-]{1,}",
-        dependencies.normalize_key(query),
-        flags=re.UNICODE,
-    )
-    if tokens:
-        try:
-            # Ranked lookup also accepts arbitrarily long tokens. Past the scoped
-            # input budget, use native FTS matching if folding would require
-            # probes: SQLite truncates indexed tokens, so long probes lose precision.
-            expression = " OR ".join(
-                _folded_expression(
-                    connection,
-                    f'"{token}"',
-                    allow_prefix_probes=len(token) <= _MAX_SCOPED_SEARCH_CHARS,
-                )
-                for token in tokens[:32]
-            )
+    try:
+        terms = compile_query(
+            connection,
+            query,
+            dependencies.normalize_key,
+            f"WHERE 1 {filters}",
+            filter_values,
+            scoped=False,
+        )
+        if terms:
+            expression = " OR ".join(expr for _, expr in terms)
             rows = connection.execute(
                 "SELECT r.record_id FROM records_fts JOIN records r ON r.rowid=records_fts.rowid "
                 f"WHERE records_fts MATCH ?{filters} "
@@ -1057,10 +955,10 @@ def search(
                 record_id = str(row[0])
                 if record_id not in ids:
                     ids.append(record_id)
-        except sqlite3.OperationalError as error:
-            raise dependencies.validation_error_type(
-                f"FTS query failed; run validation/reindex: {error}"
-            ) from error
+    except sqlite3.OperationalError as error:
+        raise dependencies.validation_error_type(
+            f"FTS query failed; run validation/reindex: {error}"
+        ) from error
     records = records_loader(ids[:limit])
     return {
         "query": query,
