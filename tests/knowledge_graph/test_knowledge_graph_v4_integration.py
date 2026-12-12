@@ -14,6 +14,7 @@ import errno
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -3033,6 +3034,121 @@ class ProjectionIntegrationTests(TemporaryIntegrationCase):
         self.assertEqual(manifest["graph_schema_version"], "v4")
         self.assertEqual(manifest["canonical_store_schema_version"], "v4")
         self.assertEqual(manifest["projection_payload_schema_version"], "v3")
+
+    def test_bounded_refresh_publishes_the_open_loop_and_accepted_decision(self) -> None:
+        graph = make_v3_graph(extra_entities=14)
+        v3.capture_packet(
+            graph,
+            {
+                "source": {
+                    "kind": "test",
+                    "role": "fixture",
+                    "title": "Meeting",
+                    "observed_at": FIXED_TIME,
+                    "source_tier": "validated_structured_candidate",
+                },
+                "decisions": [
+                    {
+                        "id": "decision_today",
+                        "title": "Choose juniper",
+                        "summary": "Use juniper",
+                        "status": "accepted",
+                        "decided_at": FIXED_TIME,
+                        "entity_refs": ["entity_client_alpha_site"],
+                    }
+                ],
+            },
+            authority_ceiling="validated_structured_candidate",
+            producer={"agent_id": "fixture", "task_id": "projection"},
+            based_on_watermark=v3.committed_watermark(graph),
+            discovery_kind="verification",
+        )
+        path = self.root / "db.sqlite3"
+        with v4.import_v3_graph(
+            graph,
+            path,
+            hashlib.sha256(json.dumps(graph).encode()).hexdigest(),
+            producer_agent_id="test",
+            task_id="bounded",
+            plan_hmac_key=PLAN_KEY,
+        ) as store:
+            count = store.connection.execute("SELECT COUNT(*) FROM records").fetchone()[0]
+        vault = self.root / "vault"
+        v3.ensure_private_directory(vault)
+        with mock.patch.multiple(
+            integration, MAX_PROJECTION_RECORDS=12, MAX_PROJECTION_ROOT_RECORDS=2
+        ):
+            result = integration.project_v4(
+                path,
+                vault=vault,
+                root_name="Notes",
+                mode="review_safe",
+                manifest_key="8" * 64,
+                root_id="bounded",
+                timeout_seconds=5.0,
+            )
+        hot_set = required_object_field(result, "hot_set")
+        self.assertEqual(hot_set["canonical_record_count"], count)
+        projected = hot_set["projected_record_count"]
+        assert isinstance(projected, int)
+        self.assertLessEqual(projected, 12)
+        dashboard = (vault / "Notes" / "00 Dashboard.md").read_text("utf-8")
+        notes = list((vault / "Notes").rglob("*.md"))
+        self.assertIn("Review Client Alpha", dashboard)
+        self.assertTrue(any("Choose juniper" in note.read_text("utf-8") for note in notes))
+        with v4.open_store(path, readonly=True) as store:
+            self.assertEqual(
+                store.connection.execute("SELECT COUNT(*) FROM records").fetchone()[0], count
+            )
+
+    def test_projection_threshold_prefers_open_work_and_current_decisions(self) -> None:
+        from tedd_knowledge_graph import v4_projection
+
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE records(record_id TEXT PRIMARY KEY,collection TEXT,
+                lifecycle TEXT,last_watermark INTEGER,current_revision INTEGER);
+            CREATE TABLE record_revision_payloads(record_id TEXT,revision INTEGER,payload_json TEXT,
+                PRIMARY KEY(record_id,revision));
+            CREATE TABLE revision_refs(record_id TEXT,revision INTEGER,target_record_id TEXT);
+        """)
+        db.executemany(
+            "INSERT INTO records VALUES(?,?,'active',1,1)",
+            ((str(i), "open_loops" if i < 1500 else "entities") for i in range(7498)),
+        )
+        db.executemany(
+            "INSERT INTO record_revision_payloads VALUES(?,1,?)",
+            ((str(i), json.dumps({"status": "resolved" if i else "open"})) for i in range(1500)),
+        )
+        db.execute("INSERT INTO records VALUES('decision','decisions','active',1,1)")
+        db.execute(
+            "INSERT INTO record_revision_payloads VALUES('decision',1,?)",
+            (json.dumps({"status": "accepted"}),),
+        )
+        db.execute("INSERT INTO revision_refs VALUES('decision',1,'7000')")
+        store = mock.Mock(connection=db)
+        with mock.patch.object(
+            v4_projection, "records_graph", side_effect=lambda _, ids, **kw: ids
+        ):
+            for count in (7499, 7500, 7501):
+                if count > 7499:
+                    db.execute(
+                        "INSERT INTO records VALUES(?,'entities','active',1,1)", (str(count),)
+                    )
+                selected, meta = integration._projection_graph(store)
+                self.assertEqual(meta["canonical_record_count"], count)
+                self.assertEqual(meta["complete"], count <= 7500)
+                self.assertTrue({"0", "decision", "7000"}.issubset(selected))
+                if count > 7500:
+                    self.assertEqual(1501, len(selected))
+                    self.assertEqual(selected, integration._projection_graph(store)[0])
+            db.executemany(
+                "INSERT INTO revision_refs VALUES('0',1,?)",
+                db.execute("SELECT record_id FROM records").fetchall(),
+            )
+            with self.assertRaisesRegex(ValueError, "expands beyond"):
+                integration._projection_graph(store)
 
     def test_projection_snapshot_is_bounded_and_reference_closed(self) -> None:
         graph = make_v3_graph(extra_entities=12)

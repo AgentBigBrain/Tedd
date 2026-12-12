@@ -9,6 +9,8 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- In large Obsidian views, choose unfinished work and accepted decisions before resolved items and follow their evidence links within the existing limit.
+
 - Shorten long multibyte note names on byte-limited filesystems, reserving room for the temporary file used during refresh.
 
 - Warn once when a bound prompt cannot be registered. Clear the stale prompt and require matching host, session, and graph identity before reporting it as recorded.

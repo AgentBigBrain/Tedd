@@ -181,24 +181,33 @@ def projection_graph(
             str(row[0])
             for row in store.connection.execute(
                 """
-                SELECT record_id
-                FROM records
+                SELECT r.record_id
+                FROM records r
+                LEFT JOIN record_revision_payloads p
+                  ON r.collection IN ('open_loops','decisions')
+                  AND p.record_id=r.record_id AND p.revision=r.current_revision
                 ORDER BY
-                  CASE collection
-                    WHEN 'open_loops' THEN 0
-                    WHEN 'claims' THEN 1
-                    WHEN 'decisions' THEN 2
-                    WHEN 'receipts' THEN 3
-                    WHEN 'events' THEN 4
-                    WHEN 'claim_surfaces' THEN 5
-                    WHEN 'entities' THEN 6
-                    WHEN 'observations' THEN 7
-                    WHEN 'relations' THEN 8
-                    ELSE 9
+                  CASE
+                    WHEN r.lifecycle IN ('redacted','tombstoned','superseded') THEN 11
+                    WHEN r.collection='open_loops'
+                      AND json_extract(p.payload_json,'$.status') IN ('open','candidate')
+                      AND json_extract(p.payload_json,'$.resolved_at') IS NULL THEN 0
+                    WHEN r.collection='decisions'
+                      AND json_extract(p.payload_json,'$.status') IN ('accepted','current')
+                      AND json_extract(p.payload_json,'$.superseded_by') IS NULL THEN 1
+                    WHEN r.collection='claims' THEN 2
+                    WHEN r.collection='decisions' THEN 3
+                    WHEN r.collection='open_loops' THEN 4
+                    WHEN r.collection='receipts' THEN 5
+                    WHEN r.collection='events' THEN 6
+                    WHEN r.collection='claim_surfaces' THEN 7
+                    WHEN r.collection='entities' THEN 8
+                    WHEN r.collection='observations' THEN 9
+                    ELSE 10
                   END,
-                  CASE WHEN lifecycle='conflicting' THEN 0 ELSE 1 END,
-                  last_watermark DESC,
-                  record_id
+                  CASE WHEN r.lifecycle='conflicting' THEN 0 ELSE 1 END,
+                  r.last_watermark DESC,
+                  r.record_id
                 LIMIT ?
                 """,
                 (dependencies.max_root_records,),
