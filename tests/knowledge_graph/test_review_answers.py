@@ -320,7 +320,7 @@ class BuildAnswersPacketTests(unittest.TestCase):
                 Answer("loop_open", "hand_off", owner_refs=("entity_person",)),
                 {"owner_refs": ["entity_person"]},
             ),
-            "accept a proposal": (Answer("loop_idea", "accept"), {}),
+            "accept a proposal": (Answer("loop_idea", "accept"), {"status": "open"}),
         }
         for label, (answer, changed) in cases.items():
             with self.subTest(label):
@@ -629,6 +629,39 @@ class ReviewAnswersCommandTests(OutcomeFixture):
             )
 
         self.assertFalse(self.output.exists())
+
+    def test_explicit_suggestions_become_open_only_when_confirmed(self) -> None:
+        self.save(
+            {
+                **self.packet(),
+                "open_loops": [
+                    self.loop(
+                        "loop_offer", status="candidate", checkpoint_at="2026-01-04T10:00:00Z"
+                    ),
+                    self.loop("loop_send", status="candidate"),
+                ],
+            }
+        )
+        self.save(
+            {
+                **self.packet(tier=INFERENCE),
+                "open_loops": [self.loop("loop_call", status="candidate")],
+            },
+            ceiling=INFERENCE,
+        )
+        self.assertEqual(4, self.context()["waiting"]["commitments"]["unfinished"])
+        self.answer(
+            {"id": "loop_offer", "answer": "accept"},
+            {"id": "loop_send", "answer": "hand_off", "owner_refs": ["entity_person"]},
+            {"id": "loop_call", "answer": "later", "checkpoint_at": "2026-03-01T09:00:00Z"},
+        )
+        self.save(json.loads(self.output.read_bytes()), ceiling=USER)
+        for key in ("loop_offer", "loop_send", "loop_call"):
+            row = self.payload(key)
+            self.assertEqual(("open", "accepted"), (row["status"], row["authority_state"]))
+        current = self.context()
+        self.assertEqual(7, current["waiting"]["commitments"]["unfinished"])
+        self.assertIn("loop_offer", {item["id"] for item in current["overdue"]["items"]})
 
     def test_rescheduling_a_proposed_commitment_accepts_it(self) -> None:
         self.answer(

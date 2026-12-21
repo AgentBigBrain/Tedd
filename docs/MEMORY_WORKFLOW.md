@@ -87,11 +87,11 @@ RC10's overdue-review feature helps you notice unfinished commitments in
 the task's approved project scope. Check [current availability](sources/qualification.md#current-availability)
 before relying on it in your installation.
 
-At task start, Tedd can show confirmed or proposed commitments whose next
+At task start, Tedd can show accepted open commitments whose next
 checkpoint has passed. A checkpoint is the saved date for checking progress.
 Items without one become eligible more than 30 days after they were first
-observed. Editing a note does not reset that age. Proposals remain proposals,
-and missing owners or dates stay unknown.
+observed. Editing a note does not reset that age. Missing owners or dates
+stay unknown.
 
 Tedd gives one short summary, such as "3 overdue items for this project", then
 continues your request. It asks what to do only when an item affects the work.
@@ -108,7 +108,8 @@ An omitted summary does not mean there is no overdue work.
 For a more focused check, ask: "Review overdue commitments in this task's
 existing scope. Show their recorded status and next action without changing
 anything." The read-only `loops-review` command returns up to 20 items in that
-same scope. The [command reference](../plugins/tedd/skills/obsidian-knowledge-graph/references/recall.md#review-overdue-items)
+same scope, including suggestions that meet the same timing rule.
+The [command reference](../plugins/tedd/skills/obsidian-knowledge-graph/references/recall.md#review-overdue-items)
 explains its inputs, result fields, and limits.
 
 When saving a new commitment, include its next checkpoint if one is known.
@@ -147,9 +148,14 @@ or date unsaved.
 
 ## Answer what is waiting
 
-Beside the fact sheet, Tedd reports how many commitments are unfinished, how
-many of those are overdue, and how many proposals nobody has ruled on. Ask:
+Beside the fact sheet, Tedd reports how many accepted commitments are open,
+how many of those are overdue, and how many proposals nobody has ruled on. Ask:
 "Show me what is waiting in this project."
+
+An optional follow-up such as asking how an interview went stays out of
+the count and automatic reminders. You can still review suggestions.
+Accepting one, setting its next checkpoint or handing it off confirms it
+as open work when you save the decision.
 
 Tedd lists commitments with overdue ones first, then proposals with the oldest
 first. Each commitment is marked as unassigned, held by an agent, or held by a

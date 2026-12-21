@@ -9,6 +9,9 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Count only accepted open commitments in waiting totals and automatic
+  overdue reminders. Explicit reviews still show suggestions for a decision.
+
 - Prevent suggestions in assistant reports from becoming standing preferences
   through the report's evidence level. Existing records stay unchanged.
 - Simplify how Tedd prepares graph writes and resolves subscriptions for

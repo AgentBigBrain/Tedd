@@ -1095,6 +1095,12 @@ def preferences(
     }
 
 
+ACCEPTED_COMMITMENT = (
+    "json_extract(p.payload_json,'$.status')='open' "
+    "AND json_extract(p.payload_json,'$.authority_state')='accepted'"
+)
+
+
 def review_loops(
     connection: sqlite3.Connection,
     subscription_id: str,
@@ -1105,8 +1111,9 @@ def review_loops(
     overdue_days: int = 0,
     age_days: int = 30,
     limit: int = 20,
+    accepted_only: bool = False,
 ) -> dict[str, object]:
-    """Select permitted unfinished obligations before applying the display cap."""
+    """Limit automatic reminders to accepted work. Explicit review also finds candidates."""
 
     for value, minimum, maximum, label in (
         (limit, 1, 20, "loop limit"),
@@ -1130,7 +1137,7 @@ def review_loops(
               ON p.record_id=r.record_id AND p.revision=r.current_revision
             WHERE ({predicate}) AND r.collection='open_loops' AND r.sensitive=0
               AND COALESCE(r.lifecycle,'') NOT IN ('redacted','tombstoned')
-              AND json_extract(p.payload_json,'$.status') IN ('open','candidate')
+              AND {ACCEPTED_COMMITMENT if accepted_only else "json_extract(p.payload_json,'$.status') IN ('open','candidate')"}
         )
         SELECT record_id,payload_json,
                CAST(elapsed - CASE WHEN checkpoint IS NULL THEN ? ELSE 0 END AS INTEGER)

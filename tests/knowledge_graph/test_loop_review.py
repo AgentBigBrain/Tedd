@@ -238,12 +238,13 @@ class LoopReviewTests(HandoffFixture):
         section = result.pop("overdue")
         self.assertEqual([], result.pop("preferences")["items"])
         self.assertEqual([], result.pop("current_state")["items"])
-        self.assertEqual(29, result.pop("waiting")["commitments"]["unfinished"])
+        self.assertEqual(28, result.pop("waiting")["commitments"]["unfinished"])
         with v4.open_store(self.store_path, readonly=True, plan_hmac_key=PLAN_KEY) as store:
             baseline = sanitize_review_safe_value(
                 store.context_pack("scope_alpha", max_chars=50_000)
             )
         self.assertEqual(result, baseline)
+        self.assertNotIn("loop_b", [item["id"] for item in section["items"]])
         self.assertLessEqual(len(section["items"]), 5)
         self.assertLessEqual(len(json.dumps(section, ensure_ascii=False)), 1_500)
         self.assertTrue(section["items"])
