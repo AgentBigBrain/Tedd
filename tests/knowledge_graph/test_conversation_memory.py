@@ -24,13 +24,16 @@ class ConversationTests(OutcomeFixture):
             "kind": "experience",
             "occurred_at": EARLY,
         }
-        self.save(
+        notes = {
+            "goal": "Mika wants a shorter commute.",
+            "thread": "May ask how Mika's interview went.",
+        }
+        saved = self.save(
             {
                 **self.packet(tier=USER),
                 "events": [event],
                 "observations": [
-                    self.note("goal", "Mika wants a shorter commute.", family="interview"),
-                    self.note("thread", "May ask how Mika's interview went.", family="interview"),
+                    self.note(key, text, family="interview") for key, text in notes.items()
                 ],
             },
             ceiling=USER,
@@ -56,7 +59,33 @@ class ConversationTests(OutcomeFixture):
         self.assertEqual(["loop_promised"], [r["id"] for r in context["overdue"]["items"]])
         candidates = self.read("review_queue", SCOPE)["commitments"]["items"]
         self.assertEqual(6, sum(row["status"] == "candidate" for row in candidates))
-        events = self.read("search_subscription", SCOPE, "interview")["results"]
-        self.assertEqual({"events", "observations"}, {r["collection"] for r in events})
+
+        search = self.read("search_subscription", SCOPE, "interview")
+        self.assertEqual(SCOPE, search["subscription_id"])
+        self.assertFalse(search["truncated"])
+        rows = search["results"]
+        observations = [r["payload"] for r in rows if r["collection"] == "observations"]
+        self.assertCountEqual(notes.items(), [(n["key"], n["value"]) for n in observations])
+        ids = [row["record_id"] for row in rows]
+        self.assertCountEqual([event["id"], *self.note_ids(saved)], ids)
+        self.assertEqual(3, len(set(ids)))
+
+        for row in rows:
+            item = row["payload"]
+            with self.subTest(record=row["record_id"]):
+                self.assertTrue(row["payload_available"])
+                self.assertEqual(1, row["revision"])
+                self.assertEqual(row["record_id"], item["id"])
+                self.assertEqual(["entity_project"], item["entity_refs"])
+                self.assertEqual(USER, item["source_tier"])
+                if row["record_id"] == event["id"]:
+                    self.assertEqual("events", row["collection"])
+                    self.assertEqual("recorded", item["status"])
+                    self.assertEqual(event, {key: item[key] for key in event})
+                else:
+                    self.assertEqual("observations", row["collection"])
+                    self.assertEqual("active", item["lifecycle"])
+                    self.assertEqual("interview", item["family"])
+                    self.assertEqual(EARLY, item["observed_at"])
         self.assertFalse(context["preferences"]["items"])
         self.assertTrue(self.read("validate", full=True)["valid"])
