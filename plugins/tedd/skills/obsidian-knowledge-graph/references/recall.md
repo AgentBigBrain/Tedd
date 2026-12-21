@@ -38,11 +38,15 @@ subjects come first, clients next, and the optional operator-global scope last;
 each group is newest first, then stable ID. This order controls display and
 truncation, not which preference takes precedence. Context references alone do
 not make a subject eligible. Quarantined, ended, not-yet-effective, sensitive, redacted, and
-redirected subjects or claims are excluded. Unresolved current conflicts retain
-`lifecycle: conflicting` or `effective_conflict: true`; do not choose one as the
-operator's settled default. The latter flag compares visible effective values
-on the same claim surface before limits, so a shortened list cannot hide their
-disagreement. It does not detect contradictory wording across different subjects.
+redirected subjects or claims are excluded.
+
+Check for `lifecycle: conflicting` or `effective_conflict: true` before using a
+default. Tedd compares effective values visible on the same claim surface
+before applying display limits. In `records`, a disputed effective preference
+carries `effective_conflict: true` beside its `payload` even if the preference
+section omits it. If the record and warning cannot fit together, Tedd drops
+the record and sets `truncated`. A missing flag does not establish agreement
+outside this check, including across different subjects.
 
 Read the condition and reason along with `value`, `valid_from`, `valid_to`, `source_tier`,
 `revision`, and the stable claim and subject IDs. A preference is evidence of

@@ -22,7 +22,7 @@ from tedd_knowledge_graph.v4_feed import (
     TokenSigner,
     TokenVerifier,
 )
-from tedd_knowledge_graph.v4_queries import JsonValue
+from tedd_knowledge_graph.v4_queries import JsonValue, mark_preference_conflicts
 
 
 class MutationFeedLoader(Protocol):
@@ -632,6 +632,7 @@ def context_pack(
     subscription_row: sqlite3.Row,
     subscription_id: str,
     *,
+    now: str,
     max_items: int = 100,
     max_chars: int = 50_000,
     dependencies: ContextPackDependencies,
@@ -683,6 +684,15 @@ def context_pack(
                 "payload": payload,
             }
         )
+    mark_preference_conflicts(
+        connection,
+        records,
+        predicate,
+        parameters,
+        subject_ids=sorted(set(selector["entity_ids"]) | set(selector["record_ids"])),
+        all_subjects=selector["all"],
+        now=now,
+    )
     return {
         "subscription_id": subscription_id,
         "watermark": dependencies.watermark_loader(),

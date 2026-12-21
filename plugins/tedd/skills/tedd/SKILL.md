@@ -80,8 +80,9 @@ rejects, drops, reschedules or hands off a waiting item.
 
 For dated preferences, follow the graph skill's
 [task-override and standing-update rule](../obsidian-knowledge-graph/references/recall.md#stated-preferences).
-Keep conditions, dates, and unresolved conflicts visible; an omitted summary is
-not evidence that no preference exists.
+Keep conditions, dates, and unresolved conflicts visible. Check recent records
+for conflict warnings even when the preference summary is missing. An omission
+does not establish a settled default.
 
 ## Adaptive routing preflight
 

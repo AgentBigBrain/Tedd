@@ -1021,7 +1021,7 @@ def _preference_time(value: object) -> str | None:
     return time_value(value).isoformat(timespec="microseconds")
 
 
-def preferences(
+def _preference_query(
     connection: sqlite3.Connection,
     predicate: str,
     parameters: Sequence[object],
@@ -1029,13 +1029,14 @@ def preferences(
     subject_ids: Sequence[str],
     all_subjects: bool,
     now: str,
-) -> dict[str, object]:
-    """Current stated preferences on explicitly approved, visible subjects."""
+) -> tuple[str, list[object]]:
+    """Count eligible values in this scope before either disclosure limit."""
     connection.create_function("tedd_preference_time", 1, _preference_time, deterministic=True)
-    rows = connection.execute(
-        f"""
+    instant = _preference_time(now)
+    sql = f"""
         SELECT r.record_id,r.current_revision,p.payload_json,
-               COUNT(*) OVER (PARTITION BY json_extract(p.payload_json,'$.surface_ref')) AS visible_values,
+               (COUNT(*) OVER (PARTITION BY sr.record_id)>1
+                OR json_extract(p.payload_json,'$.lifecycle')='conflicting') AS effective_conflict,
                json_extract(sp.payload_json,'$.subject_refs[0]') AS subject_id,
                CASE WHEN substr(er.record_id,1,34)='entity_scope_operator_preferences_' THEN 2
                     WHEN json_extract(ep.payload_json,'$.type')='client' THEN 1 ELSE 0 END AS priority
@@ -1058,16 +1059,73 @@ def preferences(
           AND er.collection='entities' AND er.sensitive=0 AND er.lifecycle='active'
           AND json_extract(ep.payload_json,'$.redirect_to') IS NULL
           AND (? OR er.record_id IN (SELECT value FROM json_each(?)))
+        """
+    return sql, [*parameters, instant, instant, all_subjects, json.dumps(list(subject_ids))]
+
+
+def mark_preference_conflicts(
+    connection: sqlite3.Connection,
+    records: Sequence[dict[str, object]],
+    predicate: str,
+    parameters: Sequence[object],
+    *,
+    subject_ids: Sequence[str],
+    all_subjects: bool,
+    now: str,
+) -> None:
+    """Keep a dispute visible even when its separate preference summary will not fit."""
+    candidates = {
+        record["record_id"]: record
+        for record in records
+        if record["collection"] == "claims"
+        and isinstance(payload := record["payload"], dict)
+        and payload.get("family") == "preference"
+    }
+    if not candidates:
+        return
+    sql, values = _preference_query(
+        connection,
+        predicate,
+        parameters,
+        subject_ids=subject_ids,
+        all_subjects=all_subjects,
+        now=now,
+    )
+    # Filtering inside the window would hide a competitor outside the recent records.
+    rows = connection.execute(
+        f"SELECT record_id FROM ({sql}) WHERE effective_conflict "
+        "AND record_id IN (SELECT value FROM json_each(?))",
+        [*values, json.dumps(list(candidates))],
+    )
+    for row in rows:
+        candidates[row["record_id"]]["effective_conflict"] = True
+
+
+def preferences(
+    connection: sqlite3.Connection,
+    predicate: str,
+    parameters: Sequence[object],
+    *,
+    subject_ids: Sequence[str],
+    all_subjects: bool,
+    now: str,
+) -> dict[str, object]:
+    """Current stated preferences on explicitly approved, visible subjects."""
+    sql, values = _preference_query(
+        connection,
+        predicate,
+        parameters,
+        subject_ids=subject_ids,
+        all_subjects=all_subjects,
+        now=now,
+    )
+    rows = connection.execute(
+        f"""
+        {sql}
         ORDER BY priority,tedd_preference_time(json_extract(p.payload_json,'$.valid_from')) DESC,r.record_id
         LIMIT 13
         """,
-        [
-            *parameters,
-            _preference_time(now),
-            _preference_time(now),
-            all_subjects,
-            json.dumps(list(subject_ids)),
-        ],
+        values,
     ).fetchall()
     items: list[dict[str, object]] = []
     for row in rows[:12]:
@@ -1083,8 +1141,7 @@ def preferences(
                 "valid_to": payload.get("valid_to"),
                 "source_tier": payload.get("source_tier"),
                 "lifecycle": payload.get("lifecycle"),
-                "effective_conflict": int(row["visible_values"]) > 1
-                or payload.get("lifecycle") == "conflicting",
+                "effective_conflict": bool(row["effective_conflict"]),
             }
         )
     return {

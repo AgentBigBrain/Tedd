@@ -9,6 +9,9 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Keep conflict warnings on disputed preference records in subscription
+  context even when the preference summary is shortened or omitted.
+
 - Count only accepted open commitments in waiting totals and automatic
   overdue reminders. Explicit reviews still show suggestions for a decision.
 

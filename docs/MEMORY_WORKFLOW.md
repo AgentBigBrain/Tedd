@@ -238,11 +238,13 @@ does it save a replacement and retain the earlier value in history.
 
 Dates determine which value applies. If you ask for a new default from
 2026-11-01, the earlier default remains effective until then. When multiple
-values for the same preference are effective at once, the summary flags a
-conflict. Tedd follows your current request and asks which default should stand
-when needed.
-The summary can be shortened by its size limit, so missing detail does not
-mean no preference exists. The [recall reference](../plugins/tedd/skills/obsidian-knowledge-graph/references/recall.md#stated-preferences)
+values for the same preference are effective at once in the approved scope,
+the summary flags the conflict. Even when the summary cannot fit, each recent
+record that shows a disputed value carries its own warning. Tedd follows your
+current request and asks which default should stand when needed.
+
+Missing detail does not mean no preference exists or that a dispute is settled.
+The [recall reference](../plugins/tedd/skills/obsidian-knowledge-graph/references/recall.md#stated-preferences)
 explains the fields and limits.
 
 To share a personal default with another project, ask Tedd to preview adding

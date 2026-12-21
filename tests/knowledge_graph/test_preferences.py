@@ -296,6 +296,174 @@ class PreferenceCaptureTests(PreferenceFixture):
                 )
 
 
+class PreferenceContextConflictTests(OutcomeFixture):
+    def schedule_replacement(self, *, start: str = "2099-01-01T00:00:00Z") -> None:
+        self.subscribe()
+        original = self.claim(
+            "project", VALID_PREFERENCE, family="preference", surface_id="surface_project"
+        )
+        other = dict(
+            original,
+            value="Prefer: detailed titles. When: committing. Because: context helps.",
+            valid_from="2026-01-04T12:00:00Z",
+        )
+        future = dict(
+            original,
+            value=(
+                "Prefer: future settled titles. When: committing. "
+                "Because: the owner confirmed a new default."
+            ),
+            valid_from=start,
+            conflict_policy="replace",
+        )
+        for claim in (original, other, future):
+            self.save({**self.packet(), "claims": [claim]})
+
+    def test_short_context_warns_on_the_only_visible_effective_preference(self) -> None:
+        self.schedule_replacement()
+        notes = [
+            self.note(
+                f"entry_{i}",
+                f"Section {i}. " + "long synthetic explanation " * 68,
+                family="progress",
+            )
+            for i in range(1, 5)
+        ]
+        self.save({**self.packet(observed_at=LATER), "observations": notes})
+        full = self.context()
+        self.assertEqual(
+            [True, True], [p["effective_conflict"] for p in full["preferences"]["items"]]
+        )
+
+        short = self.context(max_chars=12_000)
+        self.assertTrue(short["preferences"]["omitted"])
+        self.assertTrue(short["truncated"])
+        effective = {p["id"] for p in full["preferences"]["items"]}
+        [visible] = [r for r in short["records"] if r["record_id"] in effective]
+        self.assertEqual(visible["payload"]["lifecycle"], "superseded")
+        self.assertIs(visible.get("effective_conflict"), True)
+        self.assertLessEqual(len(json.dumps(short, ensure_ascii=False)), 12_000)
+        self.assertNotIn("effective_conflict", visible["payload"])
+        self.assertIn(visible, full["records"])
+        [future] = [
+            r for r in short["records"] if r["payload"].get("valid_from") == "2099-01-01T00:00:00Z"
+        ]
+        self.assertNotIn("effective_conflict", future)
+        self.assertEqual(4, sum(r["collection"] == "observations" for r in short["records"]))
+
+    def test_too_little_room_for_warning_drops_record_instead_of_the_warning(self) -> None:
+        self.schedule_replacement()
+        body = self.context(max_items=1)
+        [record] = body["records"]
+        self.assertIs(record["effective_conflict"], True)
+        # Measure the exact character limit with the optional summary omitted.
+        body["preferences"] = dict(
+            body["preferences"], items=[], truncated=True, omitted=True, reason="budget_exhausted"
+        )
+        limit = len(json.dumps(body, ensure_ascii=False))
+        self.assertEqual(self.context(max_items=1, max_chars=limit), body)
+        brief = self.context(max_items=1, max_chars=limit - 1)
+        self.assertTrue(brief["truncated"])
+        self.assertEqual(brief["records"], [])
+        self.assertLess(len(json.dumps(brief, ensure_ascii=False)), limit)
+        for item in brief["preferences"]["items"]:
+            self.assertIs(item["effective_conflict"], True)
+
+    def test_conflict_and_summary_share_one_instant_across_a_fractional_boundary(self) -> None:
+        boundary = "2099-01-01T00:00:00.000001Z"
+        self.schedule_replacement(start=boundary)
+        with (
+            v4.open_store(self.store_path, readonly=True, plan_hmac_key=PLAN_KEY) as store,
+            mock.patch.object(v4, "utc_now", return_value="2099-01-01T00:00:00Z") as clock,
+        ):
+            with store.read_snapshot():
+                before = store.context_pack(SCOPE)
+                clock.return_value = boundary
+                active = store.preferences(SCOPE)["items"]
+            self.assertEqual(2, len(active))
+            self.assertTrue(all(item["effective_conflict"] for item in active))
+            self.assertCountEqual(
+                [item["id"] for item in active],
+                [row["record_id"] for row in before["records"] if row.get("effective_conflict")],
+            )
+            after = store.context_pack(SCOPE)
+            self.assertEqual(before["watermark"], after["watermark"])
+            self.assertFalse(any("effective_conflict" in row for row in after["records"]))
+            [successor] = store.preferences(SCOPE)["items"]
+            self.assertEqual(boundary, successor["valid_from"])
+            self.assertFalse(successor["effective_conflict"])
+
+    def test_conflict_below_section_cutoff_expires_when_successor_starts(self) -> None:
+        self.schedule_replacement()
+        newer = [
+            self.claim(f"other_{i}", VALID_PREFERENCE, family="preference", valid_from=LATER)
+            for i in range(12)
+        ]
+        self.save({**self.packet(observed_at=LATER), "claims": newer})
+        section = self.read("preferences", SCOPE)
+        self.assertTrue(section["truncated"])
+        self.assertEqual(12, len(section["items"]))
+        self.assertFalse(any(i["effective_conflict"] for i in section["items"]))
+        before = self.run_cli(
+            "context",
+            "--subscription-id",
+            SCOPE,
+            "--mode",
+            "operator_full",
+            "--plan",
+            "--fingerprint",
+            "conflict",
+            "--max-chars",
+            "50000",
+        )
+        flagged = [r for r in before["records"] if r.get("effective_conflict")]
+        self.assertEqual(2, len(flagged))
+        self.assertTrue(all(r["payload"]["surface_ref"] == "surface_project" for r in flagged))
+        read_set = v4.verify_plan_token(before["plan_token"], PLAN_KEY)["read_set"]
+        self.assertEqual(
+            {r["record_id"] for r in read_set}, {r["record_id"] for r in before["records"]}
+        )
+        after = self.run_cli(
+            "context",
+            "--subscription-id",
+            SCOPE,
+            "--max-chars",
+            "50000",
+            "--mode",
+            "review_safe",
+            now="2099-01-01T00:00:00Z",
+        )
+        self.assertEqual(after["watermark"], before["watermark"])
+        self.assertFalse(any(r.get("effective_conflict") for r in after["records"]))
+        successor = after["preferences"]["items"][0]
+        self.assertEqual(successor["valid_from"], "2099-01-01T00:00:00Z")
+        self.assertFalse(successor["effective_conflict"])
+
+    def test_warning_needs_both_visible_values_and_authorized_subject(self) -> None:
+        self.schedule_replacement()
+        first, second = self.read("preferences", SCOPE)["items"]
+        with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
+            store.subscribe(
+                "consumer_alpha",
+                {"record_ids": ["entity_project", first["id"]]},
+                subscription_id="one_value",
+            )
+            store.subscribe(
+                "consumer_alpha",
+                {"record_ids": [first["id"], second["id"]]},
+                subscription_id="no_subject",
+            )
+        one = self.run_cli("context", "--subscription-id", "one_value", "--mode", "review_safe")
+        [item] = one["preferences"]["items"]
+        self.assertFalse(item["effective_conflict"])
+        self.assertNotIn(second["id"], json.dumps(one))
+        self.assertFalse(any("effective_conflict" in r for r in one["records"]))
+        both = self.run_cli("context", "--subscription-id", "no_subject", "--mode", "review_safe")
+        self.assertEqual(both["preferences"]["items"], [])
+        self.assertEqual(2, len(both["records"]))
+        self.assertFalse(any("effective_conflict" in r for r in both["records"]))
+
+
 class PreferenceRecallTests(PreferenceFixture):
     def test_real_mcp_endpoint_discloses_preferences_without_changing_the_graph(self):
         self.seed_preferences()
