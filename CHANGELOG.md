@@ -9,6 +9,8 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Prevent suggestions in assistant reports from becoming standing preferences
+  through the report's evidence level. Existing records stay unchanged.
 - Simplify how Tedd prepares graph writes and resolves subscriptions for
   scoped reads. Existing graphs and integrations need no changes.
 

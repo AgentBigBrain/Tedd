@@ -204,7 +204,10 @@ A saved preference is a default you have stated, with a condition and a reason.
 It can apply to one project, one client, or be a personal default shared across
 projects you choose. That last option is called a global preference scope and
 requires approval for each project. Tedd does not infer preferences from your
-habits. Check [current availability](sources/qualification.md#current-availability)
+habits. A suggestion in an assistant's report cannot set or replace your
+default, even when other facts in the report are verified. If you adopt the
+suggestion, Tedd can save your statement separately.
+Check [current availability](sources/qualification.md#current-availability)
 before using this feature in your installation.
 
 To save a default, name the project or client and when it should start, then

@@ -49,7 +49,8 @@ It links separate procedures for setup and recovery, recall, capture and
 correction, and projection, keeping each operation's prerequisites with its steps.
 Its [capture schema](../plugins/tedd/skills/obsidian-knowledge-graph/references/capture-schema.md)
 includes a [complete packet](../plugins/tedd/skills/obsidian-knowledge-graph/references/capture-schema.md#complete-example)
-and field examples. The [coordination protocol](../plugins/tedd/skills/obsidian-knowledge-graph/references/multi-agent-protocol.md#inbox-delivery-and-acknowledgement)
+and explains how [preference claims](../plugins/tedd/skills/obsidian-knowledge-graph/references/capture-schema.md#preferences)
+from assistant reports are handled. The [coordination protocol](../plugins/tedd/skills/obsidian-knowledge-graph/references/multi-agent-protocol.md#inbox-delivery-and-acknowledgement)
 explains how to read a scoped inbox, recognize a pending acknowledgement, and confirm a reconciled delivery privately. The
 [source procedure](../plugins/tedd/skills/tedd/references/source-backed-memory.md)
 routes agents to source acquisition, host setup, viewing, and maintenance.
