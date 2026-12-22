@@ -1,0 +1,94 @@
+"""Protect owner changes during ordinary generated note and Base publication."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import source_files
+
+# Generated subdirectories reject unexpected entries. The dashboard lives at
+# the root, where other, human-authored directories are allowed.
+PENDING = ".tedd-pending-page"
+
+
+def path_hash(relative: str) -> str:
+    """Identify a path in the local manifest without copying a title into a response."""
+    return hashlib.sha256(relative.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class CheckedPage:
+    """The file version checked before publication, including its read bound."""
+
+    identity: tuple[int, int]
+    digest: str
+    size: int
+
+
+def inspect_page(path: Path) -> CheckedPage:
+    """Hash a private regular file without loading an untrusted edit into memory."""
+    info = source_files.check_entry(path)
+    identity = info.st_dev, info.st_ino
+    fd, before = source_files.descriptor(path, identity)
+    digest = hashlib.sha256()
+    with os.fdopen(fd, "rb") as stream:
+        remaining = before.st_size
+        while remaining:
+            chunk = stream.read(min(1024 * 1024, remaining))
+            if not chunk:
+                raise ValueError("Managed page changed during inspection")
+            digest.update(chunk)
+            remaining -= len(chunk)
+        after = os.fstat(fd)
+    if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+        raise ValueError("Managed page changed during inspection")
+    return CheckedPage(identity, digest.hexdigest(), before.st_size)
+
+
+def mutate_page(
+    path: Path, identity: tuple[int, int], expected: bytes, replacement: bytes | None
+) -> bool:
+    """Retire or replace an authenticated page only while its identity and bytes match.
+
+    Windows can pin the file through deletion. POSIX lacks conditional unlink.
+    Move the entry into a fresh private directory and recheck the moved entry
+    before discarding it. Restore a disputed entry without clobbering a new
+    occupant. Leave the private copy for inspection if restoration is blocked.
+    """
+    if os.name == "nt":
+        return source_files.mutate_owned_preview(path, identity, expected, replacement)
+
+    approved = CheckedPage(identity, hashlib.sha256(expected).hexdigest(), len(expected))
+    if inspect_page(path) != approved:
+        return False
+    pending = path.parent / PENDING
+    pending.mkdir(mode=0o700)
+    saved = pending / "page"
+    try:
+        path.rename(saved)
+        try:
+            if inspect_page(saved) != approved:
+                raise ValueError("Managed page changed during publication")
+            if replacement is not None:
+                source_files.write_bytes(path, replacement)
+                # An editor may still have the original inode open across rename.
+                if inspect_page(saved) != approved:
+                    raise ValueError("The prior managed page changed during replacement")
+        except (OSError, ValueError):
+            # A competing create must never be overwritten, even during recovery.
+            if os.path.lexists(path):
+                raise ValueError(
+                    f"Preserved {PENDING}/page. Review both versions before retrying."
+                ) from None
+            os.link(saved, path, follow_symlinks=False)
+            saved.unlink()
+            raise
+        saved.unlink()
+    finally:
+        if not os.path.lexists(saved):
+            pending.rmdir()
+        source_files.fsync_directory(path.parent)
+    return True

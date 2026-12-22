@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
-from . import source_files
+from . import projection_edits, source_files
 from .legacy_projection_contracts import (
     JsonObject,
     JsonValue,
@@ -42,6 +42,7 @@ from .legacy_projection_contracts import (
     ValidationResult,
     require_json_object,
 )
+from .projection_edits import CheckedPage
 from .source_contracts import SourceRef, identifier, parse_source_uri, sha256
 from .source_presentation import (
     MAX_PREVIEW_BATCH_BYTES,
@@ -1039,7 +1040,11 @@ class LegacyProjectionService:
                         ),
                     },
                 )
-        return _PriorProjection(prior_files, None, typed_prior_content_hashes)
+        # A v2 signature covers names only. Appended hashes grant no write authority.
+        hashes = {} if prior_schema_version == "v2" else typed_prior_content_hashes
+        if hashes and hashes.keys() != set(prior_files):
+            raise ValueError("Projection manifest hashes do not match the generated paths")
+        return _PriorProjection(prior_files, None, hashes)
 
     def _prepare_projection_notes(
         self,
@@ -1085,6 +1090,8 @@ class LegacyProjectionService:
                 proof; or the manifest lists a path that is not a generated path or a
                 file that no longer carries the proof.
         """
+        if os.path.lexists(root / projection_edits.PENDING):
+            raise ValueError("Review interrupted managed page publication before retrying")
         owned_files: set[str] = set()
         scan_paths = [
             root / "00 Dashboard.md",
@@ -1128,7 +1135,8 @@ class LegacyProjectionService:
                     candidate, manifest_key, root_id, relative
                 ):
                     raise ValueError(
-                        f"Managed projection directory contains an unowned file; move it to 40 Review Actions: {relative}"
+                        "Managed projection directory contains an unowned file. "
+                        f"Relative path SHA-256: {projection_edits.path_hash(relative)}"
                     )
                 owned_files.add(relative)
         for relative in prior_files:
@@ -1140,7 +1148,8 @@ class LegacyProjectionService:
                     candidate, manifest_key, root_id, relative
                 ):
                     raise ValueError(
-                        f"Manifest-owned projection file was modified or lost its ownership marker: {relative}"
+                        "Manifest-owned projection file was modified or lost its ownership marker. "
+                        f"Relative path SHA-256: {projection_edits.path_hash(relative)}"
                     )
                 owned_files.add(relative)
         return owned_files
@@ -1218,13 +1227,45 @@ class LegacyProjectionService:
             )
         return _PublicationPlan(notes, desired_contents, desired_hashes, manifest_content, binaries)
 
+    def _verify_ordinary_pages(
+        self,
+        context: _ProjectionContext,
+        prior: _PriorProjection,
+        owned: set[str],
+        plan: _PublicationPlan,
+    ) -> tuple[dict[str, CheckedPage], set[str]]:
+        """Keep unrelated edits, refusing disputed replacements before any publication.
+
+        A path marker proves ownership, not content. The prior signed output can
+        be replaced. Exact new output can already exist after an interrupted run.
+        A local edit may stay only if the generator still expects the same bytes.
+        """
+        guarded = {}
+        preserved = set()
+        for name in sorted(owned):
+            path = self.dependencies.safe_projection_path(context.root, name)
+            checked = projection_edits.inspect_page(path)
+            guarded[name] = checked
+            previous = prior.content_hashes.get(name)
+            intended = plan.desired_hashes.get(name)
+            if checked.digest in (previous, intended):
+                continue
+            if previous is None or previous != intended:
+                raise ValueError(
+                    "Cannot replace or delete an owner edit or unverified page. "
+                    f"Relative path SHA-256: {projection_edits.path_hash(name)}"
+                )
+            preserved.add(name)
+        return guarded, preserved
+
     def _publish_projection(
         self,
         context: _ProjectionContext,
         owned_files: set[str],
         plan: _PublicationPlan,
         manifest_key: str,
-        guarded_hashes: Mapping[str, tuple[tuple[int, int], str]],
+        guarded_hashes: Mapping[str, CheckedPage],
+        preserved: set[str] | None,
         recovery: PreviewRecovery | None = None,
     ) -> _PublicationCounts:
         """Delete stale owned files, write the planned files and then the manifest.
@@ -1234,10 +1275,9 @@ class LegacyProjectionService:
         binaries that are missing are written; ``40 Review Actions/README.md`` is
         created when absent; the manifest is written last.
 
-        When source previews are involved, a file with a verified hash is replaced or
-        deleted through the guarded mutation (``recovery.mutate`` when ``recovery`` is
-        given) and the other files are written through ``source_files``. Otherwise
-        notes go through ``atomic_write`` and deletions through ``unlink``.
+        New pages are created without overwriting a competing file. Existing pages
+        require a checked identity and digest. Preview publication keeps its stricter
+        guard and recovery policy. Only ordinary pages may carry unresolved edits.
 
         Returns:
             The numbers of written, unchanged and deleted files; the README and the
@@ -1250,12 +1290,10 @@ class LegacyProjectionService:
                 preview copy on disk is unowned or edited; or a written note, the
                 README or the manifest is not private afterwards.
         """
-        source_affected = (
-            bool(guarded_hashes)
-            or any(relative.startswith("20 Evidence/source-") for relative in plan.desired_hashes)
-            or any(PRESENTATION_MARKER in body for body in plan.notes.values())
-        )
-        mutate = recovery.mutate if recovery is not None else source_files.mutate_owned_preview
+        if preserved is None:
+            mutate = recovery.mutate if recovery is not None else source_files.mutate_owned_preview
+        else:
+            mutate = projection_edits.mutate_page
 
         def check_unchanged(destination: Path, relative: str) -> bytes | None:
             """Recheck ownership and any guarded content digest before changing a destination.
@@ -1271,11 +1309,9 @@ class LegacyProjectionService:
                 )
             expected = guarded_hashes.get(relative)
             if expected is not None:
-                payload = source_files.read_bytes(destination, MAX_PREVIEW_FILE_BYTES)
-                if not hmac.compare_digest(hashlib.sha256(payload).hexdigest(), expected[1]):
-                    raise ValueError(
-                        "Source projection changed before publication; owner edits were kept"
-                    )
+                payload = source_files.read_bytes(destination, expected.size)
+                if not hmac.compare_digest(hashlib.sha256(payload).hexdigest(), expected.digest):
+                    raise ValueError("Projection changed before publication; owner edits were kept")
                 return payload
             return None
 
@@ -1287,42 +1323,34 @@ class LegacyProjectionService:
                 destination, manifest_key, context.root_id, relative
             ):
                 raise ValueError("Preview copy changed before cleanup; no replacement was deleted")
-            if source_affected:
-                identity, _ = guarded_hashes[relative]
-                assert payload is not None
-                if not mutate(destination, identity, payload, None):
-                    raise ValueError("Source projection changed; inspect cleanup/recovery result")
-            else:
-                destination.unlink()
+            identity = guarded_hashes[relative].identity
+            assert payload is not None
+            if not mutate(destination, identity, payload, None):
+                raise ValueError("Projection changed; inspect cleanup/recovery result")
             deleted_files += 1
         written_files = 0
         unchanged_files = 0
-        for relative, _content in sorted(plan.notes.items()):
+        for relative, desired_content in sorted(plan.desired_contents.items()):
             destination = self.dependencies.safe_projection_path(context.root, relative)
+            if preserved and relative in preserved:
+                continue
             payload = check_unchanged(destination, relative)
             if destination.exists() and relative not in owned_files:
                 raise ValueError(
                     f"Refusing to overwrite an unowned file in the generated projection area: {relative}"
                 )
-            desired_content = plan.desired_contents[relative]
-            if destination.is_file():
-                actual_hash = hashlib.sha256(destination.read_bytes()).hexdigest()
-                if hmac.compare_digest(actual_hash, plan.desired_hashes[relative]):
+            if payload is not None:
+                checked = guarded_hashes[relative]
+                if hmac.compare_digest(checked.digest, plan.desired_hashes[relative]):
                     unchanged_files += 1
                     continue
-            if source_affected:
-                if relative in guarded_hashes:
-                    identity, _ = guarded_hashes[relative]
-                    assert payload is not None
-                    if not mutate(destination, identity, payload, desired_content.encode("utf-8")):
-                        raise ValueError(
-                            "Source projection changed; inspect cleanup/recovery result"
-                        )
-                else:
-                    source_files.directory(destination.parent)
-                    source_files.write_bytes(destination, desired_content.encode("utf-8"))
+                if not mutate(
+                    destination, checked.identity, payload, desired_content.encode("utf-8")
+                ):
+                    raise ValueError("Projection changed; inspect cleanup/recovery result")
             else:
-                self.dependencies.atomic_write(destination, desired_content, mode=0o600)
+                source_files.directory(destination.parent)
+                source_files.write_bytes(destination, desired_content.encode("utf-8"))
             written_files += 1
             if self.dependencies.mode_has_any(destination, 0o077):
                 raise ValueError(f"Projection file permissions are not private: {destination}")
@@ -1341,11 +1369,8 @@ class LegacyProjectionService:
         )
         if not guide_path.exists():
             guide = "# Review Actions\n\nThis folder is human-authored and preserved across rebuilds. Notes here are never executed automatically. Ask Codex to inspect a proposed correction, verify its evidence, and apply an explicit canonical mutation.\n"
-            if source_affected:
-                source_files.directory(guide_path.parent)
-                source_files.write_bytes(guide_path, guide.encode("utf-8"))
-            else:
-                self.dependencies.atomic_write(guide_path, guide, mode=0o600)
+            source_files.directory(guide_path.parent)
+            source_files.write_bytes(guide_path, guide.encode("utf-8"))
         if self.dependencies.mode_has_any(guide_path, 0o077):
             raise ValueError(f"Review guide permissions are not private: {guide_path}")
         self.dependencies.atomic_write(context.manifest_path, plan.manifest_content, mode=0o600)
@@ -1362,12 +1387,12 @@ class LegacyProjectionService:
         owned: set[str],
         plan: _PublicationPlan,
         manifest_key: str,
-    ) -> dict[str, tuple[tuple[int, int], str]]:
+    ) -> dict[str, CheckedPage] | None:
         """Preserve edits during preview refresh/cleanup, including removed markers.
 
         The existing manifest is the inventory. Content-bound text markers prove
         an interrupted new publication; ordinary legacy files need the prior or
-        desired digest. Unconfigured legacy projections keep their old bytes.
+        desired digest. Return None only for an ordinary projection.
         """
         if (
             not any(
@@ -1386,14 +1411,14 @@ class LegacyProjectionService:
             )
             and not any(PRESENTATION_MARKER in body for body in plan.notes.values())
         ):
-            return {}
-        verified: dict[str, tuple[tuple[int, int], str]] = {}
+            return None
+        verified: dict[str, CheckedPage] = {}
         for relative in owned:
             path = self.dependencies.safe_projection_path(context.root, relative)
             initial = source_files.check_entry(path)
             payload = source_files.read_bytes(path, MAX_PREVIEW_FILE_BYTES)
             actual = hashlib.sha256(payload).hexdigest()
-            verified[relative] = ((initial.st_dev, initial.st_ino), actual)
+            verified[relative] = CheckedPage((initial.st_dev, initial.st_ino), actual, len(payload))
             if actual in (prior.content_hashes.get(relative), plan.desired_hashes.get(relative)):
                 continue
             if Path(relative).suffix == ".png" and self._binary_is_owned(
@@ -1431,7 +1456,8 @@ class LegacyProjectionService:
 
         Returns:
             The ``projected`` result with the root, mode, graph watermark, file counts
-            and schema versions. When the prior manifest is ahead of the graph and no
+            and schema versions, or ``projection_incomplete`` with the relative path
+            hashes of preserved owner edits. When the manifest is ahead and no
             force digest was given, the ``stale_projection_skipped`` result instead;
             no file is written or deleted in that case.
         """
@@ -1460,10 +1486,13 @@ class LegacyProjectionService:
         )
         plan = self._build_publication_plan(graph, mode, manifest_key, context, notes, prepared)
         guarded = self._verify_source_publication(context, prior, owned_files, plan, manifest_key)
+        preserved = None
+        if guarded is None:
+            guarded, preserved = self._verify_ordinary_pages(context, prior, owned_files, plan)
         counts = self._publish_projection(
-            context, owned_files, plan, manifest_key, guarded, recovery
+            context, owned_files, plan, manifest_key, guarded, preserved, recovery
         )
-        return {
+        result: JsonObject = {
             "root": str(context.root),
             "mode": mode,
             "status": "projected",
@@ -1475,6 +1504,17 @@ class LegacyProjectionService:
             "canonical_store_schema_version": context.canonical_store_schema_version,
             "projection_payload_schema_version": context.projection_payload_schema_version,
         }
+        if preserved:
+            result["status"] = "projection_incomplete"
+            result["preserved_edit_path_hashes"] = sorted(
+                projection_edits.path_hash(name) for name in preserved
+            )
+            result["recovery_hint"] = (
+                "Owner edits preserved. Compare the listed relative path SHA-256 values with "
+                "the local manifest. Its hashes describe generated content only. Review the "
+                "edits before restoring those files and refreshing again."
+            )
+        return result
 
     def project_graph(
         self,
@@ -1496,7 +1536,7 @@ class LegacyProjectionService:
         that are no longer generated are deleted and a signed manifest is written.
 
         Returns:
-            The result of ``_project_graph_locked``: status ``projected`` or
+            The result of ``_project_graph_locked``: status ``projected``, ``projection_incomplete`` or
             ``stale_projection_skipped``.
 
         Raises:

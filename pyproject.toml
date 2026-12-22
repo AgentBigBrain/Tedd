@@ -130,6 +130,7 @@ files = [
     "tests/knowledge_graph/test_knowledge_graph_legacy_mutations.py",
     "tests/knowledge_graph/test_knowledge_graph_legacy_privacy.py",
     "tests/knowledge_graph/test_knowledge_graph_legacy_projection.py",
+    "tests/knowledge_graph/test_projection_edits.py",
     "tests/knowledge_graph/test_knowledge_graph_legacy_query.py",
     "tests/knowledge_graph/test_knowledge_graph_legacy_store.py",
     "tests/knowledge_graph/test_knowledge_graph_legacy_values.py",

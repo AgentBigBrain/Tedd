@@ -3195,22 +3195,24 @@ class KnowledgeGraphTests(unittest.TestCase):
             self.assertTrue(review_note.exists())
 
     def test_initial_projection_recovers_after_interrupted_write(self) -> None:
+        from tedd_knowledge_graph import source_files
+
         graph = kg.blank_graph()
         with private_temporary_directory() as temporary:
             vault = Path(temporary) / "vault"
             make_private_directory(vault)
             key = "9" * 64
-            original_atomic_write = cast(Callable[[Path, str, int], None], kg.atomic_write)
+            original_write = source_files.write_bytes
             calls = 0
 
-            def interrupted_write(path: Path, content: str, mode: int = 0o600) -> None:
+            def interrupted_write(path: Path, content: bytes) -> None:
                 nonlocal calls
                 calls += 1
                 if calls == 2:
                     raise OSError("injected projection interruption")
-                original_atomic_write(path, content, mode)
+                original_write(path, content)
 
-            with mock.patch.object(kg, "atomic_write", interrupted_write):
+            with mock.patch.object(source_files, "write_bytes", interrupted_write):
                 with self.assertRaisesRegex(OSError, "injected"):
                     kg.project_graph(
                         graph,
