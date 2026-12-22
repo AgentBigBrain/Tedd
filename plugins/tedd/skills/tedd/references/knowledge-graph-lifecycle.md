@@ -140,7 +140,7 @@ knowledge still blocks actions that need it for safety.
 4. Resolve completed loops and leave remaining loops accurate.
 5. Query the committed mutation or exact record IDs, then rerun the semantic coverage ledger against what actually reached the graph. Repair any unexplained material omission before handoff.
 6. Pull the scoped inbox once more before the final handoff and acknowledge only a complete delivery that was actually reconciled.
-7. For parallel work, have the coordinating task project once with `review_safe`; child agents do not each rebuild the vault.
+7. For parallel work, have the coordinating task project once with `review_safe`. Child agents do not each rebuild the vault. If a refresh reports `projection_incomplete`, keep the [local edits](../../obsidian-knowledge-graph/references/projection.md#local-edits) and report the incomplete view separately. Do not repeat the capture.
 8. Run fast `validate` after mutations and `doctor` when health or path state needs rechecking; run full validation after migration, bulk work, restore, identity maintenance, or graph-architecture changes.
 9. Complete any Graph Steward review triggered by a bulk backfill or graph-architecture change and capture only the verified audit receipt.
 10. End with `Memory: saved N (ids), candidates M (ids), not saved: <reason or none>`. Count verified outcomes, not source/auxiliary IDs; distinguish candidates. Nothing durable is a valid reason. A receipt proves journal membership, not semantic coverage; pending memory must stay explicit.

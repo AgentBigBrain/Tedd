@@ -6,6 +6,13 @@ a person or project, follow its linked records, and inspect the evidence
 behind them. Changes to memory go through Tedd; editing these generated notes
 does not change the database.
 
+If an ordinary refresh reports `projection_incomplete`, it preserved local
+changes to files whose generated content stayed the same. Other pages can
+still advance. If Tedd needs to replace or remove an edited page, it stops.
+Keep a private copy of your changes before resolving the conflict. Follow the
+[recovery steps](../plugins/tedd/skills/obsidian-knowledge-graph/references/projection.md#local-edits)
+before relying on the refreshed view.
+
 Up to 7,500 records, the projection includes the full current graph under
 the selected privacy mode. Above that size Tedd starts with up to 1,500
 records, giving unfinished work and current decisions priority over resolved

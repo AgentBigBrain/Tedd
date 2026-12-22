@@ -634,6 +634,7 @@ class LegacyProjectionServiceTests(unittest.TestCase):
             _ProjectionContext,
             _PublicationPlan,
         )
+        from tedd_knowledge_graph.projection_edits import CheckedPage
         from tedd_knowledge_graph.source_presentation import PRESENTATION_MARKER
 
         relative = "20 Evidence/source-" + "a" * 32 + ".md"
@@ -656,7 +657,7 @@ class LegacyProjectionServiceTests(unittest.TestCase):
                     *,
                     edited_path: Path = path,
                     edited_text: str = edited,
-                ) -> dict[str, tuple[tuple[int, int], str]]:
+                ) -> dict[str, CheckedPage] | None:
                     checked = original_check(service, context, prior, owned, plan, manifest_key)
                     kg.atomic_write(edited_path, edited_text, mode=0o600)
                     return checked
@@ -859,6 +860,8 @@ class LegacyProjectionServiceTests(unittest.TestCase):
         self.assertIs(service.dependencies.generated_projection_dirs, replacement)
 
     def test_marking_and_publication_resolve_facade_hooks_dynamically(self) -> None:
+        from tedd_knowledge_graph import source_files
+
         with mock.patch.object(
             kg,
             "projection_file_marker",
@@ -881,6 +884,9 @@ class LegacyProjectionServiceTests(unittest.TestCase):
             with (
                 mock.patch.object(kg, "utc_now", return_value="2026-08-03T12:34:56Z"),
                 mock.patch.object(kg, "atomic_write", wraps=real_atomic_write) as atomic_write,
+                mock.patch.object(
+                    source_files, "write_bytes", wraps=source_files.write_bytes
+                ) as create,
             ):
                 kg.project_graph(
                     kg.blank_graph(),
@@ -890,8 +896,11 @@ class LegacyProjectionServiceTests(unittest.TestCase):
                     "m" * 64,
                     root_id="root_hooks",
                 )
-        # Eight generated notes/Bases plus the authenticated manifest.
-        self.assertEqual(atomic_write.call_count, 9)
+        # New pages use no-overwrite publication. Only the manifest replaces a file.
+        self.assertEqual(create.call_count, 8)
+        self.assertTrue(all(not c.kwargs.get("overwrite") for c in create.call_args_list))
+        atomic_write.assert_called_once()
+        self.assertEqual(atomic_write.call_args.args[0].name, kg.PROJECTION_MANIFEST)
 
 
 if __name__ == "__main__":

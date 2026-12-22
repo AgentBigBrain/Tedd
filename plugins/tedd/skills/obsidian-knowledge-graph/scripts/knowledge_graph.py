@@ -1808,7 +1808,8 @@ def project_graph(
     that are no longer generated are deleted and a signed manifest is written.
 
     Returns:
-        The projection result with status ``projected``, or
+        The projection result with status ``projected``,
+        ``projection_incomplete`` for preserved owner edits, or
         ``stale_projection_skipped`` when the existing manifest is ahead of the
         graph and ``force_current_digest`` was not given.
 

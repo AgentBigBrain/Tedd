@@ -9,6 +9,9 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Preserve local edits to generated Obsidian notes and Bases during ordinary
+  refresh. Report unresolved edits and refuse to replace or delete disputed files.
+
 - Keep conflict warnings on disputed preference records in subscription
   context even when the preference summary is shortened or omitted.
 

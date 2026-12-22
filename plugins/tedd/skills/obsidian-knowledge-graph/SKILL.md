@@ -141,6 +141,9 @@ Use [projection](references/projection.md#projection-workflow) after successful
 capture/correction when a vault is configured, or for an explicit projection task.
 Default to `review_safe`; preserve manifest ownership, private paths and
 watermark/digest checks. One coordinator projects after a parallel batch.
+If refresh reports `projection_incomplete`, report the preserved
+[local edits](references/projection.md#local-edits) separately from the
+verified graph change. Do not claim the full view is current.
 
 ## Conditional Graph Steward review
 
