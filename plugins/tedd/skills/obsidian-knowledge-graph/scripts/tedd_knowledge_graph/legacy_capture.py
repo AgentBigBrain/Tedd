@@ -885,8 +885,9 @@ class LegacyCaptureService:
 
         The source tier is capped at ``authority_ceiling``. Observation and claim
         tiers, and the tiers that decisions and open loops declare, are capped at the
-        resulting source tier. A source with role ``assistant`` puts every decision
-        and open loop at ``assistant_inference``. Observation and claim values under a
+        resulting source tier. A source with role ``assistant`` caps decisions, open
+        loops and preference claims at ``assistant_inference``, including claims
+        that omit their own tier. Observation and claim values under a
         sensitive key or family become ``[redacted secret]``. Claims that ask for
         ``replace`` are set to ``preserve`` unless ``allow_replace`` is true, and
         receipts marked verified become unverified when the source tier is below
@@ -934,8 +935,13 @@ class LegacyCaptureService:
                     policy_adjustments.append(f"{collection}[{index}].source_tier_capped")
                 record["source_tier"] = effective_tier
         if self.dependencies.normalize_key(source_raw.get("role")) == "assistant":
-            for collection in ("decisions", "open_loops"):
+            for collection in ("decisions", "open_loops", "claims"):
                 for index, record in enumerate(records[collection]):
+                    if (
+                        collection == "claims"
+                        and self.dependencies.normalize_key(record.get("family")) != "preference"
+                    ):
+                        continue
                     if record.get("source_tier") != "assistant_inference":
                         record["source_tier"] = "assistant_inference"
                         policy_adjustments.append(

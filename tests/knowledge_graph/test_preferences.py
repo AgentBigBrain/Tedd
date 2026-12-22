@@ -15,7 +15,18 @@ import knowledge_graph_v4_capture as capture
 import knowledge_graph_v4_cli as cli
 from knowledge_graph_v4_integration import sanitize_review_safe_value
 
+from tests.knowledge_graph.outcome_support import (
+    INFERENCE,
+    LATER,
+    NOW,
+    SCOPE,
+    USER,
+    VALIDATED,
+    OutcomeFixture,
+    Packet,
+)
 from tests.knowledge_graph.test_handoff_receipts import HandoffFixture
+from tests.knowledge_graph.test_knowledge_graph import substantive_analysis_packet
 from tests.support.graph_cases import PLAN_KEY
 from tests.support.paths import GRAPH_SCRIPTS
 
@@ -59,6 +70,90 @@ class PreferenceFixture(HandoffFixture):
                     ]
                 ),
             )
+
+
+class AssistantPreferenceTests(OutcomeFixture):
+    def test_pending_recommendation_cannot_inherit_report_authority_as_a_preference(self) -> None:
+        report: Packet = substantive_analysis_packet()
+        report["decisions"][0]["status"] = "proposed"
+        suggestion = self.claim(
+            "addendum",
+            "Prefer: an addendum. When: reviewing proposals. Because: contracts need detail.",
+            family="preference",
+            subject_refs=["opportunity"],
+            valid_from=report["source"]["observed_at"],
+        )
+        with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
+            before = store.state()
+            for fields, capped in (
+                ({"source_tier": INFERENCE}, False),
+                ({}, True),
+                ({"source_tier": VALIDATED}, True),
+            ):
+                with self.subTest(fields=fields):
+                    report["claims"] = [{**suggestion, **fields}]
+                    base = self._request(report, VALIDATED)
+                    request = dataclasses.replace(
+                        base,
+                        envelope=dataclasses.replace(
+                            base.envelope, discovery_kind="substantial_analysis"
+                        ),
+                        allow_replace=False,
+                    )
+                    preview = capture.execute_capture(store, request)
+                    self.assertEqual(before, store.state())
+                    self.assertEqual(["quarantined"], list(preview["claim_outcomes"].values()))
+                    self.assertEqual(
+                        capped,
+                        "claims[0].assistant_role_tier_capped" in preview["policy_adjustments"],
+                    )
+
+    def test_suggested_correction_preserves_the_default_until_user_confirmation(self) -> None:
+        self.subscribe()
+        original = self.claim("titles", VALID_PREFERENCE, family="preference")
+        saved = self.save({**self.packet(), "claims": [original]})
+        [prior_id] = saved["claim_outcomes"]
+        correction = {
+            **original,
+            "value": "Prefer: descriptive titles. When: committing. Because: context helps.",
+            "valid_from": LATER,
+            "conflict_policy": "replace",
+        }
+        report = self.packet(observed_at=LATER)
+        report["source"]["role"] = " Assistant "
+        report["claims"] = [
+            self.claim("version", "Version two is current"),
+            {**correction, "family": " Preference ", "source_tier": VALIDATED},
+        ]
+        preview = self.preview(report)
+        self.assertCountEqual(["current", "quarantined"], preview["claim_outcomes"].values())
+        self.assertIn("claims[1].assistant_role_tier_capped", preview["policy_adjustments"])
+        result = self.save(report)
+        self.assertEqual(preview["claim_outcomes"], result["claim_outcomes"])
+        [candidate] = [
+            key for key, state in result["claim_outcomes"].items() if state == "quarantined"
+        ]
+        pending = self.payload(candidate)
+        self.assertEqual(INFERENCE, pending["source_tier"])
+        self.assertFalse(pending["active"])
+        self.assertEqual(
+            [prior_id], [item["id"] for item in self.context()["preferences"]["items"]]
+        )
+
+        confirmed = self.packet(observed_at=NOW, tier=USER)
+        confirmed["claims"] = [correction]
+        promoted = self.save(confirmed, ceiling=USER)
+        self.assertEqual({candidate: "promoted"}, promoted["claim_outcomes"])
+        self.assertEqual(USER, self.payload(candidate)["source_tier"])
+        self.assertEqual(candidate, self.payload(prior_id)["superseded_by"])
+        self.assertEqual(LATER, self.payload(prior_id)["valid_to"])
+        self.assertEqual(
+            [candidate], [item["id"] for item in self.read("preferences", SCOPE)["items"]]
+        )
+        self.assertEqual(
+            [candidate], [item["id"] for item in self.context()["preferences"]["items"]]
+        )
+        self.assertTrue(self.read("validate", full=True)["valid"])
 
 
 class PreferenceCaptureTests(PreferenceFixture):

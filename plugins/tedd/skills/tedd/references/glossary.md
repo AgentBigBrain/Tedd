@@ -949,7 +949,7 @@ Terms that matter mainly to people changing Tedd or reading its tool output.
 ### Authority ceiling
 
 - **In plain words:** the strongest evidence level a save is allowed to claim. Whoever runs the save sets it; the content being saved cannot raise it.
-- **Exactly:** the `--authority-ceiling` option caps the [source tier](#source-tier) a save asks for. When the source is the assistant's own work, its decisions and commitments are capped at `assistant_inference`.
+- **Exactly:** the `--authority-ceiling` option caps the [source tier](#source-tier) a save asks for. When the source is the assistant's own work, Tedd caps its decisions, commitments and preference claims at `assistant_inference`.
 
 ### Quarantine
 

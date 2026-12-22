@@ -286,10 +286,15 @@ The JSON below illustrates the `claims` field. Use the verified subject and the 
 }
 ```
 
-All three case-sensitive labels, in that order, need nonempty text. Save the
-owner's stated preference and its conditions, not a habit inferred by the model.
-The existing source and authority rules still apply; an assistant inference
-cannot become a current preference merely by using this family.
+All three case-sensitive labels, in that order, need nonempty text. Save only
+the owner's stated preference and its conditions. Keep suggestions in a report
+as proposed decisions.
+
+When `source.role` is `assistant`, capture caps preference claims at
+`assistant_inference` even if the claim omits `source_tier` or requests a
+higher tier. The dry run lists `claims[i].assistant_role_tier_capped` when
+it lowers the tier. A new preference stays quarantined. If the owner confirms
+the suggestion, capture that statement separately with its own evidence.
 
 A changed standing preference reuses its topic and subject surface, with the
 confirmed `valid_from` and reviewed `replace`/`--allow-replace` workflow. The old
