@@ -348,6 +348,9 @@ def _loop_record(answer: Answer, payload: Mapping[str, JsonValue]) -> JsonObject
         record.update({"status": "resolved", "resolution": answer.outcome})
     elif answer.answer == "drop":
         record.update({"status": "resolved", "resolution": WITHDRAWN_PREFIX + answer.reason})
+    elif status == "candidate":
+        # Acceptance, rescheduling and handoff all confirm an explicit suggestion.
+        record["status"] = "open"
     if answer.checkpoint_at:
         record["checkpoint_at"] = answer.checkpoint_at
     if answer.owner_refs:

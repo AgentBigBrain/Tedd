@@ -114,7 +114,7 @@ lists are shortened.
 
 | Field | Meaning |
 | --- | --- |
-| `commitments.unfinished` | Loops that are `open` or `candidate` |
+| `commitments.unfinished` | Open loops with accepted authority |
 | `commitments.overdue` | Unfinished loops that meet the [overdue rule](#review-overdue-items) |
 | `commitments.unassigned` | Unfinished loops with no owner |
 | `commitments.agent_owned` | Unfinished loops whose every owner is an agent entity |
@@ -132,7 +132,8 @@ task.
 
 ## Review what is waiting
 
-`review-queue` lists the records behind those counts. Use the consumer and
+`review-queue` also lists suggestions for explicit review. Keep candidates
+separate from the accepted totals. Use the consumer and
 active subscription from the task's verified registration, as for
 [overdue review](#review-overdue-items). The command reads only.
 
@@ -155,9 +156,14 @@ not recognize `review-queue`, the loaded build lacks this command.
 Each commitment carries `id`, `title`, `status`, `source_tier`,
 `authority_state`, `owner_refs`, `owner_kind`, `next_action`, `checkpoint_at`,
 `overdue` and `days_overdue`. `owner_kind` is `none`, `agent` when every owner
-is an agent entity, or `named`. Present `none` and `agent` items as waiting on
-the operator. Present a `named` item as waiting on that owner, unless the
-verified profile shows the owner is the operator. Each proposal carries `id`,
+is an agent entity, or `named`. For accepted work, present `none` and `agent`
+items as awaiting the operator's review. An unassigned item has no recorded
+owner. A checkpoint sets a review date and does not establish a work deadline.
+Present accepted `named` items as waiting on the recorded owner, unless the
+verified profile shows the owner is the operator. A name on a candidate
+identifies a proposed handoff that still needs confirmation.
+
+Each proposal carries `id`,
 `title`, `status`, `requested_status`, `source_tier`, `authority_state`,
 `decided_at` and `age_days`.
 
@@ -203,10 +209,10 @@ follow [fold notes into claims](capture-and-correction.md#fold-notes-into-claims
 ## Review overdue items
 
 Subscription `recall_context`<!-- mcp:graph --> and CLI `context` include an `overdue` section
-for unfinished `open` or `candidate` loops. A loop qualifies when its checkpoint
+for accepted `open` loops. A loop qualifies when its checkpoint
 is in the past, or when it has no checkpoint and was first observed more than
-30 days ago. Updating it does not reset that age. Scope and privacy filtering
-run before the item limits; candidate status and source authority are preserved.
+30 days ago. Updating it does not reset that age. Scope, privacy and acceptance
+checks run before the item limit. Explicit `loops-review` also shows candidates.
 
 ### Read the context summary
 

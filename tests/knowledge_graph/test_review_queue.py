@@ -20,7 +20,7 @@ from tests.support.graph_cases import PLAN_KEY
 
 
 class ReviewQueueFixture(OutcomeFixture):
-    """Six unfinished commitments and two undecided proposals in the project scope.
+    """Five accepted commitments, one candidate, and two undecided proposals in the project scope.
 
     One finished loop, one settled proposal, and foreign or sensitive records
     surround them so every test also proves what the queue leaves out.
@@ -138,9 +138,9 @@ class ReviewQueueTests(ReviewQueueFixture):
         self.assertEqual(
             queue["summary"]["commitments"],
             {
-                "unfinished": 6,
+                "unfinished": 5,
                 "overdue": 3,
-                "unassigned": 4,
+                "unassigned": 3,
                 "agent_owned": 1,
                 "named_owner": 1,
             },
@@ -224,7 +224,7 @@ class ReviewQueueCommandTests(ReviewQueueFixture):
         result = self.command("--limit", "2")
 
         self.assertEqual(self.ids(result["commitments"]), ["loop_overdue_old", "loop_overdue_new"])
-        self.assertEqual(result["summary"]["commitments"]["unfinished"], 6)
+        self.assertEqual(result["summary"]["commitments"]["unfinished"], 5)
 
     def test_another_consumer_cannot_read_this_scope(self) -> None:
         with self.assertRaisesRegex(ValueError, "consumer"):

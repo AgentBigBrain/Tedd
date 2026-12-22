@@ -1257,9 +1257,15 @@ class KnowledgeGraphV4:
             )
 
     def review_loops(
-        self, subscription_id: str, *, overdue_days: int = 0, age_days: int = 30, limit: int = 20
+        self,
+        subscription_id: str,
+        *,
+        overdue_days: int = 0,
+        age_days: int = 30,
+        limit: int = 20,
+        accepted_only: bool = False,
     ) -> dict[str, object]:
-        """Read unfinished, overdue loops within one existing subscription."""
+        """Read overdue loops in scope. Limit automatic prompts to accepted commitments."""
 
         with self.read_snapshot():
             _, predicate, parameters = self._current_scope(subscription_id)
@@ -1269,6 +1275,7 @@ class KnowledgeGraphV4:
                 predicate,
                 parameters,
                 now=utc_now(),
+                accepted_only=accepted_only,
                 overdue_days=overdue_days,
                 age_days=age_days,
                 limit=limit,

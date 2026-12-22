@@ -20,6 +20,7 @@ from collections.abc import Sequence
 from typing import TypeAlias, TypedDict, cast
 
 from .v4_contracts import time_value
+from .v4_queries import ACCEPTED_COMMITMENT
 from .v4_review_answers import StoredRecord
 
 JsonScalar: TypeAlias = None | bool | int | float | str
@@ -253,7 +254,7 @@ def _unfinished_loops(predicate: str) -> str:
     """
 
     return f"""
-        SELECT r.record_id,p.payload_json,
+        SELECT r.record_id,p.payload_json,({ACCEPTED_COMMITMENT}) AS accepted,
                json_extract(p.payload_json,'$.checkpoint_at') AS checkpoint,
                julianday(?) - julianday(COALESCE(
                    json_extract(p.payload_json,'$.checkpoint_at'),
@@ -418,7 +419,8 @@ def waiting_summary(
 ) -> WaitingSummary:
     """Count what waits in scope: commitments, undecided proposals, unfolded notes.
 
-    Counts are exact because no limit applies.  A commitment is overdue when its
+    Count only accepted open work. The explicit review queue also shows
+    candidates awaiting a decision. A commitment is overdue when its
     checkpoint has passed, or when it has no checkpoint and was first observed
     more than ``age_days`` ago.  ``fold_clause`` must be true for an observation
     that a visible claim already cites.
@@ -436,7 +438,7 @@ def waiting_summary(
                COALESCE(SUM(owners=0),0) AS unassigned,
                COALESCE(SUM(owners>0 AND agent_owners=owners),0) AS agent_owned,
                COALESCE(SUM(owners>agent_owners),0) AS named_owner
-        FROM scoped
+        FROM scoped WHERE accepted=1
         """,
         [now, *parameters, age_days],
     ).fetchone()

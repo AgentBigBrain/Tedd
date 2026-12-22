@@ -86,7 +86,13 @@ class GraphReadStore(Protocol):
     ) -> Mapping[str, object]: ...
 
     def review_loops(
-        self, subscription_id: str, *, overdue_days: int = 0, age_days: int = 30, limit: int = 20
+        self,
+        subscription_id: str,
+        *,
+        overdue_days: int = 0,
+        age_days: int = 30,
+        limit: int = 20,
+        accepted_only: bool = False,
     ) -> Mapping[str, object]: ...
 
     def preferences(self, subscription_id: str) -> Mapping[str, object]: ...
@@ -340,7 +346,9 @@ class GraphReadService:
                         max_chars=self._bounded_context_chars(request.max_chars),
                     )
                 )
-                overdue = self._json_object(store.review_loops(subscription_id, limit=5))
+                overdue = self._json_object(
+                    store.review_loops(subscription_id, limit=5, accepted_only=True)
+                )
                 payload["overdue"] = {
                     "items": overdue["items"],
                     "truncated": overdue["truncated"],
