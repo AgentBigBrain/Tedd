@@ -56,9 +56,9 @@ import tempfile
 import time
 import unicodedata
 import uuid
-from contextlib import AbstractContextManager
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Iterable, Mapping, Protocol, Sequence, cast
+from typing import Callable, Iterable, Iterator, Mapping, Protocol, Sequence, cast
 
 import knowledge_graph_v4_validation as _v4_validation
 from knowledge_graph_file_io import (
@@ -697,6 +697,7 @@ class KnowledgeGraphV4:
         # Preserve the facade's historical mutable instance attributes.
         self.path = path
         self.readonly = readonly
+        self._preference_instant: str | None = None
 
     @classmethod
     def create(
@@ -754,10 +755,23 @@ class KnowledgeGraphV4:
         """Return the owned SQLite connection or raise V4Error after close."""
         return self._session.connection(closed_error_type=V4Error)
 
-    def read_snapshot(self) -> AbstractContextManager[None]:
+    @contextmanager
+    def read_snapshot(self) -> Iterator[None]:
         """Pin one materialized read, preserving any caller-owned transaction."""
 
-        return _read_snapshot(self.connection)
+        with _read_snapshot(self.connection):
+            # A scheduled change may start between recent records and their summary.
+            previous = self._preference_instant
+            self._preference_instant = previous or utc_now()
+            try:
+                yield
+            finally:
+                self._preference_instant = previous
+
+    def _preference_now(self) -> str:
+        if self._preference_instant is None:
+            raise RuntimeError("Preference reads require a snapshot")
+        return self._preference_instant
 
     def _query_dependencies(self) -> _v4_queries.QueryDependencies:
         """Resolve facade policy at call time for read-only query kernels."""
@@ -1253,7 +1267,7 @@ class KnowledgeGraphV4:
                 parameters,
                 subject_ids=sorted(set(selector["entity_ids"]) | set(selector["record_ids"])),
                 all_subjects=selector["all"],
-                now=utc_now(),
+                now=self._preference_now(),
             )
 
     def review_loops(
@@ -1639,6 +1653,7 @@ class KnowledgeGraphV4:
                 self.connection,
                 subscription,
                 subscription_id,
+                now=self._preference_now(),
                 max_items=max_items,
                 max_chars=max_chars,
                 dependencies=_v4_coordination.ContextPackDependencies(
