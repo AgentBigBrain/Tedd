@@ -74,8 +74,10 @@ Recall within the exact task scope; treat memory as context, not current proof o
 
 Use the lifecycle's overdue intake rule for surfaced unfinished work: one summary
 line, with user disposition only for items relevant to the task. When context
-carries current claims and waiting counts, read the claims for what is true now
-and report the counts in that one line. Only the operator's own answer accepts,
+carries current claims and waiting counts, report the counts in that one line.
+Use the [fact sheet](../obsidian-knowledge-graph/references/recall.md#current-claims)
+for values that apply at the time of recall. Check for evidence of completion
+before treating a planned event as history. Only the operator's own answer accepts,
 rejects, drops, reschedules or hands off a waiting item.
 
 For dated preferences, follow the graph skill's

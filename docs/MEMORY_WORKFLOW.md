@@ -116,23 +116,27 @@ When saving a new commitment, include its next checkpoint if one is known.
 An unknown date is allowed; Tedd flags the missing checkpoint for review
 instead of inventing one.
 
-## See what is true now
+## See which recorded values apply now
 
 The three sections that follow describe features newer than the 1.2.0-rc.12
 package. Check [current availability](sources/qualification.md#current-availability)
 before relying on them in your installation.
 
 At task start, Tedd can show a short fact sheet for the task's approved project
-scope. Each line is a current fact: something with one value at a time, such as
-a site's hosting provider or a client's main contact. When the value changes,
-Tedd saves the new one and keeps the earlier one in history.
+scope. It shows which recorded values apply at the time you ask. For example,
+if a hosting contract takes effect on January 1, the previous provider stays
+on the sheet through December 31 when the evidence supports that interval.
+The new provider appears at the start of the contract, even without another save.
 
-The sheet shows when each fact took effect and when it was last confirmed. A
-fact is confirmed when evidence Tedd verified, or your own statement, restates
-the same value. That date tells you how fresh the fact is. It does not prove
-the fact still holds, so Tedd rechecks anything that may have changed before
-acting on it. When two values for one fact are both current, the sheet flags
-the conflict instead of choosing one.
+Check the meaning of the date. If someone plans to move to Denver, January 1
+can come and go without evidence of a move. Treat a dated address as an
+assertion. Confirm the move before saying it happened. Recent records and
+search can still show earlier and upcoming values.
+
+The sheet includes the effective dates and the latest supporting evidence
+time, falling back to the assertion time when needed. Recheck anything that
+may have changed before acting on it. When two values for one fact both
+apply, the sheet flags the conflict.
 
 Tedd considers up to <!-- sheet: candidates -->12 eligible facts for the sheet.
 The whole section, including record IDs, dates, and JSON fields, must fit
@@ -255,10 +259,10 @@ Setup itself never saves graph records. You then approve the project's updated
 memory settings. Existing tasks keep their subscriptions, and client knowledge
 keeps its own scope.
 
-Obsidian's Current and Historical groups follow saved record status, while task
-context uses effective dates. A scheduled replacement can appear under Current
-before its start date; check both its start and ending dates. This feature does
-not change those Obsidian groups or their counts.
+In a refreshed v4 Obsidian view, **Current** and **Upcoming** use the same
+effective dates as task context. The saved lifecycle still records which
+statement replaced another. Check the dashboard's next refresh date before
+using an offline page. Older versions can show a replacement as current early.
 
 ## Finish with a memory handoff
 

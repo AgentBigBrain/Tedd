@@ -42,6 +42,7 @@ from .legacy_projection_contracts import (
     ValidationResult,
     require_json_object,
 )
+from .legacy_values import time_value
 from .projection_edits import CheckedPage
 from .source_contracts import SourceRef, identifier, parse_source_uri, sha256
 from .source_presentation import (
@@ -1432,6 +1433,18 @@ class LegacyProjectionService:
             )
         return verified
 
+    def _check_claim_window(self, graph: JsonObject) -> None:
+        """Refuse a stale v4 selection if the clock crossed a boundary before publication."""
+        window = graph.get("projection_hot_set")
+        if "claim_periods" not in graph or not isinstance(window, dict):
+            return
+        now = time_value(self.dependencies.utc_now())
+        since, until = window.get("effective_since"), window.get("refresh_at")
+        if (isinstance(since, str) and now < time_value(since)) or (
+            isinstance(until, str) and now >= time_value(until)
+        ):
+            raise ValueError("Facts crossed a date boundary. Refresh the projection again.")
+
     def _project_graph_locked(
         self,
         graph: JsonObject,
@@ -1489,6 +1502,7 @@ class LegacyProjectionService:
         preserved = None
         if guarded is None:
             guarded, preserved = self._verify_ordinary_pages(context, prior, owned_files, plan)
+        self._check_claim_window(graph)
         counts = self._publish_projection(
             context, owned_files, plan, manifest_key, guarded, preserved, recovery
         )

@@ -72,12 +72,27 @@ they do not turn the proposal into approval or prove that the observation is tru
 
 ## Read the record type before trusting the wording
 
+For dated statements, start with the dashboard. The saved revision tells you
+when the graph last changed. The refresh date tells you when the next recorded
+value could take effect. A January 1 contract change can alter the **Current**
+section even if nobody has saved anything since December. Ask Tedd to refresh
+the view after that boundary. Offline notes keep their last generated values.
+
+Open the Claims table and check **Applies**, **Since**, and **Until**. A
+contract can be effective while a newer one is upcoming. If two supported
+statements overlap, check the contested entries and follow their evidence.
+For a planned move, look for confirmation that the person moved.
+
+When a large graph is only partly shown, the dashboard, person and project
+notes, and Claims table say **partial view**. Search the graph before
+concluding that a missing fact has no supporting evidence.
+
 The notes preserve distinctions that matter:
 
 | Record | What it means |
 | --- | --- |
 | Observation | Wording or a value recorded from a source; it is not automatically current or accepted. |
-| Remembered statement | Tedd's compact claim. Its lifecycle says whether it is current, uncertain, or replaced. |
+| Remembered statement | A saved claim. Its lifecycle tracks replacements. Its dates tell you which interval it describes. |
 | Citation | The saved evidence lineage for a record; it does not prove Tedd interpreted it correctly. |
 | Proposed decision | A suggested choice awaiting approval. |
 | Accepted decision | A choice recorded with `accepted` status. |

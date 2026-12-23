@@ -78,6 +78,7 @@ class ProjectionRecord(TypedDict, total=False):
     verified: bool
     aliases: list[str]
     entity_refs: list[str]
+    subject_refs: list[str]
     owner_refs: list[str]
     observation_refs: list[str]
     evidence_refs: list[str]
@@ -98,6 +99,7 @@ class ProjectionRecord(TypedDict, total=False):
 
 
 class ProjectionGraph(TypedDict, total=False):
+    claim_periods: dict[str, str]
     updated_at: JsonValue
     journal_anchor: dict[str, JsonValue]
     projection_hot_set: dict[str, JsonValue]
@@ -415,6 +417,7 @@ def _narrow_projection_graph(graph: dict[str, object]) -> ProjectionGraph:
 
     list_fields = (
         "aliases",
+        "subject_refs",
         "entity_refs",
         "owner_refs",
         "observation_refs",
@@ -501,6 +504,8 @@ SOURCE_TIER_LABELS = {
     "explicit_user_statement": "Recorded from a user",
 }
 _BASE_COLUMN_LABELS = {
+    "claim_period": "Applies",
+    "valid_to": "Until",
     "about": "About",
     "checkpoint_at": "Check-in",
     "decided_at": "Decided",
@@ -791,7 +796,9 @@ def _entity_display_context(context: _ProjectionContext, entity: ProjectionRecor
 def _index_records_by_entity(
     graph: ProjectionGraph,
 ) -> dict[str, dict[str, list[ProjectionRecord]]]:
+    """Index navigable summaries. A preference only belongs to its approved subject."""
     result: dict[str, dict[str, list[ProjectionRecord]]] = {}
+    subjects = {item["id"]: item.get("subject_refs", []) for item in graph["claim_surfaces"]}
     for collection in (
         "claims",
         "observations",
@@ -803,6 +810,11 @@ def _index_records_by_entity(
         seen: set[tuple[str, str]] = set()
         for record in graph[collection]:
             refs = list(record.get("entity_refs", []))
+            if collection == "claims" and "claim_periods" in graph:
+                if record["id"] not in graph["claim_periods"]:
+                    continue
+                if record.get("family") == "preference":
+                    refs = subjects.get(str(record.get("surface_ref")), [])
             if collection == "open_loops":
                 refs.extend(record.get("owner_refs", []))
             for entity_id in refs:
@@ -1093,6 +1105,8 @@ def _grouped_summary(
     line: Callable[[ProjectionRecord], str],
     bucket: Callable[[ProjectionRecord], str],
     headings: tuple[tuple[str, str], ...],
+    *,
+    prioritize_groups: bool = False,
 ) -> str:
     """Render the linkable records as bullet lists under one heading per bucket.
 
@@ -1108,6 +1122,9 @@ def _grouped_summary(
     """
     eligible = _navigable_records(context, records)
     eligible.sort(key=_record_sort_key)
+    if prioritize_groups:
+        rank = {name: i for i, (name, _) in enumerate(headings)}
+        eligible.sort(key=lambda record: rank[bucket(record)])
     selected = eligible[:SUMMARY_LIMIT]
     parts: list[str] = []
     for identity, heading in headings:
@@ -1133,7 +1150,10 @@ def _grouped_summary(
     return "\n".join(parts).rstrip() or "- None"
 
 
-def _claim_bucket(record: ProjectionRecord) -> str:
+def _claim_bucket(context: _ProjectionContext, record: ProjectionRecord) -> str:
+    if "claim_periods" in context.graph:
+        period = context.graph["claim_periods"].get(record["id"], "unavailable")
+        return "current" if period == "effective" else period
     lifecycle = record.get("lifecycle")
     if lifecycle == "current":
         return "current"
@@ -1202,6 +1222,51 @@ def _dashboard_attention(
     )
 
 
+def _partial_view(context: _ProjectionContext) -> bool:
+    """Report a bounded selection even if none of its claims fit."""
+    selection = context.graph.get("projection_hot_set")
+    return selection is not None and selection.get("complete") is False
+
+
+def _selection_notice(context: _ProjectionContext) -> list[str]:
+    if _partial_view(context):
+        return ["This is a partial view. Search the graph for omitted facts.", ""]
+    return []
+
+
+def _claim_window_lines(context: _ProjectionContext) -> list[str]:
+    """Describe the interval of the generated view independently of the last save."""
+    if "claim_periods" not in context.graph:
+        return []
+    meta = context.graph["projection_hot_set"]
+    lines = ["A saved date alone leaves the outcome of a planned event unconfirmed."]
+    if meta.get("effective_since"):
+        lines.append(f"These recorded intervals apply from {meta['effective_since']}.")
+    if meta.get("refresh_at"):
+        lines.append(f"Refresh this snapshot on or after {meta['refresh_at']}.")
+    return [*lines, ""]
+
+
+def _dashboard_claims(
+    context: _ProjectionContext,
+) -> tuple[list[ProjectionRecord], list[ProjectionRecord]]:
+    claims = context.graph["claims"]
+    if "claim_periods" in context.graph:
+        return (
+            [claim for claim in claims if _claim_bucket(context, claim) == "current"],
+            [
+                claim
+                for claim in claims
+                if _eligible_for_navigation(claim, context.mode)
+                and _claim_bucket(context, claim) in {"contested", "checking"}
+            ],
+        )
+    return (
+        [claim for claim in claims if claim.get("active") and claim.get("lifecycle") == "current"],
+        [claim for claim in claims if claim.get("lifecycle") in {"conflicting", "quarantined"}],
+    )
+
+
 def _render_dashboard(context: _ProjectionContext) -> None:
     """Add the dashboard note ``00 Dashboard.md`` to ``context.notes``.
 
@@ -1222,16 +1287,7 @@ def _render_dashboard(context: _ProjectionContext) -> None:
         for name in context.dependencies.collections
         if name != "journal"
     }
-    current_claims = [
-        claim
-        for claim in graph["claims"]
-        if claim.get("active") and claim.get("lifecycle") == "current"
-    ]
-    conflict_claims = [
-        claim
-        for claim in graph["claims"]
-        if claim.get("lifecycle") in {"conflicting", "quarantined"}
-    ]
+    current_claims, conflict_claims = _dashboard_claims(context)
     active_loops = sorted(
         [loop for loop in graph["open_loops"] if loop.get("status") == "open"],
         key=_record_sort_key,
@@ -1288,6 +1344,8 @@ def _render_dashboard(context: _ProjectionContext) -> None:
             ),
             f"# {hooks.markdown_literal(context.root_name)}",
             "",
+            *_claim_window_lines(context),
+            *_selection_notice(context),
             "## People and projects",
             hooks.bullet(
                 [
@@ -1325,7 +1383,8 @@ def _render_dashboard(context: _ProjectionContext) -> None:
                 for line in hooks.bullet(
                     [
                         f"Saved database revision: {revision}",
-                        f"Snapshot date: {hooks.markdown_literal(graph.get('updated_at'))}",
+                        ("Last graph update: " if "claim_periods" in graph else "Snapshot date: ")
+                        + hooks.markdown_literal(graph.get("updated_at")),
                         f"Privacy mode: {hooks.markdown_literal(context.mode)}",
                         f"Selection: {selection}",
                         *summary_counts,
@@ -1455,30 +1514,55 @@ def _entity_relation_lines(
     return lines
 
 
+def _claim_dates(context: _ProjectionContext, claim: ProjectionRecord) -> str:
+    """Show the record's interval separately from its stored replacement status."""
+    literal = context.hooks.markdown_literal
+    if "claim_periods" not in context.graph:
+        return f"status: {literal(claim.get('lifecycle'))}"
+    if _claim_bucket(context, claim) == "checking":
+        return "awaiting verification"
+    end = claim.get("valid_to")
+    return f"from {literal(claim.get('valid_from'))}" + (f" until {literal(end)}" if end else "")
+
+
 def _entity_claim_section(
     context: _ProjectionContext,
     claims: Iterable[ProjectionRecord],
 ) -> str:
+    """Group permitted statements by interval for v4 or saved lifecycle for v3.
+
+    Return a short absence message when no statement can be linked. Apply
+    interval priority before the summary limit so an upcoming replacement
+    cannot displace the value that still applies.
+    """
     summary = _grouped_summary(
         context,
         claims,
         lambda claim: (
             f"{_link_to_record(context, claim['id'])} — "
             f"{context.hooks.markdown_literal(context.hooks.projection_value(claim, claim.get('value'), context.mode))}; "
-            f"status: {context.hooks.markdown_literal(claim.get('lifecycle'))}; "
+            f"{_claim_dates(context, claim)}; "
             f"source: {context.hooks.markdown_literal(_source_tier_label(claim, context.hooks, context.mode))}"
         ),
-        _claim_bucket,
+        lambda claim: _claim_bucket(context, claim),
         (
             ("current", "Current"),
+            ("contested", "Contested"),
+            ("upcoming", "Upcoming"),
             ("checking", "Needs checking"),
             ("historical", "Historical or replaced"),
         ),
+        prioritize_groups="claim_periods" in context.graph,
     )
     if summary == "- None":
         return (
             "No current claims are shown here. Recorded observations and decisions "
             "are listed separately."
+        )
+    if "claim_periods" in context.graph:
+        return (
+            "These are dated assertions. Confirm planned events before relying on them.\n\n"
+            + summary
         )
     return summary
 
@@ -1667,6 +1751,7 @@ def _render_entity_notes(context: _ProjectionContext) -> None:
                     metadata,
                     title,
                     "",
+                    *_selection_notice(context),
                     "## Claims",
                     hooks.bullet(_legacy_entity_claim_lines(context, grouped.get("claims", []))),
                     "",
@@ -1683,6 +1768,7 @@ def _render_entity_notes(context: _ProjectionContext) -> None:
                 metadata,
                 title,
                 "",
+                *_selection_notice(context),
                 "## What Tedd remembers",
                 claim_section,
                 "",
@@ -1870,6 +1956,7 @@ def _render_claim_notes(context: _ProjectionContext) -> None:
             lineage.append("Replacement is not available in this view")
         else:
             lineage.append("Replaced by: none")
+        period = context.graph.get("claim_periods", {}).get(claim["id"])
         context.notes[path] = "\n".join(
             [
                 hooks.frontmatter(
@@ -1877,6 +1964,7 @@ def _render_claim_notes(context: _ProjectionContext) -> None:
                         **_display_properties(claim, hooks, context.mode),
                         "kg_id": claim["id"],
                         "kg_type": "claim",
+                        **({"claim_period": period} if period else {}),
                         "surface_id": claim.get("surface_ref"),
                         "family": family_value,
                         "claim_key": key_value,
@@ -1897,6 +1985,14 @@ def _render_claim_notes(context: _ProjectionContext) -> None:
                 ),
                 f"# {hooks.markdown_literal(_record_label(claim, hooks, context.mode))}",
                 "",
+                *(
+                    [
+                        f"Recorded interval: {period}, {_claim_dates(context, claim)}. Confirm planned events separately.",
+                        "",
+                    ]
+                    if period
+                    else []
+                ),
                 "## Value",
                 f"- {hooks.markdown_literal(hooks.projection_value(claim, claim.get('value'), context.mode))}",
                 "",
@@ -2151,10 +2247,12 @@ def _render_base_files(context: _ProjectionContext) -> None:
         ],
     )
     context.notes["30 Bases/claims.base"] = hooks.base_file(
-        "Claims",
+        "Claims (partial view)" if _partial_view(context) else "Claims",
         f"{root_name}/11 Claims",
         "claim",
-        ["about", "formula.readable_state", "valid_from", "formula.readable_source"],
+        ["about", "claim_period", "valid_from", "valid_to", "formula.readable_source"]
+        if "claim_periods" in context.graph
+        else ["about", "formula.readable_state", "valid_from", "formula.readable_source"],
     )
     context.notes["30 Bases/observations.base"] = hooks.base_file(
         "Observations",

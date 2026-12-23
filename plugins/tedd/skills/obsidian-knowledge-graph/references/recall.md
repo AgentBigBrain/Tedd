@@ -74,14 +74,16 @@ the record shape.
 ## Current claims
 
 Subscription `recall_context`<!-- mcp:graph --> and CLI `context` return a `current_state`
-section after `preferences`, labeled "current claims, with dates". It is the
-task's fact sheet: each item is the current value on one claim surface, so the
-task can read what is true now without sorting dated notes.
+section after `preferences`, labeled "current claims, with dates". This fact
+sheet shows the recorded values that apply within the task's scope at read
+time. A value can be disputed even when only one side fits on the sheet.
 
-A claim appears when it is in the subscription's scope, active, and `current`
-or `conflicting`. Preference claims have their own section and are left out.
-Superseded, quarantined, sensitive and redacted claims, and claims on a
-sensitive or inactive surface, are excluded before the item limit. Claims whose
+A visible claim applies from its start up to but excluding its end. The sheet
+uses one UTC instant for the whole read. It includes active `current` and
+`conflicting` values and a `superseded` predecessor only during its supported,
+bounded interval. Preferences keep their separate subject rules. Quarantined,
+withdrawn, sensitive and redacted claims, and claims on a sensitive or
+inactive surface, are excluded before the item limit. Claims whose
 surface subject the subscription names explicitly come first, then the most
 recently changed, then stable ID. This order controls display and truncation,
 not which claim is more reliable.
@@ -91,16 +93,20 @@ not which claim is more reliable.
 | `id`, `revision` | The claim record and its current revision |
 | `surface_ref`, `subject_refs` | The claim surface and the entities that surface is about |
 | `family`, `key`, `value` | The saved claim |
-| `valid_from` | When the value took effect |
-| `last_confirmed_at` | The latest observation time among the claim's evidence at `validated_structured_candidate` or above |
+| `valid_from`, `valid_to` | Inclusive start and exclusive end of the saved assertion |
+| `basis` | `dated_assertion` describes a recorded value. Completion of an event requires separate evidence. |
+| `last_confirmed_at`, `time_basis` | Latest qualifying `observed_at` time from validated evidence or an explicit statement, falling back to `asserted_at` |
 | `source_tier`, `lifecycle` | The claim's authority and lifecycle |
-| `effective_conflict` | `true` when the claim is `conflicting`; do not pick one value as settled |
+| `effective_conflict` | True for a conflict or multiple visible values applying to the same surface. Leave the choice open. |
 | `cited_observations` | How many observations the claim cites as [folded notes](#find-notes-to-fold) |
 
-Restating the same current value from validated evidence moves
-`last_confirmed_at`. An assistant inference does not. The field says when the
-claim was last checked; it does not show that the claim is still true. Reverify
-unstable or high-risk state before acting on it.
+For recent records and search hits, `claim_period` describes the recorded
+interval as `effective`, `upcoming`, `historical`, or `unavailable`. Use the
+fact sheet for the current supported answer. A dated assertion alone leaves
+completion unconfirmed. If a move was planned, ask for evidence it happened
+before treating it as completed. Refresh time-dependent advice before acting,
+even at the same watermark. A signed read set protects record revisions.
+It cannot freeze time.
 
 Tedd considers up to 12 eligible claims. The serialized, sanitized section,
 including IDs and dates, must fit within `min(2400, max_chars // 4)`. Even short
@@ -181,9 +187,9 @@ and only the operator's answer settles it. To save those answers, follow
 
 An observation is folded when a claim cites it in `observation_refs`. A folded
 observation leaves the `records` list of a task context when that task can read
-the citing claim, and that claim has reached the truth surface as `current`,
-`conflicting` or `superseded`. A task that cannot read the claim keeps seeing
-the observation. Folded observations stay in search results, exact `get`
+the citing claim and the claim applies at the read time. A preference must
+also apply to an approved subject. Other tasks keep seeing their original
+observation. Folded observations stay in search results, exact `get`
 lookups and history.
 
 `fold-candidates` lists the observations still unfolded, beside the claim

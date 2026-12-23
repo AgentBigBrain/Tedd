@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+import dataclasses
+import datetime as dt
 import json
+import unittest
+from unittest import mock
 
 import knowledge_graph as graph
 import knowledge_graph_v4 as v4
-from tedd_knowledge_graph import v4_review
+import knowledge_graph_v4_capture as capture
+from tedd_knowledge_graph import v4_claim_dates
+from tedd_knowledge_graph.v4_claim_dates import claim_period
 
 from tests.knowledge_graph.outcome_support import (
     INFERENCE,
     LATER,
     SCOPE,
+    VALIDATED,
     OutcomeFixture,
     Packet,
 )
@@ -20,6 +27,39 @@ from tests.support.graph_cases import PLAN_KEY
 MUCH_LATER = "2026-02-01T09:30:00Z"
 LATEST = "2026-02-05T09:30:00Z"
 PREFERENCE = "Prefer: short lists. When: writing updates. Because: they scan quickly."
+
+
+class ClaimPeriodTests(unittest.TestCase):
+    def test_only_a_supported_interval_can_supply_a_value(self) -> None:
+        at = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+        start = "2025-12-31T19:00:00-05:00"
+        end = "2026-01-01T00:00:00.000001Z"
+        self.assertEqual(claim_period("current", True, VALIDATED, start, end, at), "effective")
+        self.assertEqual(claim_period("current", True, VALIDATED, end, None, at), "upcoming")
+        self.assertEqual(
+            claim_period("current", True, VALIDATED, "2025-01-01T00:00:00Z", start, at),
+            "historical",
+        )
+        self.assertEqual(
+            claim_period("superseded", False, INFERENCE, start, end, at), "unavailable"
+        )
+        self.assertEqual(claim_period("superseded", False, VALIDATED, start, end, at), "effective")
+        for lifecycle, active, first, last in (
+            ("current", True, "2026-01-01T00:00:00", None),
+            ("current", True, "2026-01-01", None),
+            ("current", True, None, end),
+            ("current", True, start, "invalid"),
+            ("current", True, end, start),
+            ("current", False, start, None),
+            ("superseded", False, start, None),
+            ("redacted", True, start, end),
+            ("withdrawn", True, start, end),
+            ("quarantined", True, start, end),
+        ):
+            with self.subTest(lifecycle=lifecycle, first=first, last=last):
+                self.assertEqual(
+                    claim_period(lifecycle, active, VALIDATED, first, last, at), "unavailable"
+                )
 
 
 class CurrentStateFixture(OutcomeFixture):
@@ -73,11 +113,201 @@ class CurrentStateFixture(OutcomeFixture):
 
 
 class CurrentStateTests(CurrentStateFixture):
+    def test_search_and_recent_records_distinguish_recorded_state_from_the_effective_interval(
+        self,
+    ) -> None:
+        earlier = "2026-01-19T00:00:00Z"
+        future = self.read("search_subscription", SCOPE, "Version two", now=earlier)["results"][0]
+        self.assertEqual(future["claim_period"], "upcoming")
+        identifier = future["record_id"]
+        raw = self.read("get_record", identifier)
+        self.assertEqual(future["payload"], raw["payload"])
+        self.assertNotIn("claim_period", raw)
+        for now, period in ((earlier, "upcoming"), (LATER, "effective")):
+            record = self.read("search_subscription", SCOPE, identifier, now=now)["results"][0]
+            self.assertEqual(record["claim_period"], period)
+            recent = self.read("context_pack", SCOPE, now=now)["records"]
+            self.assertEqual(
+                next(row["claim_period"] for row in recent if row["record_id"] == identifier),
+                period,
+            )
+        history = self.read("search", "Version one", now=LATER)["results"][0]
+        self.assertEqual(history["claim_period"], "historical")
+
+    def test_transition_without_mutation(self) -> None:
+        start = "2098-12-31T19:00:00-05:00"
+        self.save(
+            {
+                **self.packet(observed_at=LATEST),
+                "claims": [
+                    self.claim(
+                        "current_version",
+                        "Version three",
+                        valid_from=start,
+                        conflict_policy="replace",
+                    ),
+                    self.claim("first", "First value", valid_from=start),
+                    self.claim(
+                        "status_updates",
+                        "Prefer: paragraphs. When: writing updates. Because: context helps.",
+                        family="preference",
+                        valid_from=start,
+                        conflict_policy="replace",
+                    ),
+                ],
+            }
+        )
+        before = self.read("state")
+        for now, expected, preference in (
+            ("2098-12-31T23:59:59.999999Z", ["Version two"], "short lists"),
+            ("2099-01-01T00:00:00Z", ["First value", "Version three"], "paragraphs"),
+            ("2099-01-02T00:00:00Z", ["First value", "Version three"], "paragraphs"),
+        ):
+            with self.subTest(now=now):
+                sheet = self.read("current_state", SCOPE, now=now)
+                self.assertEqual(
+                    sorted(item["value"] for item in sheet["items"]),
+                    sorted([*expected, "Provider A"]),
+                )
+                view = self.run_cli(
+                    "context",
+                    "--subscription-id",
+                    SCOPE,
+                    "--max-items",
+                    "1",
+                    "--max-chars",
+                    "50000",
+                    "--mode",
+                    "review_safe",
+                    now=now,
+                )
+                self.assertEqual(view["current_state"], sheet)
+                self.assertEqual(view["preferences"], self.read("preferences", SCOPE, now=now))
+                self.assertIn(preference, view["preferences"]["items"][0]["value"])
+        self.assertEqual(before, self.read("state"))
+
+    def test_nested_reads_share_one_time_and_the_next_read_gets_a_fresh_time(self) -> None:
+        with v4.open_store(self.store_path, readonly=True, plan_hmac_key=PLAN_KEY) as store:
+            with mock.patch.object(v4, "utc_now", side_effect=["2026-01-19T00:00:00Z", LATER]):
+                with store.read_snapshot():
+                    store.preferences(SCOPE)
+                    current = store.current_state(SCOPE)["items"]
+                following = store.current_state(SCOPE)["items"]
+        self.assertIn("Version one", [item["value"] for item in current])
+        self.assertIn("Version two", [item["value"] for item in following])
+
+    def test_future_values_do_not_displace_visible_conflicts_or_reveal_a_hidden_predecessor(
+        self,
+    ) -> None:
+        self.save(
+            {
+                **self.packet(observed_at=MUCH_LATER),
+                "claims": [
+                    self.claim("provider", "Provider B", family="hosting", valid_from=MUCH_LATER)
+                ],
+            }
+        )
+        future = "2099-01-01T00:00:00Z"
+        self.save(
+            {
+                **self.packet(observed_at=LATEST),
+                "claims": [
+                    self.claim(
+                        "provider",
+                        "Provider C",
+                        family="hosting",
+                        valid_from=future,
+                        conflict_policy="replace",
+                    ),
+                    self.claim(
+                        "secret_plan", "Later fact", valid_from=future, conflict_policy="replace"
+                    ),
+                    *(self.claim(f"future_{i}", str(i), valid_from=future) for i in range(13)),
+                ],
+            }
+        )
+        sheet = self.sheet()
+        self.assertFalse(sheet["truncated"])
+        self.assertEqual(sorted(self.values()), ["Provider A", "Provider B", "Version two"])
+        providers = [item for item in sheet["items"] if item["key"] == "provider"]
+        self.assertTrue(all(item["effective_conflict"] for item in providers))
+        self.assertTrue(all(item["lifecycle"] == "superseded" for item in providers))
+
+    def test_predecessor_outside_the_page_matters_only_when_in_scope(self) -> None:
+        self.save(
+            {
+                **self.packet(observed_at=MUCH_LATER),
+                "claims": [
+                    self.claim("provider", "Provider B", family="hosting", valid_from=MUCH_LATER)
+                ],
+            }
+        )
+        self.save(
+            {
+                **self.packet(observed_at=LATEST),
+                "claims": [
+                    self.claim(
+                        "provider",
+                        "Provider C",
+                        family="hosting",
+                        valid_from="2099-01-01T00:00:00Z",
+                        conflict_policy="replace",
+                    )
+                ],
+            }
+        )
+        newer = [self.claim(f"slot_{i}", f"Fact {i}") for i in range(11)]
+        self.save({**self.packet(observed_at=LATEST), "claims": newer})
+
+        sheet = self.sheet()
+        self.assertTrue(sheet["truncated"])
+        items = sheet["items"]
+        self.assertEqual(len(items), 12)
+        self.assertEqual([row["id"] for row in items[:-1]], sorted(row["id"] for row in items[:-1]))
+        [visible] = [row for row in items if row["key"] == "provider"]
+        self.assertEqual(visible, items[-1])
+        self.assertEqual(visible["lifecycle"], "superseded")
+        self.assertTrue(visible["effective_conflict"])
+
+        with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
+            store.subscribe(
+                "consumer_alpha", {"record_ids": [visible["id"]]}, subscription_id="one_value"
+            )
+        [sole] = self.read("current_state", "one_value")["items"]
+        self.assertEqual(sole, {**visible, "effective_conflict": False})
+
     def test_short_fraction_in_stored_evidence_counts_as_a_confirmation_time(self) -> None:
-        instant = v4_review._instant("2026-12-08T05:20:30.5-05:00")
+        self.assertIsNone(v4_claim_dates.instant("2026-12-08"))
+        instant = v4_claim_dates.instant("2026-12-08T05:20:30.5-05:00")
         self.assertIsNotNone(instant)
         assert instant is not None
         self.assertEqual(instant.isoformat(), "2026-12-08T10:20:30.500000+00:00")
+
+    def test_confirming_a_dated_address_does_not_assert_a_completed_move(self) -> None:
+        for value, reported, effective in (
+            ("Austin", MUCH_LATER, MUCH_LATER),
+            ("Denver", LATEST, "2099-01-01T00:00:00Z"),
+            ("Denver", "2099-01-02T00:00:00.5Z", "2099-01-01T00:00:00Z"),
+        ):
+            self.save(
+                {
+                    **self.packet(observed_at=reported),
+                    "claims": [
+                        self.claim(
+                            "city",
+                            value,
+                            family="personal",
+                            valid_from=effective,
+                            conflict_policy="replace",
+                        )
+                    ],
+                }
+            )
+        sheet = self.read("current_state", SCOPE, now="2099-01-03T00:00:00Z")
+        city = next(item for item in sheet["items"] if item["key"] == "city")
+        self.assertEqual((city["value"], city["basis"]), ("Denver", "dated_assertion"))
+        self.assertEqual(city["time_basis"], "observed_at")
+        self.assertEqual(city["last_confirmed_at"], "2099-01-02T00:00:00.500000+00:00")
 
     def test_the_sheet_holds_current_claims_and_leaves_out_everything_else(self) -> None:
         sheet = self.sheet()
@@ -210,24 +440,48 @@ class CurrentStateContextTests(CurrentStateFixture):
         self.assertEqual(section["reason"], "budget_exhausted")
 
     def test_an_optional_plan_covers_the_claims_the_sheet_disclosed(self) -> None:
-        result = self.run_cli(
-            "context",
-            "--subscription-id",
-            SCOPE,
-            "--max-items",
-            "1",
-            "--plan",
-            "--fingerprint",
-            "synthetic-sheet-read",
-            "--mode",
-            "operator_full",
-        )
-
-        plan = v4.verify_plan_token(result["plan_token"], PLAN_KEY)
-        covered = {item["record_id"] for item in plan["read_set"]}
-        disclosed = {item["id"] for item in result["current_state"]["items"]}
-        self.assertTrue(disclosed)
-        self.assertLessEqual(disclosed, covered)
+        request = self.request("event_unrelated", prompt=None)
+        with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
+            with mock.patch.object(v4, "utc_now", return_value="2026-01-19T00:00:00Z"):
+                preview = capture.execute_capture(store, request)
+            versions = []
+            for at in ("2026-01-19T00:00:00Z", LATER):
+                result = self.run_cli(
+                    "context",
+                    "--subscription-id",
+                    SCOPE,
+                    "--max-items",
+                    "1",
+                    "--plan",
+                    "--fingerprint",
+                    "synthetic-sheet-read",
+                    "--mode",
+                    "operator_full",
+                    now=at,
+                )
+                plan = v4.verify_plan_token(result["plan_token"], PLAN_KEY)
+                covered = {item["record_id"] for item in plan["read_set"]}
+                disclosed = {item["record_id"] for item in result["records"]}
+                for key in ("current_state", "preferences", "overdue"):
+                    disclosed.update(item["id"] for item in result[key]["items"])
+                self.assertEqual(disclosed, covered)
+                versions.extend(
+                    item["value"]
+                    for item in result["current_state"]["items"]
+                    if item["key"] == "current_version"
+                )
+            self.assertEqual(versions, ["Version one", "Version two"])
+            with mock.patch.object(v4, "utc_now", return_value=LATER):
+                applied = capture.execute_capture(
+                    store,
+                    dataclasses.replace(
+                        request,
+                        dry_run=False,
+                        expected_fingerprint=str(preview["fingerprint"]),
+                        plan_token=str(preview["plan_token"]),
+                    ),
+                )
+            self.assertIn("event_unrelated", applied["changed_ids"])
 
     def test_review_safe_context_redacts_a_path_inside_a_claim_value(self) -> None:
         packet: Packet = self.packet(observed_at=LATER)

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import knowledge_graph as graph
+import knowledge_graph_v4 as v4
+import knowledge_graph_v4_integration as integration
+
 from tests.knowledge_graph.outcome_support import (
     INFERENCE,
     LATER,
@@ -64,6 +68,44 @@ class FoldFixture(OutcomeFixture):
 
 
 class FoldedContextTests(FoldFixture):
+    def test_a_mentioned_project_keeps_the_note_when_it_cannot_use_the_preference(self) -> None:
+        self.save(
+            {
+                **self.packet(observed_at=LATER),
+                "claims": [
+                    self.claim(
+                        "pipeline",
+                        "Prefer: short lists. When: writing updates. Because: they scan quickly.",
+                        family="preference",
+                        entity_refs=["entity_project", "entity_other"],
+                        observation_refs=[self.notes["shared_note"]],
+                    )
+                ],
+            }
+        )
+        self.assertEqual(len(self.read("preferences", SCOPE)["items"]), 1)
+        self.assertNotIn("shared_note", self.recent_notes())
+        self.assertEqual(self.read("preferences", OTHER_SCOPE)["items"], [])
+        self.assertIn("shared_note", self.recent_notes(OTHER_SCOPE))
+        with v4.open_store(self.store_path, readonly=True) as store:
+            view, _ = integration._projection_graph(store)
+        pages = graph.build_projection_notes(view, "review_safe", "Notes")
+        entities = [text for name, text in pages.items() if name.startswith("10 Entities/")]
+        for key, visible in (("entity_project", True), ("entity_other", False)):
+            page = next(text for text in entities if f'kg_id: "{key}"' in text)
+            self.assertEqual("short lists" in page, visible)
+
+    def test_a_future_summary_leaves_the_observation_visible_until_its_start(self) -> None:
+        self.fold("state_one")
+        earlier = "2026-01-19T00:00:00Z"
+        before = self.candidates(now=earlier)
+        self.assertEqual(before["slots"]["items"], [])
+        self.assertIn("state_one", [item["key"] for item in before["notes"]["items"]])
+        context = self.read("context_pack", SCOPE, now=earlier)
+        self.assertIn(self.notes["state_one"], [row["record_id"] for row in context["records"]])
+        self.assertEqual(self.candidates(now=LATER)["unfolded"], before["unfolded"] - 1)
+        self.assertNotIn("state_one", self.recent_notes())
+
     def test_a_folded_note_leaves_recent_context_and_the_rest_stay(self) -> None:
         self.fold("state_one", "state_two")
 

@@ -10,9 +10,13 @@ from __future__ import annotations
 import copy
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Protocol, cast
+
+from .v4_claim_dates import VISIBLE_PREFERENCE_SUBJECT, instant
 
 
 class ProjectionStore(Protocol):
@@ -20,6 +24,8 @@ class ProjectionStore(Protocol):
 
     @property
     def connection(self) -> sqlite3.Connection: ...
+
+    def read_snapshot(self) -> AbstractContextManager[None]: ...
 
     def state(self) -> Mapping[str, object]: ...
 
@@ -161,10 +167,75 @@ def records_graph(
     return graph
 
 
+# The same authorized dates feed root selection and the labels on the selected notes.
+_PERIODS = f"""
+    SELECT c.record_id, s.record_id AS surface, c.lifecycle,
+           json_extract(cp.payload_json,'$.valid_from') AS start,
+           json_extract(cp.payload_json,'$.valid_to') AS finish,
+           tedd_claim_period(c.lifecycle,json_extract(cp.payload_json,'$.active'),c.source_tier,
+                 json_extract(cp.payload_json,'$.valid_from'),json_extract(cp.payload_json,'$.valid_to')) AS period
+    FROM records c
+    JOIN record_revision_payloads cp ON cp.record_id=c.record_id AND cp.revision=c.current_revision
+    JOIN records s ON s.record_id=json_extract(cp.payload_json,'$.surface_ref')
+    WHERE c.collection='claims' AND c.sensitive=0
+      AND s.collection='claim_surfaces' AND s.lifecycle='active' AND s.sensitive=0
+      AND c.lifecycle NOT IN ('redacted','tombstoned')
+      AND (COALESCE(json_extract(cp.payload_json,'$.family'),'')<>'preference' OR EXISTS (
+          SELECT 1 FROM record_revision_payloads sp
+          JOIN records er ON er.record_id=json_extract(sp.payload_json,'$.subject_refs[0]')
+          JOIN record_revision_payloads ep ON ep.record_id=er.record_id AND ep.revision=er.current_revision
+          WHERE sp.record_id=s.record_id AND sp.revision=s.current_revision
+            AND {VISIBLE_PREFERENCE_SUBJECT}))
+"""
+
+
+def _claim_window(
+    store: ProjectionStore, selected: set[str], metadata: dict[str, object]
+) -> dict[str, str]:
+    """Keep only selected labels. Account for changes beyond the root limit in freshness."""
+    periods: dict[str, str] = {}
+    since: datetime | None = None
+    until: datetime | None = None
+    rows = store.connection.execute(f"""
+        WITH intervals AS ({_PERIODS})
+        SELECT record_id, lifecycle, start, finish, period,
+               SUM(period='effective') OVER (PARTITION BY surface)
+        FROM intervals
+    """)
+    for key, lifecycle, start, end, period, count in rows:
+        if period == "unavailable":
+            if key in selected and lifecycle in ("quarantined", "candidate"):
+                periods[key] = "checking"
+            continue
+        if key in selected:
+            conflict = period == "effective" and (lifecycle == "conflicting" or count > 1)
+            periods[key] = "contested" if conflict else period
+        # The most recent and next boundary identify a stable interval, even on clock rollback.
+        previous = instant(end if period == "historical" else start)
+        following = instant(start if period == "upcoming" else end)
+        if period != "upcoming" and previous and (since is None or previous > since):
+            since = previous
+        if period != "historical" and following and (until is None or following < until):
+            until = following
+    if since:
+        metadata["effective_since"] = since.isoformat()
+    if until:
+        metadata["refresh_at"] = until.isoformat()
+    return periods
+
+
 def projection_graph(
     store: ProjectionStore,
     *,
     dependencies: ProjectionDependencies,
+) -> tuple[dict[str, object], dict[str, object]]:
+    """Read roots, dates, closure, and payloads in one pinned snapshot."""
+    with store.read_snapshot():
+        return _selected_graph(store, dependencies)
+
+
+def _selected_graph(
+    store: ProjectionStore, dependencies: ProjectionDependencies
 ) -> tuple[dict[str, object], dict[str, object]]:
     """Select and materialize the bounded current-state projection."""
 
@@ -180,14 +251,17 @@ def projection_graph(
         roots = [
             str(row[0])
             for row in store.connection.execute(
-                """
+                f"""
+                WITH intervals AS ({_PERIODS})
                 SELECT r.record_id
                 FROM records r
+                LEFT JOIN intervals i ON i.record_id=r.record_id
                 LEFT JOIN record_revision_payloads p
                   ON r.collection IN ('open_loops','decisions')
                   AND p.record_id=r.record_id AND p.revision=r.current_revision
                 ORDER BY
                   CASE
+                    WHEN i.period='effective' THEN 2
                     WHEN r.lifecycle IN ('redacted','tombstoned','superseded') THEN 11
                     WHEN r.collection='open_loops'
                       AND json_extract(p.payload_json,'$.status') IN ('open','candidate')
@@ -195,7 +269,8 @@ def projection_graph(
                     WHEN r.collection='decisions'
                       AND json_extract(p.payload_json,'$.status') IN ('accepted','current')
                       AND json_extract(p.payload_json,'$.superseded_by') IS NULL THEN 1
-                    WHEN r.collection='claims' THEN 2
+                    WHEN i.period='upcoming' THEN 3
+                    WHEN r.collection='claims' THEN 10
                     WHEN r.collection='decisions' THEN 3
                     WHEN r.collection='open_loops' THEN 4
                     WHEN r.collection='receipts' THEN 5
@@ -228,15 +303,16 @@ def projection_graph(
         "record_limit": dependencies.max_records,
         "complete": len(selected) == total,
     }
-    return (
-        records_graph(
-            store,
-            selected,
-            projection_metadata=metadata,
-            dependencies=dependencies,
-        ),
-        metadata,
-    )
+    periods = _claim_window(store, selected, metadata)
+    graph = records_graph(store, selected, projection_metadata=metadata, dependencies=dependencies)
+    if (
+        periods
+        or graph_records(graph, "claims")
+        or "refresh_at" in metadata
+        or "effective_since" in metadata
+    ):
+        graph["claim_periods"] = periods
+    return graph, metadata
 
 
 def mask_source_uris(graph: dict[str, object]) -> None:

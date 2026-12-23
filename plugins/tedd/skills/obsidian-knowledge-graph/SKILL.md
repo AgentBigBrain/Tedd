@@ -94,7 +94,9 @@ dispositions without applying them.
 A subscription context also carries the scope's
 [current claims](references/recall.md#current-claims) and
 [waiting counts](references/recall.md#waiting-work) when the loaded build
-provides them. Read current claims for what is true now. Use
+provides them. Read current claims for the recorded values that apply at the
+time of recall. Check `claim_period` on recent records and search hits. An
+effective date alone cannot confirm that a planned event happened. Use
 [`review-queue`](references/recall.md#review-what-is-waiting) to list what waits
 on a person and [`fold-candidates`](references/recall.md#find-notes-to-fold) to
 list notes no claim cites. All three only read.

@@ -9,6 +9,15 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Refresh the Obsidian dashboard, entity summaries, and Claims table when a
+  recorded interval changes. Prioritize effective statements in large graphs
+  and flag partial views and the next refresh date.
+
+- Show the recorded facts that apply when a task reads its context. Keep an
+  earlier value until its replacement takes effect, preserve conflicts, and
+  leave notes visible until their summary applies. Label claim intervals in
+  recent records and search without rewriting saved history.
+
 - Preserve local edits to generated Obsidian notes and Bases during ordinary
   refresh. Report unresolved edits and refuse to replace or delete disputed files.
 
