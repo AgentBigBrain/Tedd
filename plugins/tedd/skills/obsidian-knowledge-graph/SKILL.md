@@ -112,6 +112,10 @@ durable conclusion.
 The capture reference also describes optional journal-verified prompt receipts;
 use them only when the loaded build advertises the handoff commands.
 
+For a [change to a pending schedule](references/capture-schema.md#change-one-pending-schedule),
+verify the direct user statement, exact revision, and affected dates.
+Review one change at a time. A plan still needs evidence of completion.
+
 When the operator answers waiting items, follow
 [answer the review queue](references/capture-and-correction.md#answer-the-review-queue):
 one private answers file becomes one reviewed capture. Only the operator's own

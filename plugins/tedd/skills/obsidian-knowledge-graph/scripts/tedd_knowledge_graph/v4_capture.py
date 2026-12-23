@@ -21,12 +21,15 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Protocol, TypedDict, cast
 
+from tedd_knowledge_graph import v4_schedule
 from tedd_knowledge_graph.entity_identity import derived_entity_id, identity_key_signature
 from tedd_knowledge_graph.handoff_receipts import validate_prompt_id
 from tedd_knowledge_graph.preferences import is_preference_scope, validate_preference_record
 from tedd_knowledge_graph.v4_capture_hints import capture_suggestions
+from tedd_knowledge_graph.v4_claim_dates import CONFIRMING_TIERS
 from tedd_knowledge_graph.v4_cli_contracts import CaptureRequest, V4CLIError
 from tedd_knowledge_graph.v4_queries import entity_label_ids
+from tedd_knowledge_graph.v4_read_snapshot import read_snapshot
 
 MAX_CAPTURE_SLICE_RECORDS = 2_000
 MAX_CAPTURE_RELATED_RECORDS = 2_000
@@ -1159,35 +1162,86 @@ def _validate_capture_graph(graph: dict[str, object]) -> dict[str, object]:
     return validation
 
 
-def _execute_capture(
-    store: object,
+def _schedule_plan(
+    store: CaptureStore,
     request: CaptureRequest,
-) -> dict[str, object]:
-    """Execute the ``knowledge_graph_v4_cli.CaptureHandler`` contract."""
-    if not isinstance(store, _dependencies().store_type):
-        raise TypeError("Capture handler requires an open KnowledgeGraphV4 store")
-    capture_store = cast(CaptureStore, store)
-    if request.handoff_prompt_id is not None:
-        validate_prompt_id(request.handoff_prompt_id)
-    _require_capture_context(capture_store, request)
-    raw_packet = _validated_packet(request)
-    # The reserved archive scheme needs exact current authorization even on an
-    # idempotent replay. Ordinary sources do not open configuration or archives.
-    source = raw_packet.get("source")
-    source_uri = source.get("uri") if isinstance(source, dict) else None
-    archived_source = isinstance(source_uri, str) and _legacy().normalize_space(
-        source_uri
-    ).casefold().startswith("tedd-source")
-    if archived_source:
-        _validate_source_binding(store, raw_packet, request)
+    edit: v4_schedule.ScheduleChange,
+    graph: dict[str, object],
+    before: Mapping[str, PriorRecord],
+    members: set[str],
+    fingerprint: str,
+    result: dict[str, object],
+) -> Callable[[], None]:
+    """Recheck authorization before exposing a receipt and time before any fresh commit."""
+    source_id = _graph_records(graph, "journal")[-1]["source_ref"]
+    source = next(row for row in _graph_records(graph, "sources") if row["id"] == source_id)
+    if store.connection.execute("SELECT 1 FROM records WHERE record_id=?", (source_id,)).fetchone():
+        raise V4CLIError("Use fresh evidence for a schedule change", code="review_required")
+    v4_schedule.require_newer_source(source, _graph_records(graph, "sources"))
+    items = _graph_records(graph, before[edit.target_id]["collection"])
+    change, deadline = v4_schedule.revise(
+        store.connection,
+        edit,
+        members,
+        {k: v["revision"] for k, v in before.items()},
+        items,
+        source,
+        _legacy().stable_id,
+        _legacy().utc_now(),
+    )
+    result["schedule_change"] = change
+
+    def recheck() -> None:
+        _require_capture_context(store, request)
+        current, _, _ = _editable_snapshot(store, edit, request.consumer_id)
+        if _existing_fingerprint(store, fingerprint):
+            return
+        if current != members:
+            raise _storage().ConcurrencyConflict("The schedule changed. Preview again.")
+        v4_schedule.require_eligible_time(source, deadline, _legacy().utc_now())
+
+    return recheck
+
+
+def _editable_snapshot(
+    store: CaptureStore, edit: v4_schedule.ScheduleChange, consumer: str
+) -> tuple[set[str], dict[str, object], dict[str, PriorRecord]]:
+    """Follow the signed read dependencies without returning inaccessible IDs."""
+    members, subjects = v4_schedule.scope(store.connection, edit, consumer)
+    selected = set(members)
+    graph, before = _slice_graph(store, selected)
+    if len(before) != len(selected):
+        raise V4CLIError("The schedule is unavailable in this scope", code="scope_denied")
+    for key, record in before.items():
+        payload = record["payload"]
+        if (
+            payload.get("sensitive")
+            or payload.get("redirect_to")
+            or (record["collection"] == "entities" and subjects is not None and key not in subjects)
+            or (
+                record["collection"] in ("entities", "claim_surfaces")
+                and (
+                    payload.get("lifecycle") != "active"
+                    or ("source_tier" in payload and payload["source_tier"] not in CONFIRMING_TIERS)
+                )
+            )
+            or str(payload.get("uri", "")).casefold().startswith("tedd-source")
+            or payload.get("lifecycle") in ("redacted", "tombstoned", "redirected")
+        ):
+            raise V4CLIError("The schedule is unavailable in this scope", code="scope_denied")
+    return members, graph, before
+
+
+def _plan_fingerprint(
+    capture_store: CaptureStore,
+    request: CaptureRequest,
+    raw_packet: dict[str, object],
+    producer: dict[str, object],
+    edit: v4_schedule.ScheduleChange | None,
+) -> tuple[str, dict[str, object] | None]:
+    """Normalize the source, check the current owner and identify any prior outcome."""
     fingerprint_graph = _object_dict(_legacy().blank_graph(), label="Fingerprint graph")
     fingerprint_graph["_capture_fingerprint_only"] = _legacy()._CAPTURE_FINGERPRINT_ONLY
-    producer: dict[str, object] = {
-        "agent_id": request.envelope.producer_agent_id,
-        "task_id": request.envelope.task_id,
-        "parent_task_id": request.envelope.parent_task_id,
-        "run_id": request.envelope.producer_run_id,
-    }
     # This pass prepares the packet fingerprint. Record-level rules run later,
     # when the graph slice and the records being saved are available.
     try:
@@ -1208,6 +1262,17 @@ def _execute_capture(
     ).get("fingerprint")
     if not isinstance(preliminary_fingerprint, str) or not preliminary_fingerprint:
         raise ValueError("Capture fingerprint must be a nonempty string")
+    if edit:
+        cleaned, redactions = _legacy().scrub_value(raw_packet["source"])
+        if (
+            redactions
+            or cleaned != raw_packet["source"]
+            or fingerprint_result.get("policy_adjustments")
+        ):
+            raise V4CLIError("Review the schedule evidence again", code="review_required")
+        preliminary_fingerprint = edit.fingerprint(
+            preliminary_fingerprint, request.consumer_id, _storage().stable_hash
+        )
     expected = request.expected_fingerprint
     if expected and expected != preliminary_fingerprint:
         raise _storage().PlanTokenError("Capture fingerprint does not match the reviewed dry run")
@@ -1223,67 +1288,120 @@ def _execute_capture(
                 "policy_adjustments": fingerprint_result.get("policy_adjustments", []),
             }
         )
-        return duplicate
-    graph, before, identities = _build_capture_slice(capture_store, raw_packet)
-    result = _object_dict(
-        _legacy().capture_packet(
-            graph,
-            raw_packet,
-            authority_ceiling=request.authority_ceiling,
-            allow_replace=request.allow_replace,
-            allow_redirect=request.allow_redirect,
-            producer=producer,
-            based_on_watermark=request.envelope.based_on_watermark,
-            discovery_kind=request.envelope.discovery_kind,
-        ),
-        label="Capture result",
-    )
-    fingerprint_value = result.get("fingerprint")
-    if not isinstance(fingerprint_value, str) or not fingerprint_value:
-        raise ValueError("Capture result fingerprint must be a nonempty string")
-    fingerprint = fingerprint_value
-    if fingerprint != preliminary_fingerprint:
-        raise ValueError("Capture fingerprint changed between planning phases")
-    changes = _changed_records(graph, before, identities)
-    _validate_changed_preferences(graph, changes)
-    _note_missing_checkpoint(result, changes, before)
+    return preliminary_fingerprint, duplicate
+
+
+def _execute_capture(
+    store: object,
+    request: CaptureRequest,
+) -> dict[str, object]:
+    """Execute the ``knowledge_graph_v4_cli.CaptureHandler`` contract."""
+    if not isinstance(store, _dependencies().store_type):
+        raise TypeError("Capture handler requires an open KnowledgeGraphV4 store")
+    capture_store = cast(CaptureStore, store)
+    if request.handoff_prompt_id is not None:
+        validate_prompt_id(request.handoff_prompt_id)
+    _require_capture_context(capture_store, request)
+    raw_packet = _validated_packet(request)
+    edit = v4_schedule.decode(raw_packet, request, _legacy().SAFE_RECORD_ID)
+    # The reserved archive scheme needs exact current authorization even on an
+    # idempotent replay. Ordinary sources do not open configuration or archives.
+    source = raw_packet.get("source")
+    source_uri = source.get("uri") if isinstance(source, dict) else None
+    archived_source = isinstance(source_uri, str) and _legacy().normalize_space(
+        source_uri
+    ).casefold().startswith("tedd-source")
     if archived_source:
-        _validate_source_binding(store, raw_packet, request, changes=changes)
-    if not changes:
-        raise ValueError("Capture produced no durable record changes")
-    validation = _validate_capture_graph(graph)
-    read_ids = sorted(before)
-    constraints = _constraint_expectations(graph)
-    plan_token = capture_store.create_plan_token(
-        read_ids,
-        fingerprint,
-        constraint_expectations=constraints,
-    )
-    expected_revisions = {record_id: int(item["revision"]) for record_id, item in before.items()}
-    for record_id, expected_revision in request.expected_revisions.items():
-        actual_revision = expected_revisions.get(record_id)
-        if actual_revision != int(expected_revision):
-            raise _storage().ConcurrencyConflict(
-                f"Explicit expected revision for {record_id} differs from the capture read set"
-            )
-    summary = {
-        **result,
-        "status": "would_capture" if request.dry_run else "ready",
-        "base_watermark": capture_store.watermark,
-        "next_watermark": capture_store.watermark + 1,
-        "plan_token": plan_token,
-        "read_set_count": len(read_ids),
-        "constraint_count": len(constraints),
-        "expected_revisions": expected_revisions,
-        "changed_ids": [item["record_id"] for item in changes],
-        "validation": validation,
+        _validate_source_binding(store, raw_packet, request)
+    producer: dict[str, object] = {
+        "agent_id": request.envelope.producer_agent_id,
+        "task_id": request.envelope.task_id,
+        "parent_task_id": request.envelope.parent_task_id,
+        "run_id": request.envelope.producer_run_id,
     }
-    if request.dry_run:
-        # Advisory only: computed after the plan, outside the fingerprint, never on apply.
-        suggestions = capture_suggestions(capture_store.connection, changes)
-        if suggestions["items"]:
-            summary["suggestions"] = suggestions
-        return summary
+    with read_snapshot(capture_store.connection) if edit else nullcontext():
+        if edit:
+            _require_capture_context(capture_store, request)
+            members, graph, before = _editable_snapshot(capture_store, edit, request.consumer_id)
+        preliminary_fingerprint, duplicate = _plan_fingerprint(
+            capture_store, request, raw_packet, producer, edit
+        )
+        if duplicate:
+            return duplicate
+        if edit:
+            identities: dict[tuple[str, str], str] = {}
+        else:
+            graph, before, identities = _build_capture_slice(capture_store, raw_packet)
+        result = _object_dict(
+            _legacy().capture_packet(
+                graph,
+                raw_packet,
+                authority_ceiling=request.authority_ceiling,
+                allow_replace=request.allow_replace,
+                allow_redirect=request.allow_redirect,
+                producer=producer,
+                based_on_watermark=request.envelope.based_on_watermark,
+                discovery_kind=request.envelope.discovery_kind,
+            ),
+            label="Capture result",
+        )
+        fingerprint_value = result.get("fingerprint")
+        if not isinstance(fingerprint_value, str) or not fingerprint_value:
+            raise ValueError("Capture result fingerprint must be a nonempty string")
+        fingerprint = fingerprint_value
+        schedule_check = None
+        if edit:
+            fingerprint = edit.fingerprint(
+                fingerprint_value, request.consumer_id, _storage().stable_hash
+            )
+            result["fingerprint"] = fingerprint
+            schedule_check = _schedule_plan(
+                capture_store, request, edit, graph, before, members, fingerprint, result
+            )
+        if fingerprint != preliminary_fingerprint:
+            raise ValueError("Capture fingerprint changed between planning phases")
+        changes = _changed_records(graph, before, identities)
+        _validate_changed_preferences(graph, changes)
+        _note_missing_checkpoint(result, changes, before)
+        if archived_source:
+            _validate_source_binding(store, raw_packet, request, changes=changes)
+        if not changes:
+            raise ValueError("Capture produced no durable record changes")
+        validation = _validate_capture_graph(graph)
+        read_ids = sorted(before)
+        constraints = _constraint_expectations(graph)
+        plan_token = capture_store.create_plan_token(
+            read_ids,
+            fingerprint,
+            constraint_expectations=constraints,
+        )
+        expected_revisions = {
+            record_id: int(item["revision"]) for record_id, item in before.items()
+        }
+        for record_id, expected_revision in request.expected_revisions.items():
+            actual_revision = expected_revisions.get(record_id)
+            if actual_revision != int(expected_revision):
+                raise _storage().ConcurrencyConflict(
+                    f"Explicit expected revision for {record_id} differs from the capture read set"
+                )
+        summary = {
+            **result,
+            "status": "would_capture" if request.dry_run else "ready",
+            "base_watermark": capture_store.watermark,
+            "next_watermark": capture_store.watermark + 1,
+            "plan_token": plan_token,
+            "read_set_count": len(read_ids),
+            "constraint_count": len(constraints),
+            "expected_revisions": expected_revisions,
+            "changed_ids": [item["record_id"] for item in changes],
+            "validation": validation,
+        }
+        if request.dry_run:
+            # Advisory only: computed after the plan, outside the fingerprint, never on apply.
+            suggestions = capture_suggestions(capture_store.connection, changes)
+            if suggestions["items"]:
+                summary["suggestions"] = suggestions
+            return summary
     if not request.plan_token:
         raise _storage().PlanTokenError(
             "v4 capture apply requires --expect-plan-token from the reviewed dry run"
@@ -1313,6 +1431,8 @@ def _execute_capture(
         mutation_details["handoff_prompt_id"] = request.handoff_prompt_id
     if isinstance(result.get("coverage"), Mapping):
         mutation_details["coverage"] = result["coverage"]
+    if edit:
+        mutation_details["schedule_change"] = {"action": edit.action, "target_id": edit.target_id}
     if archived_source:
         _validate_source_binding(store, raw_packet, request, changes=changes)
     reserve = _dependencies().source_commit_reservation
@@ -1340,8 +1460,19 @@ def _execute_capture(
                 )
             )
             if archived_source
-            else None,
+            else schedule_check,
         )
+    if edit and applied.get("status") == "duplicate":
+        # The winner's receipt is authoritative. Discard this caller's stale preview.
+        return {
+            "status": "duplicate",
+            "mutation_id": applied["mutation_id"],
+            "fingerprint": fingerprint,
+            "watermark": applied["watermark"],
+            "redactions": 0,
+            "policy_adjustments": [],
+            "changed_ids": [],
+        }
     return {
         **summary,
         **applied,
