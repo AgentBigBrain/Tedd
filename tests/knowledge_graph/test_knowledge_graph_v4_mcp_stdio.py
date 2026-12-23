@@ -175,6 +175,8 @@ class McpStdioTests(unittest.TestCase):
             ("query", "X" * 2001),
             ("query", None),
             ("query", False),
+            ("facet", "state"),
+            ("facet", None),
             ("limit", True),
             ("limit", 101),
             ("limit", 0),
@@ -212,7 +214,7 @@ class McpStdioTests(unittest.TestCase):
             "task_id": "task",
             "query": "logo approved",
         }
-        expected = {None: "auto", "auto": "auto", "all": "all", "any": "any"}
+        expected = {None: "auto", "auto": "auto", "all": "all", "any": "any", "subject": "subject"}
         for supplied, mode in expected.items():
             with self.subTest(match=supplied):
                 sent = dict(arguments) if supplied is None else {**arguments, "match": supplied}

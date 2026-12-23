@@ -56,6 +56,8 @@ class McpSubprocessTests(unittest.TestCase):
             set_private_path_mode(root, 0o700)
             store_path = root / "graph.sqlite3"
             with v4.create_store(store_path) as store:
+                client = change("person", name="Maya")
+                client["payload"].update(aliases=["Mimi"], source_tier="explicit_user_statement")
                 sensitive = change("sensitive", name=question)
                 sensitive["payload"]["sensitive"] = True
                 applied(
@@ -65,13 +67,14 @@ class McpSubprocessTests(unittest.TestCase):
                         change("proposal", name="Harborstudio logo proposal cobalt"),
                         change("foreign", name=question),
                         sensitive,
+                        client,
                     ],
                     fingerprint="partial-search-subprocess",
                 )
                 store.register_consumer("reader", agent_id="agent", task_id="task")
                 store.subscribe(
                     "reader",
-                    {"record_ids": ["approval", "proposal", "sensitive"]},
+                    {"record_ids": ["approval", "proposal", "sensitive", "person"]},
                     subscription_id="scope",
                 )
                 config = root / "config.json"
@@ -85,6 +88,9 @@ class McpSubprocessTests(unittest.TestCase):
                     "default_partial": {"query": question},
                     "strict_opt_out": {"query": question, "match": "all"},
                     "strict_match": {"query": "logo approved"},
+                    "person": {"query": "Mimi", "match": "subject"},
+                    "no_fact": {"query": "Mimi", "match": "subject", "facet": "state"},
+                    "tiny": {"query": "Mimi", "match": "subject", "max_chars": 2},
                     "bounded_partial": {"query": question, "limit": 1},
                 }
                 requests = [
@@ -127,6 +133,10 @@ class McpSubprocessTests(unittest.TestCase):
                     name: response["result"]["structuredContent"]
                     for name, response in zip(cases, responses[1:], strict=True)
                 }
+                self.assertEqual(["person"], [r["record_id"] for r in results["person"]["results"]])
+                self.assertEqual([], results["no_fact"]["results"])
+                self.assertEqual([], results["tiny"]["results"])
+                self.assertTrue(results["tiny"]["truncated"])
                 partial = results["default_partial"]
                 self.assertEqual(
                     ["approval", "proposal"], [r["record_id"] for r in partial["results"]]

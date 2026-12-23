@@ -582,6 +582,24 @@ class PreferenceRecallTests(PreferenceFixture):
                 "consumer_beta", {"entity_ids": ["entity_other"]}, subscription_id="prefs_beta"
             )
 
+    def test_subject_lookup_cannot_turn_a_mention_into_another_projects_preference(self):
+        self.seed_preferences()
+        with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
+            store.subscribe(
+                "consumer_alpha",
+                {"entity_ids": ["entity_project"], "collections": ["entities"]},
+                subscription_id="mixed",
+            )
+            self.assertEqual(
+                1, store.search_subscription("mixed", "Other", match="subject")["result_count"]
+            )
+            self.assertEqual(
+                [],
+                store.search_subscription("mixed", "Other", match="subject", facet="other")[
+                    "results"
+                ],
+            )
+
     def context(self, budget=50_000, *, plan=False):
         arguments = [
             "context",

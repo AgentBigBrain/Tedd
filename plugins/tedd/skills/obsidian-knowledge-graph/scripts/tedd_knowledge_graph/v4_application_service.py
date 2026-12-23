@@ -64,7 +64,13 @@ class GraphReadStore(Protocol):
     ) -> Mapping[str, object]: ...
 
     def search_subscription(
-        self, subscription_id: str, query: str, *, limit: int = 10, match: str = "all"
+        self,
+        subscription_id: str,
+        query: str,
+        *,
+        limit: int = 10,
+        match: str = "all",
+        facet: str | None = None,
     ) -> Mapping[str, object]: ...
 
     def mutation_feed(
@@ -200,7 +206,9 @@ class GraphReadDependencies:
     For every read the service calls ``load_config``, ``resolve_store_path``,
     ``validate_store_path``, ``detect_store``, ``load_plan_key`` and ``open_store``
     in that order; ``inspect_store`` is used only by the brain status read.
-    ``sanitize`` is applied to each payload before it is returned.
+    ``sanitize`` is applied to each payload before it is returned. Set
+    ``independent_records`` only if sanitizing each context record is independent
+    of the rest of the list and of the other sections, and vice versa.
     ``classify_error`` turns an unexpected exception into a category and public
     message. When it is ``None`` the service maps ``OSError`` to
     ``unavailable_capability``, ``ValueError`` to ``invalid_request`` and anything
@@ -219,6 +227,7 @@ class GraphReadDependencies:
     limits: GraphReadLimits = GraphReadLimits()
     classify_error: ErrorClassifier | None = None
     authority_mode: ReadAuthorityMode = ReadAuthorityMode.EXACT_SESSION
+    independent_records: bool = False
 
 
 def _public_store_health(assessment: Mapping[str, object]) -> JsonObject:
@@ -424,13 +433,36 @@ class GraphReadService:
 
         return self._execute("loops_review", operation)
 
+    def _split_subject_labels(self, sheet: JsonObject) -> tuple[JsonObject, dict[int, JsonValue]]:
+        """Keep label groups indexed by their position in the ordered fact prefix."""
+        plain: list[JsonValue] = []
+        labels: dict[int, JsonValue] = {}
+        for index, raw in enumerate(self._json_list(sheet["items"])):
+            item = self._json_object(raw)
+            if "subject_labels" in item:
+                labels[index] = item.pop("subject_labels")
+            plain.append(item)
+        return {**sheet, "items": plain}, labels
+
+    def _context_read_set(self, sections: _ContextSections) -> list[str]:
+        """Include each displayed item's own identity and any entities supplying names."""
+        ids = [str(self._json_object(item)["record_id"]) for item in sections.records]
+        for section in (sections.current_state, sections.overdue, sections.preferences):
+            ids.extend(
+                str(self._json_object(item)["id"]) for item in self._json_list(section["items"])
+            )
+        for item in self._json_list(sections.current_state["items"]):
+            labels = self._json_list(self._json_object(item).get("subject_labels", []))
+            ids.extend(str(self._json_object(label)["id"]) for label in labels)
+        return ids
+
     def _subscription_context_disclosure(
         self, store: GraphReadStore, payload: JsonObject, request: RecallContextRequest
     ) -> JsonObject:
         """Fit one context inside the caller's budget, most durable sections first.
 
         The waiting counts and a bounded current-state sheet are reserved before
-        recent records.  Overdue details and stated preferences use what remains.
+        recent records.  Overdue details, preferences and then optional names use what remains.
         """
 
         fingerprint = request.plan_fingerprint
@@ -439,9 +471,10 @@ class GraphReadService:
             if not fingerprint or len(fingerprint) > 256:
                 self._raise(GraphReadErrorCategory.INVALID_REQUEST, "plan fingerprint is invalid")
         exhausted: JsonObject = {"truncated": True, "omitted": True, "reason": "budget_exhausted"}
+        sheet, labels = self._split_subject_labels(self._json_object(payload["current_state"]))
         full = _ContextSections(
             records=self._json_list(payload.get("records")),
-            current_state=self._json_object(payload["current_state"]),
+            current_state=sheet,
             waiting=self._json_object(payload["waiting"]),
             overdue=self._json_object(payload["overdue"]),
             preferences=self._json_object(payload["preferences"]),
@@ -460,6 +493,8 @@ class GraphReadService:
                 "omitted": False,
             }
 
+        filtered: list[JsonValue] | None = None
+
         def disclose(sections: _ContextSections) -> JsonObject:
             """Return the sanitized context payload for one choice of sections.
 
@@ -467,8 +502,8 @@ class GraphReadService:
             ``char_count`` and ``truncated`` are rewritten to describe the included
             records. When the request carries a plan fingerprint, ``plan_token`` is
             signed over the included records and the included items of the
-            current-state, overdue and preference sections. The sanitizer runs on
-            this newly built value, not on an earlier disclosure.
+            current-state, overdue and preference sections, including the entities
+            supplying displayed names. Sanitize each trial from the original values.
             """
             candidate = {
                 **payload,
@@ -493,18 +528,17 @@ class GraphReadService:
                 )
                 candidate["truncated"] = True
             if fingerprint is not None:
-                record_ids = [
-                    str(self._json_object(item)["record_id"]) for item in sections.records
-                ]
-                for section in (sections.current_state, sections.overdue, sections.preferences):
-                    record_ids.extend(
-                        str(self._json_object(item)["id"])
-                        for item in self._json_list(section["items"])
-                    )
                 candidate["plan_token"] = store.create_plan_token(
-                    record_ids, fingerprint=fingerprint
+                    self._context_read_set(sections), fingerprint=fingerprint
                 )
-            # Always start from canonical values, never re-sanitize a disclosure.
+            # During sizing, only the prefix length varies. Reuse the records that
+            # already passed this request's filter, keeping every section at its
+            # original depth. The final reply passes through the full policy below.
+            if filtered is not None:
+                candidate["records"] = []
+                trial = self._json_object(self._dependencies.sanitize(candidate))
+                trial["records"] = filtered[: len(sections.records)]
+                return trial
             return self._json_object(self._dependencies.sanitize(candidate))
 
         def size(value: JsonValue) -> int:
@@ -524,6 +558,7 @@ class GraphReadService:
                 chosen, safe = trial, candidate
             return chosen, safe
 
+        sheet_budget = min(CURRENT_STATE_CHARS, request.max_chars // CURRENT_STATE_BUDGET_DIVISOR)
         chosen = _ContextSections(
             records=[],
             current_state=withheld(full.current_state),
@@ -540,15 +575,17 @@ class GraphReadService:
         candidate = disclose(counted)
         if size(candidate) <= request.max_chars:
             chosen, safe = counted, candidate
-        chosen, safe = fill(
-            chosen,
-            safe,
-            "current_state",
-            min(CURRENT_STATE_CHARS, request.max_chars // CURRENT_STATE_BUDGET_DIVISOR),
-        )
+        chosen, safe = fill(chosen, safe, "current_state", sheet_budget)
         records = full.records
         while records:
             candidate = disclose(replace(chosen, records=records))
+            if (
+                records is full.records
+                and labels
+                and fingerprint is None
+                and self._dependencies.independent_records
+            ):
+                filtered = self._json_list(candidate["records"])
             if size(candidate) <= request.max_chars:
                 chosen, safe = replace(chosen, records=records), candidate
                 break
@@ -558,6 +595,28 @@ class GraphReadService:
             records = records[:count]
         chosen, safe = fill(chosen, safe, "overdue", OVERDUE_CHARS)
         chosen, safe = fill(chosen, safe, "preferences", PREFERENCE_CHARS)
+        # Names are useful only if they do not evict a fact, reminder or instruction.
+        for index, names in labels.items():
+            items = list(self._json_list(chosen.current_state["items"]))
+            if index >= len(items):
+                break
+            items[index] = {**self._json_object(items[index]), "subject_labels": names}
+            trial = replace(chosen, current_state={**chosen.current_state, "items": items})
+            candidate = disclose(trial)
+            if (
+                size(candidate["current_state"]) <= sheet_budget
+                and size(candidate) <= request.max_chars
+            ):
+                chosen, safe = trial, candidate
+        if filtered is not None and safe["records"] is not filtered:
+            filtered = None
+            complete = disclose(chosen)
+            if complete != safe or size(complete) > request.max_chars:
+                self._raise(
+                    GraphReadErrorCategory.INTERNAL_ERROR,
+                    "Context redaction changed during fitting",
+                )
+            return complete
         return safe
 
     def review_queue(self, request: ReviewQueueRequest) -> GraphReadResult:
@@ -650,8 +709,9 @@ class GraphReadService:
                 ``max_query_chars``; when ``limit`` is not a positive integer or is
                 above 100 or ``max_page_size``; when ``max_chars`` is not an integer
                 from 2 to ``max_context_chars``; or when ``match`` is not ``all``,
-                ``any`` or ``auto``. Other scope failures, ownership failures and
-                backend failures are raised as the helpers classify them.
+                ``any``, ``auto`` or ``subject``. Only subject lookup accepts a facet.
+                Other scope failures, ownership failures and backend failures are
+                raised as the helpers classify them.
         """
         self._validate_scope(request.session, request.scope)
         if request.scope.kind is not ReadScopeKind.SUBSCRIPTION:
@@ -667,14 +727,26 @@ class GraphReadService:
         if limit > 100:
             self._raise(GraphReadErrorCategory.INVALID_REQUEST, "search limit is too large")
         max_chars = self._search_char_budget(request.max_chars)
-        if request.match not in {"all", "any", "auto"}:
+        if request.match not in ("all", "any", "auto", "subject"):
             self._raise(GraphReadErrorCategory.INVALID_REQUEST, "search match is invalid")
+
+        if request.facet is not None and (
+            request.match != "subject"
+            or not isinstance(request.facet, str)
+            or not request.facet.strip()
+            or len(request.facet) > 512
+        ):
+            self._raise(GraphReadErrorCategory.INVALID_REQUEST, "search facet is invalid")
 
         def operation(store: GraphReadStore, _path: Path) -> JsonObject:
             self._validate_subscription_owner(store, subscription_id, request.session)
             return self._json_object(
                 store.search_subscription(
-                    subscription_id, request.query, limit=limit, match=request.match
+                    subscription_id,
+                    request.query,
+                    limit=limit,
+                    match=request.match,
+                    facet=request.facet,
                 )
             )
 

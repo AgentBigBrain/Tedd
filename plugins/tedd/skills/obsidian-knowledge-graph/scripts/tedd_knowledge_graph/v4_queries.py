@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import AbstractSet, Protocol, TypeAlias, TypedDict, cast
 
-from .v4_claim_dates import VISIBLE_PREFERENCE_SUBJECT, instant
+from .v4_claim_dates import CONFIRMING_TIERS, VISIBLE_PREFERENCE_SUBJECT, instant
 from .v4_search_terms import MAX_SCOPED_SEARCH_CHARS, compile_query
 
 JsonScalar: TypeAlias = None | bool | int | float | str
@@ -117,12 +117,13 @@ class ScopedRecordSnapshot(RecordSnapshot, total=False):
     """A scoped match; partial matches name the query terms they contain."""
 
     matched_terms: list[str]
+    matched_subject: dict[str, JsonValue]
 
 
 class ScopedSearchResult(_SearchWarnings):
     """Result of a search limited to the records one subscription may read.
 
-    ``match_mode`` is ``all_terms`` or ``any_terms`` and names the pass that
+    ``match_mode`` names the literal, partial or exact subject pass that
     produced ``results``. ``considered_terms`` lists the query terms that pass
     used, with a trailing star on prefixes. ``truncated`` is true when more
     eligible matches exist than the limit allowed.
@@ -721,7 +722,7 @@ def semantic_key_owner(
     return str(row[0]) if row else None
 
 
-SCOPED_MATCH_MODES = ("all", "any", "auto")
+SCOPED_MATCH_MODES = ("all", "any", "auto", "subject")
 
 # Function words dropped only when ranking partial matches. An all-terms search
 # still requires every literal word, so this list never widens a strict match.
@@ -783,6 +784,113 @@ def _index_warnings(connection: sqlite3.Connection) -> _SearchWarnings:
     return {}
 
 
+# r and p are the current entity and payload. A stronger old statement can
+# raise the entity tier without ever confirming the current display name.
+DISPLAY_NAME_TIER = """(
+    SELECT json_extract(prior.payload_json,'$.source_tier')
+    FROM record_revision_headers h0 JOIN record_revision_payloads prior
+      ON prior.record_id=h0.record_id AND prior.revision=h0.revision
+    WHERE h0.record_id=r.record_id AND h0.watermark=(
+        SELECT min(label.first_watermark) FROM entity_aliases label
+        WHERE label.entity_id=r.record_id
+          AND label.label_norm=tedd_normalize_key(json_extract(p.payload_json,'$.name')))
+)"""
+
+
+def _search_subject(
+    connection: sqlite3.Connection,
+    label: str,
+    facet: str | None,
+    eligible: str,
+    parameters: Sequence[object],
+    limit: int,
+    records_loader: RecordsLoader,
+    normalize: Callable[[object], str],
+) -> tuple[list[ScopedRecordSnapshot], int, str]:
+    """Resolve one readable current label before looking for a fact about that subject.
+
+    Keep the two eligibility checks in the caller's snapshot. Registry entries
+    outlive a rename. Ignore stale spellings and never follow a redirect. A
+    mention in a record, including an indexed nickname, cannot establish its subject.
+    """
+    people = connection.execute(
+        f"""
+        SELECT r.record_id,r.current_revision,r.source_tier,min(a.first_watermark) AS introduced,
+               json_extract(p.payload_json,'$.name') AS name, {DISPLAY_NAME_TIER} AS name_tier
+        FROM entity_aliases a JOIN records r ON r.record_id=a.entity_id
+        {eligible}
+          AND r.collection='entities' AND r.lifecycle='active'
+          AND a.label_norm=?
+          AND json_extract(p.payload_json,'$.redirect_to') IS NULL
+          AND (tedd_normalize_key(json_extract(p.payload_json,'$.name'))=a.label_norm
+            OR EXISTS (SELECT 1 FROM json_each(p.payload_json,'$.aliases') alias
+                       WHERE alias.type='text' AND tedd_normalize_key(alias.value)=a.label_norm))
+        GROUP BY r.record_id LIMIT 2""",
+        (*parameters, normalize(label)),
+    ).fetchall()
+    if len(people) != 1:
+        return [], 0, "ambiguous_subject" if people else "subject"
+    person = people[0]
+    key = str(person["record_id"])
+    # Check current membership in the payload but count the earliest use
+    # across both spellings of the role. A rename may turn a name into an alias.
+    origin = connection.execute(
+        """SELECT json_extract(p.payload_json,'$.source_tier')
+           FROM record_revision_headers h JOIN record_revision_payloads p
+            ON p.record_id=h.record_id AND p.revision=h.revision
+           WHERE h.record_id=? AND h.watermark=?""",
+        (key, person["introduced"]),
+    ).fetchone()
+    if (
+        person["source_tier"] not in CONFIRMING_TIERS
+        or person["name_tier"] not in CONFIRMING_TIERS
+        or not origin
+        or origin[0] not in CONFIRMING_TIERS
+    ):
+        return [], 0, "unconfirmed_subject"
+    if facet is None:
+        ids = [key]
+    else:
+        rows = connection.execute(
+            f"""
+            SELECT r.record_id FROM records r
+            {eligible}
+              AND r.collection='claims'
+              AND json_extract(p.payload_json,'$.family')<>'preference'
+              AND r.record_id IN (
+                SELECT fact.record_id FROM revision_refs subject
+                JOIN records surface ON surface.record_id=subject.record_id
+                  AND surface.current_revision=subject.revision
+                JOIN record_revision_payloads sp ON sp.record_id=surface.record_id
+                  AND sp.revision=surface.current_revision
+                JOIN revision_refs fact ON fact.target_record_id=surface.record_id
+                JOIN records current ON current.record_id=fact.record_id
+                  AND current.current_revision=fact.revision
+                JOIN record_revision_payloads cp ON cp.record_id=fact.record_id AND cp.revision=fact.revision
+                WHERE subject.target_record_id=? AND subject.ref_kind='subject'
+                  AND surface.collection='claim_surfaces' AND surface.sensitive=0
+                  AND surface.lifecycle='active' AND fact.ref_kind='surface'
+                  AND json_extract(cp.payload_json,'$.surface_ref')=surface.record_id
+                  AND EXISTS (SELECT 1 FROM json_each(sp.payload_json,'$.subject_refs') s
+                              WHERE s.value=subject.target_record_id))
+              AND tedd_normalize_key(json_extract(p.payload_json,'$.key'))=?
+              AND tedd_claim_period(r.lifecycle,json_extract(p.payload_json,'$.active'),r.source_tier,
+                  json_extract(p.payload_json,'$.valid_from'),json_extract(p.payload_json,'$.valid_to'))='effective'
+            ORDER BY r.last_watermark DESC, r.record_id LIMIT ?""",
+            (*parameters, key, normalize(facet), limit + 1),
+        )
+        ids = [str(row[0]) for row in rows]
+    records = [cast(ScopedRecordSnapshot, row) for row in records_loader(ids[:limit])]
+    for item in records:
+        item["matched_subject"] = {
+            "record_id": key,
+            "revision": int(person["current_revision"]),
+            "name": person["name"],
+            "basis": "name" if normalize(person["name"]) == normalize(label) else "alias",
+        }
+    return records, len(ids), "subject"
+
+
 def search_scoped(
     connection: sqlite3.Connection,
     subscription_id: str,
@@ -792,12 +900,14 @@ def search_scoped(
     *,
     limit: int = 10,
     match: str = "all",
+    facet: str | None = None,
     collection_scope: bool = False,
     records_loader: RecordsLoader,
     watermark_loader: Callable[[], int],
     dependencies: QueryDependencies,
 ) -> ScopedSearchResult:
-    """Literal and explicit prefix matches within a resolved subscription scope.
+    """Search within a resolved subscription scope. Subject mode uses an exact label
+    and optionally an exact effective fact key, independently of full-text matching.
 
     ``all`` requires every term. ``any`` ranks records that contain at least one
     meaningful term. ``auto`` returns the all-terms result and ranks partial
@@ -809,7 +919,11 @@ def search_scoped(
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
         raise ValueError("Search limit must be between 1 and 100")
     if match not in SCOPED_MATCH_MODES:
-        raise ValueError("Search match must be all, any or auto")
+        raise ValueError("Search match must be all, any, auto or subject")
+    if facet is not None and (
+        match != "subject" or not isinstance(facet, str) or not facet.strip() or len(facet) > 512
+    ):
+        raise ValueError("Invalid search facet")
     query = dependencies.normalize_space(query)
     current = """
         JOIN record_revision_headers h
@@ -821,19 +935,6 @@ def search_scoped(
         WHERE ({predicate}) AND r.sensitive=0
           AND COALESCE(r.lifecycle,'') NOT IN ('redacted','tombstoned')
     """
-
-    expressions = dict(
-        compile_query(
-            connection,
-            query,
-            dependencies.normalize_key,
-            current + eligible,
-            parameters,
-            scoped=True,
-            collection_scope=collection_scope,
-        )
-    )
-    terms = list(expressions)
 
     def result(
         records: list[ScopedRecordSnapshot], found: int, mode: str, considered: Sequence[str]
@@ -849,6 +950,32 @@ def search_scoped(
             "considered_terms": [_display_term(term) for term in considered],
             **_index_warnings(connection),
         }
+
+    if match == "subject":
+        items, found, mode = _search_subject(
+            connection,
+            query,
+            facet,
+            current + eligible,
+            parameters,
+            limit,
+            records_loader,
+            dependencies.normalize_key,
+        )
+        return result(items, found, mode, [])
+
+    expressions = dict(
+        compile_query(
+            connection,
+            query,
+            dependencies.normalize_key,
+            current + eligible,
+            parameters,
+            scoped=True,
+            collection_scope=collection_scope,
+        )
+    )
+    terms = list(expressions)
 
     if match != "any":
         # Do not use corpus-wide BM25 here: unrelated records must not affect the

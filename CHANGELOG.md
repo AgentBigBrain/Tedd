@@ -9,6 +9,12 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Use an exact name or nickname to find an authorized subject and their
+  earlier facts in `search_memory`<!-- mcp:graph -->. Shared names need
+  clarification. Literal searches and the stored index are unchanged.
+- Show permitted display names next to current facts when space remains
+  after other evidence. Recheck a signed preview if a shown name changes.
+
 - Preview, postpone, cancel, or undo one pending instruction or reported
   plan on a v4 graph. Keep earlier evidence, independent expiry dates,
   later scheduled changes, and the original revisions.

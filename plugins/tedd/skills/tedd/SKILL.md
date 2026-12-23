@@ -80,6 +80,11 @@ for values that apply at the time of recall. Check for evidence of completion
 before treating a planned event as history. Only the operator's own answer accepts,
 rejects, drops, reschedules or hands off a waiting item.
 
+Keep each fact with its subject ID and any displayed name. For a later
+nickname, use [subject search](../obsidian-knowledge-graph/references/recall.md#on-demand-mcp-search)
+if offered in the same scope. Clarify an ambiguous identity before relying
+on a match.
+
 For dated preferences, follow the graph skill's
 [task-override and standing-update rule](../obsidian-knowledge-graph/references/recall.md#stated-preferences).
 Keep conditions, dates, and unresolved conflicts visible. Check recent records

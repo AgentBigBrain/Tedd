@@ -98,6 +98,7 @@ def _configured_service(config_path: Path | None) -> GraphReadService:
             load_plan_key=lambda _config, _path: None,
             open_store=open_store,
             sanitize=sanitize,
+            independent_records=True,
             limits=GraphReadLimits(),
             classify_error=lambda error: classify_graph_backend_error(error, storage),
         )

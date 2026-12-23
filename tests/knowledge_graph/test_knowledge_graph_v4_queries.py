@@ -682,6 +682,181 @@ class V4QueryConsistencyTests(V4TestCase):
                     result = store.search_subscription(scope, "logo")
                     self.assertEqual(expected, [r["record_id"] for r in result["results"]])
 
+    def test_subject_uses_current_labels_and_the_fact_subject_before_limiting(self) -> None:
+        with self.create_store() as store:
+            self._create_current_claim(store)
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            for scope, ids in {
+                "both": ["claim_one", "entity_subject"],
+                "claim": ["claim_one"],
+                "person": ["entity_subject"],
+            }.items():
+                store.subscribe("reader", {"record_ids": ids}, subscription_id=scope)
+            alias = change("entity_subject", name="Maya")
+            alias["payload"].update(aliases=["Mimí"], source_tier="explicit_user_statement")
+            applied(store, [alias], fingerprint="renamed", expected_revisions={"entity_subject": 1})
+            self.assertEqual([], store.search_subscription("both", "Mimí state")["results"])
+            person = store.search_subscription("person", "mIMI\u0301", match="subject")
+            self.assertEqual(["entity_subject"], [r["record_id"] for r in person["results"]])
+            for scope, name, facet in (
+                ("person", "Mimí", "state"),
+                ("claim", "Mimí", "state"),
+                ("both", "Mimi", "state"),
+                ("both", "Mimí", "state unknown"),
+                ("both", "Mim", "state"),
+            ):
+                with self.subTest(scope=scope, name=name, facet=facet):
+                    self.assertEqual(
+                        [],
+                        store.search_subscription(scope, name, match="subject", facet=facet)[
+                            "results"
+                        ],
+                    )
+            actual = store.search_subscription(
+                "both", "Mimí", match="subject", facet="state", limit=1
+            )
+            self.assertEqual("subject", actual["match_mode"])
+            self.assertEqual([], actual["considered_terms"])
+            [fact] = actual["results"]
+            self.assertEqual("claim_one", fact["record_id"])
+            self.assertEqual(
+                {"record_id": "entity_subject", "revision": 2, "name": "Maya", "basis": "alias"},
+                fact["matched_subject"],
+            )
+            for args in (
+                {"match": "auto", "facet": "state"},
+                {"match": "subject", "facet": " "},
+                {"match": "subject", "facet": "x" * 513},
+            ):
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    store.search_subscription("both", "Mimí", **args)
+            # The old name is still an alias, but its first evidence has no tier.
+            self.assertEqual(
+                "unconfirmed_subject",
+                store.search_subscription("both", "Subject", match="subject")["match_mode"],
+            )
+            self.assertEqual("rebuilt", v4_cli._reindex_store(store)["status"])
+            self.assertEqual(
+                actual,
+                store.search_subscription("both", "Mimí", match="subject", facet="state", limit=1),
+            )
+            backup = self.root / "earlier.sqlite3"
+            store.backup(backup)
+            with v4.open_store(backup, readonly=True) as prior:
+                self.assertEqual(
+                    actual,
+                    prior.search_subscription(
+                        "both", "Mimí", match="subject", facet="state", limit=1
+                    ),
+                )
+            alias["payload"]["aliases"] = []
+            applied(store, [alias], fingerprint="removed", expected_revisions={"entity_subject": 2})
+            for label in ("Subject", "Mimí"):
+                self.assertEqual(
+                    [], store.search_subscription("both", label, match="subject")["results"]
+                )
+
+    def test_a_strong_claim_cannot_confirm_an_inferred_nickname(self) -> None:
+        with self.create_store() as store:
+            self._create_current_claim(store)
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"all": True}, subscription_id="scope")
+            item = change("entity_subject", name="Subject")
+            item["payload"]["aliases"] = ["Mimi"]
+            for revision, tier in enumerate(("assistant_inference", "explicit_user_statement"), 1):
+                item["payload"]["name"] = "May" if revision == 1 else "Maya"
+                item["payload"]["source_tier"] = tier
+                applied(
+                    store, [item], fingerprint=tier, expected_revisions={"entity_subject": revision}
+                )
+                result = store.search_subscription("scope", "Mimi", match="subject", facet="state")
+                self.assertEqual(
+                    ("unconfirmed_subject", []), (result["match_mode"], result["results"])
+                )
+            # The inferred primary name became an alias in the stronger rename.
+            self.assertEqual(
+                "unconfirmed_subject",
+                store.search_subscription("scope", "May", match="subject", facet="state")[
+                    "match_mode"
+                ],
+            )
+
+    def test_subject_ties_never_select_the_first_visible_match(self) -> None:
+        with self.create_store() as store:
+            people = [
+                change(key, name=key) for key in ("a_hidden", "b_private", "c_maya", "d_maya")
+            ]
+            for person in people:
+                person["payload"].update(aliases=["Mimi"], source_tier="explicit_user_statement")
+            people[1]["payload"]["sensitive"] = True
+            applied(store, people, fingerprint="twins")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            for scope, ids in {"two": ["c_maya", "d_maya"], "one": ["b_private", "c_maya"]}.items():
+                store.subscribe("reader", {"record_ids": ids}, subscription_id=scope)
+            alone = store.search_subscription("one", "Mimi", match="subject", limit=1)
+            self.assertEqual(["c_maya"], [r["record_id"] for r in alone["results"]])
+            tied = store.search_subscription("two", "Mimi", match="subject", limit=1)
+            self.assertEqual(
+                ("ambiguous_subject", [], False),
+                (tied["match_mode"], tied["results"], tied["truncated"]),
+            )
+            self.assertTrue(store.validate(full=True)["valid"])
+
+    def test_subject_never_follows_redirects_or_treats_index_text_as_identity(self) -> None:
+        with self.create_store() as store:
+            self._create_current_claim(store)
+            item = change("entity_subject", name="Maya")
+            item["payload"].update(aliases=["Mimi"], source_tier="explicit_user_statement")
+            applied(
+                store,
+                [change("target"), change("reason", collection="sources"), item],
+                fingerprint="alias",
+                expected_revisions={"entity_subject": 1},
+            )
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe(
+                "reader", {"record_ids": ["entity_subject", "claim_one"]}, subscription_id="scope"
+            )
+            store.subscribe("reader", {"record_ids": ["claim_one"]}, subscription_id="limited")
+            # Reproduce material recorded with an early alias by the semantic writer.
+            prior = store.get_record("claim_one")
+            applied(
+                store,
+                [
+                    {
+                        "record_id": "claim_one",
+                        "collection": "claims",
+                        "payload": prior["payload"],
+                        "search_text": "Mimi state",
+                        "semantic_keys": [current_claim_key("surface_one")],
+                    }
+                ],
+                fingerprint="early",
+                expected_revisions={"claim_one": 1},
+            )
+            self.assertEqual(1, store.search_subscription("limited", "Mimi state")["result_count"])
+            self.assertEqual(
+                [],
+                store.search_subscription("limited", "Mimi", match="subject", facet="state")[
+                    "results"
+                ],
+            )
+            self.assertEqual(
+                1,
+                store.search_subscription("scope", "Mimi", match="subject", facet="state")[
+                    "result_count"
+                ],
+            )
+            item["payload"].update(
+                lifecycle="redirected", redirect_to="target", redirect_source_ref="reason"
+            )
+            applied(store, [item], fingerprint="redirect", expected_revisions={"entity_subject": 2})
+            for facet in (None, "state"):
+                result = store.search_subscription("scope", "Mimi", match="subject", facet=facet)
+                self.assertEqual([], result["results"])
+                self.assertNotIn("target", str(result))
+            self.assertTrue(store.validate(full=True)["valid"])
+
     def test_subscription_search_literal_terms_unicode_caps_and_stable_order(self) -> None:
         with self.create_store() as store:
             applied(store, [change("first", name="Café logo approved")], fingerprint="first")

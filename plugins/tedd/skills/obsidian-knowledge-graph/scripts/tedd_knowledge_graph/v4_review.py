@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from typing import TypeAlias, TypedDict, cast
 
 from .v4_claim_dates import CONFIRMING_TIERS, instant
-from .v4_queries import ACCEPTED_COMMITMENT
+from .v4_queries import ACCEPTED_COMMITMENT, DISPLAY_NAME_TIER
 from .v4_review_answers import StoredRecord
 
 JsonScalar: TypeAlias = None | bool | int | float | str
@@ -53,7 +53,11 @@ _PROPOSAL_AGE = (
 )
 
 
-class CurrentClaim(TypedDict):
+class _SubjectLabels(TypedDict, total=False):
+    subject_labels: list[dict[str, str]]
+
+
+class CurrentClaim(_SubjectLabels):
     """One current claim; stored values keep their saved JSON types."""
 
     id: str
@@ -421,6 +425,46 @@ def _current_claims(
     return items, len(rows) > limit
 
 
+def _label_claims(
+    connection: sqlite3.Connection,
+    items: list[CurrentClaim],
+    predicate: str,
+    parameters: Sequence[object],
+) -> None:
+    """Label only directly readable subjects with a supported current name."""
+    refs: list[list[str]] = []
+    for item in items:
+        subjects = item["subject_refs"]
+        refs.append(
+            [s for s in subjects if isinstance(s, str)] if isinstance(subjects, list) else []
+        )
+    keys = sorted({subject for group in refs for subject in group})
+    if not keys:
+        return
+    rows = connection.execute(
+        f"""
+        SELECT r.record_id,json_extract(p.payload_json,'$.name') AS name, {DISPLAY_NAME_TIER} AS name_tier
+        FROM records r {_CURRENT_JOIN}
+        WHERE ({predicate}) AND r.record_id IN (SELECT value FROM json_each(?))
+          AND r.collection='entities' AND r.sensitive=0 AND r.lifecycle='active'
+          AND json_extract(p.payload_json,'$.redirect_to') IS NULL
+          AND r.source_tier IN (?,?)""",
+        (*parameters, json.dumps(keys), *CONFIRMING_TIERS),
+    )
+    names = {
+        row["record_id"]: row["name"]
+        for row in rows
+        if row["name_tier"] in CONFIRMING_TIERS
+        and isinstance(row["name"], str)
+        and row["name"].strip()
+        and len(row["name"]) <= 128
+    }
+    for item, group in zip(items, refs, strict=True):
+        labels = [{"id": s, "name": names[s]} for s in group if s in names]
+        if labels:
+            item["subject_labels"] = labels
+
+
 def current_state(
     connection: sqlite3.Connection,
     predicate: str,
@@ -436,6 +480,7 @@ def current_state(
     changed. ``last_confirmed_at`` uses the latest dated confirming evidence
     or, when none is available, the claim's ``asserted_at``. At most
     ``CURRENT_STATE_ITEMS`` items are returned. ``truncated`` reports more.
+    Each optional name identifies a subject independently visible in the same scope.
     """
 
     items, truncated = _current_claims(
@@ -447,6 +492,7 @@ def current_state(
         only_subject=None,
         limit=CURRENT_STATE_ITEMS,
     )
+    _label_claims(connection, items, predicate, parameters)
     return {
         "label": CURRENT_STATE_LABEL,
         "items": items,

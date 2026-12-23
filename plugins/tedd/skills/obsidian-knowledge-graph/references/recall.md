@@ -100,6 +100,7 @@ not which claim is more reliable.
 | --- | --- |
 | `id`, `revision` | The claim record and its current revision |
 | `surface_ref`, `subject_refs` | The claim surface and the entities that surface is about |
+| `subject_labels` | Optional list of `id` and `name` pairs for subjects whose current names the task can read independently |
 | `family`, `key`, `value` | The saved claim |
 | `valid_from`, `valid_to` | Inclusive start and exclusive end of the saved assertion |
 | `basis` | `dated_assertion` describes a recorded value. Completion of an event requires separate evidence. |
@@ -118,10 +119,14 @@ It cannot freeze time.
 
 Tedd considers up to 12 eligible claims. The serialized, sanitized section,
 including IDs and dates, must fit within `min(2400, max_chars // 4)`. Even short
-claims can be omitted. This space is reserved before recent records. Read `truncated`, `omitted` and
+claims can be omitted. This space is reserved before recent records. Tedd adds
+display names last, using space left after the other sections fit. A missing
+name tells you nothing about which person the ID represents.
+Read `truncated`, `omitted` and
 `reason: budget_exhausted` together: an omitted section is missing
 information, not evidence that no claim exists. An optional context plan covers
-the disclosed claims. A build that returns no `current_state` section predates
+the disclosed claims and the revisions behind displayed names. Review the
+context again after a rename. A build that returns no `current_state` section predates
 this feature.
 
 ## Waiting work
@@ -356,6 +361,31 @@ The optional `match`<!-- mcp:graph.search_memory --> argument selects this behav
 | `auto` | Records containing every term; partial matches only when there are none. This is the default. |
 | `all` | Records containing every term, or an empty list. |
 | `any` | Partial matching for every query. Records containing more of the considered terms still come first. |
+| `subject` | One permitted entity by exact current name or alias, or its effective claims for one exact fact key. |
+
+For a nickname learned after the original conversation, check that the server
+offers `subject` first. Use the same session and subscription identifiers as
+above. Set `match`<!-- mcp:graph.search_memory --> to `subject` and
+`query`<!-- mcp:graph.search_memory --> to the full label, for example
+`Mimi`. To look up a specific fact, also set
+`facet`<!-- mcp:graph.search_memory --> to its complete key, for example
+`drink`. Case and whitespace can vary. Keep accents. This mode uses exact
+labels and keys without word expansion or partial matching. The fact needs
+to be effective now. Use the separate preferences section for instructions.
+Check for conflicts and truncation before relying on a single returned value.
+Even a limit of one can hide another effective answer. If the difference
+matters, check the current claims and ask when the evidence is inconclusive.
+
+Check `matched_subject` for the ID, revision, current name and whether the
+name or an alias matched. Confirm it is the person you meant. If two readable
+people share a label, `ambiguous_subject` returns no records even with a
+limit of one. If the current entity or the first record of the label lacks
+confirming evidence, `unconfirmed_subject` withholds the match. Confirm
+the identity independently when it matters. An empty result may mean
+the person, fact or spelling is unavailable in this scope. Do not expand
+the subscription. Ordinary text searches can still match words copied to
+an older index when a claim was saved. Those words alone cannot identify
+the person.
 
 Check that the connected `search_memory`<!-- mcp:graph --> tool lists `match`<!-- mcp:graph.search_memory --> before relying on
 partial matches or sending the argument. A build without it requires every term,
