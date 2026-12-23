@@ -270,6 +270,13 @@ Setup itself never saves graph records. You then approve the project's updated
 memory settings. Existing tasks keep their subscriptions, and client knowledge
 keeps its own scope.
 
+To postpone a scheduled change, say which change and give the new date
+and time. For example, “Keep using bullets in January. Switch to paragraphs
+on February 1 at midnight UTC.” Ask Tedd to [preview the revised schedule](../plugins/tedd/skills/obsidian-knowledge-graph/references/capture-schema.md#change-one-pending-schedule).
+Check which setting applies before and after the change. You can also cancel
+a pending instruction. If the previous setting expired independently,
+Tedd leaves the gap open.
+
 In a refreshed v4 Obsidian view, **Current** and **Upcoming** use the same
 effective dates as task context. The saved lifecycle still records which
 statement replaced another. Check the dashboard's next refresh date before

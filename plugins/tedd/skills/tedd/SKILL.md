@@ -86,6 +86,10 @@ Keep conditions, dates, and unresolved conflicts visible. Check recent records
 for conflict warnings even when the preference summary is missing. An omission
 does not establish a settled default.
 
+For a direct request to postpone, cancel, or undo a pending instruction
+or plan, review [that schedule change](../obsidian-knowledge-graph/references/capture-schema.md#change-one-pending-schedule)
+separately. Repeating a preference cannot establish a new start date.
+
 ## Adaptive routing preflight
 
 Keep tiny, serial, or context-heavy work local. Consider a bounded leaf subagent when an independent lane offers a concrete speed, isolation, or review benefit. Inspect actual model, capacity, messaging, workspace, and task controls only when such a lane is useful and delegation is permitted. Unavailable capacity means local work or queueing, not repeated discovery or a user handoff.

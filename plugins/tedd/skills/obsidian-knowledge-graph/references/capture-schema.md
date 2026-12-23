@@ -415,6 +415,67 @@ alone cannot establish which plan an event fulfills. If the link is
 unclear, leave the plan open. Change the residence claim only when the
 evidence supports that fact and its effective date.
 
+### Change one pending schedule
+
+For a v4 graph, use a separate reviewed capture packet for one explicit
+postponement, cancellation, or undo. Restating an instruction can corroborate
+its existing date. Ask for the intended change when the evidence is unclear.
+Use the actual active subscription, target ID, and revision from that task.
+
+```json
+{
+  "source": {
+    "kind": "chat",
+    "role": "user",
+    "title": "Move the layout change to February",
+    "observed_at": "2098-12-20T10:00:00Z",
+    "source_tier": "explicit_user_statement"
+  },
+  "schedule_change": {
+    "subscription_id": "subscription_alpha",
+    "target_id": "claim_layout",
+    "expected_revision": 1,
+    "action": "reschedule",
+    "new_start": "2099-02-01T00:00:00Z"
+  }
+}
+```
+
+Use the [ordinary preview and apply](capture-and-correction.md) with
+`--allow-replace` and `--authority-ceiling explicit_user_statement`. Keep the same
+packet for both calls. Check every interval in `schedule_change.intervals`,
+the affected IDs, and any new successor against the user's request. Leave
+the edit pending if the user supplied only an approximate date or there is
+no clear offset. Recheck the saved revisions and current answer afterwards.
+
+- **Reschedule** a pending instruction to an exact later instant before the
+  next change. Its old ID stays in history. Use the returned successor for
+  a later edit. A still-planned intention keeps its ID and reporting date.
+  For an intention, include its complete revised wording in a permitted
+  `source.excerpt` (up to 1,200 characters, including the UTC start as
+  shown above). Keep conditions intact. Verify that the new start really
+  postpones that plan. Its old date may be free text. Leave the edit
+  pending if the wording cannot be established or saved. A date alone
+  never confirms a move.
+- **Cancel** with `"action": "cancel"` and omit `new_start`. Canceling an
+  instruction restores only the supported earlier interval. It may leave
+  no effective instruction. A separate promise stays open.
+- **Undo** with `"action": "undo"` and omit `new_start`. Use the original
+  target's latest revision, explicit fresh evidence, and a new preview.
+  Undo adds compensating revisions. An effective instruction must still
+  be before its original start. A plan needs evidence that it is unresolved.
+  If later edits intervene, review a new correction instead.
+
+Use fresh, non-sensitive local evidence from the same approved scope.
+The source must come directly from the user, with `role` set to `user`.
+An assistant's interpretation cannot authorize an edit. Check the actual
+user statement before assigning the role and tier. Tedd cannot verify
+the speaker of a supplied packet.
+An unavailable dependency, redirect, competing version, or unsupported
+history requires review. Leave archive-backed edits to the source workflow.
+After a lost response, retry the identical request under current access.
+A duplicate identifies the earlier outcome. Verify current facts separately.
+
 ### Settle or replace a decision
 
 To update a stored decision, recapture it with the same `id`, `title`,

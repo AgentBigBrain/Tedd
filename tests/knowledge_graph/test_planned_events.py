@@ -205,6 +205,50 @@ with v4.open_store(Path(sys.argv[2]), readonly=True) as store:
         self.assertIn("last observation 2099-01-02", note)
         self.assertNotIn("March 2099", note)
 
+    def test_reviewed_edits_change_only_the_selected_unconfirmed_move(self) -> None:
+        self.move["summary"] = "January 1, 2099 if the lease is approved"
+        self.save(self.report(SAID, self.move, self.trip), ceiling=USER)
+        edit: Packet = {
+            "subscription_id": SCOPE,
+            "target_id": "event_move",
+            "expected_revision": 1,
+            "action": "reschedule",
+            "new_start": "2099-02-01T00:00:00Z",
+        }
+        with patch.object(graph, "utc_now", return_value="2098-12-20T00:00:00Z"):
+            source = self.packet(observed_at="2098-12-12T00:00:00Z", tier=USER)
+            with self.assertRaises(ValueError):
+                self.preview({**source, "schedule_change": edit}, ceiling=USER)
+            source["source"]["excerpt"] = "2099-02-01T00:00:00Z if the lease is approved"
+            self.save(
+                {**source, "schedule_change": edit},
+                ceiling=USER,
+            )
+        self.assertIn("if the lease is approved", self.pending(LATER))
+        self.assertEqual(self.payload("event_move")["summary"], source["source"]["excerpt"])
+        self.assertEqual(self.facts(LATER), {})
+        edit.update(action="cancel", expected_revision=2)
+        del edit["new_start"]
+        with patch.object(graph, "utc_now", return_value=LATER):
+            self.save(
+                {**self.packet(observed_at=LATER, tier=USER), "schedule_change": edit}, ceiling=USER
+            )
+        after = self.pending(MOVED)
+        self.assertNotIn("Denver", after)
+        self.assertIn("Boise", after)
+        self.assertEqual(self.facts(MOVED), {})
+        edit.update(action="undo", expected_revision=3)
+        with patch.object(graph, "utc_now", return_value=REPORTED):
+            self.save(
+                {**self.packet(observed_at=REPORTED, tier=USER), "schedule_change": edit},
+                ceiling=USER,
+            )
+        restored = self.payload("event_move")
+        self.assertEqual(restored["status"], "planned")
+        self.assertEqual(restored["summary"], source["source"]["excerpt"])
+        self.assertEqual(restored["occurred_at"], SAID.replace("+00:00", "Z"))
+        self.assertEqual(self.facts(REPORTED), {})
+
     def test_only_a_pending_plan_asks_for_confirmation(self) -> None:
         guess = {**self.trip, "id": "event_guess", "title": "Possible trip to Oslo"}
         self.save(
