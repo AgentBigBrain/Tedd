@@ -152,6 +152,8 @@ class _WriteFailingReadStore:
         limit: int = 10,
         match: str = "all",
         facet: str | None = None,
+        offset: int = 0,
+        order: str = "current",
     ) -> Mapping[str, object]:
         self.read_calls.append("search_subscription")
         return {"subscription_id": subscription_id, "results": [], "truncated": False}
@@ -401,6 +403,29 @@ class GraphReadServiceTests(V4TestCase):
                 )
             )
         self.assertEqual(GraphReadErrorCategory.INVALID_REQUEST, raised.exception.category)
+
+    def test_search_rejects_invalid_order_and_offset_before_reading(self) -> None:
+        self._seed()
+        for match, offset, order in (
+            ("auto", -1, "current"),
+            ("all", True, "current"),
+            ("any", 101, "current"),
+            ("auto", 0, "invalid"),
+            ("subject", 0, "history"),
+        ):
+            with self.subTest(match=match, offset=offset, order=order):
+                with self.assertRaises(GraphReadError) as raised:
+                    self._service().search_memory(
+                        SearchMemoryRequest(
+                            self._subscription_session(),
+                            GraphReadScope(ReadScopeKind.SUBSCRIPTION, "subscription_alpha"),
+                            query="record_alpha",
+                            match=match,
+                            offset=offset,
+                            order=order,
+                        )
+                    )
+                self.assertEqual(GraphReadErrorCategory.INVALID_REQUEST, raised.exception.category)
 
     def test_search_uses_exact_subscription_owner_and_never_widens_scope(self) -> None:
         self._seed()

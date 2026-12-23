@@ -11,6 +11,11 @@ from dataclasses import dataclass
 from itertools import chain
 
 MAX_SCOPED_SEARCH_CHARS = 2_000
+# The FTS label is unindexed. A hit belongs to the canonical row only when
+# the indexed document in that row's slot is still its complete projection.
+INDEX_DOCUMENT_MATCH = (
+    "records_fts.collection=r.collection AND records_fts.search_text=r.search_text"
+)
 _MAX_UNPROBED_FOLD_ALTERNATIVES = 4
 _MAX_FOLD_PROBES = 512
 _MAX_FOLD_SPELLINGS = 64
@@ -190,6 +195,7 @@ def compile_query(
         return (
             connection.execute(
                 f"SELECT 1 FROM records_fts {join} records r ON r.rowid=records_fts.rowid "
+                f"AND {INDEX_DOCUMENT_MATCH} "
                 f"{eligibility_sql} AND records_fts MATCH ? LIMIT 1",
                 (*parameters, prefix),
             ).fetchone()

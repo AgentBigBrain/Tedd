@@ -169,6 +169,16 @@ class McpStdioTests(unittest.TestCase):
         self.assertEqual("scope", request.scope.subscription_id)
         self.assertEqual(10, request.limit)
         self.assertEqual(12_000, request.max_chars)
+        self.assertEqual(0, request.offset)
+        self.assertEqual("current", request.order)
+        self._dispatch(
+            2,
+            "tools/call",
+            {"name": "search_memory", "arguments": {**arguments, "order": "history"}},
+        )
+        history = self.service.requests[-1]
+        assert isinstance(history, SearchMemoryRequest)
+        self.assertEqual("history", history.order)
         for key, value in (
             ("query", ""),
             ("query", " " * 20),
@@ -177,6 +187,12 @@ class McpStdioTests(unittest.TestCase):
             ("query", False),
             ("facet", "state"),
             ("facet", None),
+            ("order", None),
+            ("order", ["history"]),
+            ("order", "recent"),
+            ("offset", True),
+            ("offset", -1),
+            ("offset", 101),
             ("limit", True),
             ("limit", 101),
             ("limit", 0),

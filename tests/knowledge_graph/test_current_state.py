@@ -443,6 +443,18 @@ class SubjectLabelTests(OutcomeFixture):
 
 
 class CurrentStateTests(CurrentStateFixture):
+    def test_topic_order_moves_at_the_effective_boundary_without_a_new_write(self) -> None:
+        for now in ("2026-01-19T00:00:00Z", LATER):
+            result = self.read("search_subscription", SCOPE, "Version", now=now, limit=1)
+            self.assertEqual(result["results"][0]["claim_period"], "effective")
+            self.assertTrue(result["truncated"])
+            second = self.read("search_subscription", SCOPE, "Version", now=now, offset=1)
+            both = self.read("search_subscription", SCOPE, "Version", now=now)
+            self.assertEqual(result["results"] + second["results"], both["results"])
+            self.assertEqual(result["watermark"], both["watermark"])
+        past = self.read("search_subscription", SCOPE, "Version", now=LATER, order="history")
+        self.assertEqual(past["results"][0]["claim_period"], "historical")
+
     def test_search_and_recent_records_distinguish_recorded_state_from_the_effective_interval(
         self,
     ) -> None:

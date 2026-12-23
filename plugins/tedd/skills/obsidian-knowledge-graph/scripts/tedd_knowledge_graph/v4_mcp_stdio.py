@@ -118,7 +118,13 @@ TOOLS: tuple[JsonObject, ...] = (
             "Find saved memories in an existing exact subscription. Supplement recent context; "
             "use specific words, not FTS operators. An unquoted ASCII word "
             "of at least four letters/digits may end with one * for explicit prefix matching. "
-            "By default, search returns all_terms matches, ordered by exact ID then recency. "
+            "Exact IDs lead all_terms matches. A whole nickname can also find its entity. "
+            "Verify identity in subject mode, then search the name and topic for older mentions. "
+            "By default, favor current evidence in ties, including open commitments and accepted decisions. "
+            "For past decisions or replaced facts use order history on a topic search. "
+            "Both orders can return a mix. Check claim_period, status and authority. "
+            "On truncation repeat the same query with offset equal to the total already shown "
+            "(up to 100). Stop on an empty page. Restart if the watermark or effective date changes. "
             "On a miss, a query with multiple distinct terms falls back to any_terms if any remain "
             "after dropping common function words and single characters. That mode ranks "
             "by distinct terms matched and lists matched_terms on each result. Set match "
@@ -141,7 +147,9 @@ TOOLS: tuple[JsonObject, ...] = (
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100},
                 "max_chars": {"type": "integer", "minimum": 2, "maximum": 100000},
                 "match": {"type": "string", "enum": ["auto", "all", "any", "subject"]},
+                "order": {"type": "string", "enum": ["current", "history"]},
                 "facet": {"type": "string", "minLength": 1, "maxLength": 512},
+                "offset": {"type": "integer", "minimum": 0, "maximum": 100},
             },
             ["subscription_id", "consumer_id", "agent_id", "task_id", "query"],
         ),
@@ -382,8 +390,10 @@ class McpServer(McpLifecycle):
 
         Defaults and ranges: ``recall_context`` takes ``max_items`` 100 (1 to 500) and
         ``max_chars`` 50000 (1 to 100000); ``search_memory`` takes ``limit`` 10 (1 to
-        100), ``max_chars`` 12000 (2 to 100000) and ``match`` ``auto``. Only
-        ``subject`` search accepts an optional ``facet`` (1 to 512 characters).
+        100), ``offset`` 0 (0 to 100), ``max_chars`` 12000 (2 to 100000),
+        ``match`` ``auto`` and ``order`` ``current``. Only ``subject`` search accepts
+        an optional ``facet`` (1 to 512 characters). Only topic searches
+        accept ``order="history"``.
         ``pull_changes`` takes ``limit`` 100 (1 to 500). Any ``name`` other than the
         first three is handled as ``pull_changes``, so the caller must have checked it
         against ``TOOLS``.
@@ -446,6 +456,8 @@ class McpServer(McpLifecycle):
                     "max_chars",
                     "match",
                     "facet",
+                    "order",
+                    "offset",
                 },
             )
             session, subscription_id = self._subscription(values)
@@ -453,6 +465,9 @@ class McpServer(McpLifecycle):
             match = values.get("match", "auto")
             if match not in ("auto", "all", "any", "subject"):
                 raise ValueError("match must be auto, all, any or subject")
+            order = values.get("order", "current")
+            if order != "current" and (order != "history" or match == "subject"):
+                raise ValueError("order must be current, or history for topic searches")
             facet = self._optional_string(values.get("facet"), "facet", maximum=512)
             if "facet" in values and (match != "subject" or not facet or not facet.strip()):
                 raise ValueError("facet requires subject mode and a fact key")
@@ -468,7 +483,9 @@ class McpServer(McpLifecycle):
                         values.get("max_chars", 12_000), "max_chars", minimum=2, maximum=100_000
                     ),
                     match=str(match),
+                    order=str(order),
                     facet=facet,
+                    offset=self._integer(values.get("offset", 0), "offset", minimum=0, maximum=100),
                 )
             ).payload
         self._closed(

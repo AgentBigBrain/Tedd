@@ -334,20 +334,28 @@ case-insensitive and uses SQLite's Unicode word tokenizer. Quotes do not enable
 a query language, and `logo OR approved` treats `OR` as a word.
 
 Search first looks for records that contain every term. An eligible exact-ID
-match comes first, followed by those records ordered by most recent record
-update and then stable ID. The result reports `match_mode: all_terms`. This
-order is not a confidence or authority score and does not use corpus-wide
-relevance ranking.
+match comes first. A whole nickname confirmed for one permitted entity can
+also surface that entity, even if the nickname arrived after the original
+conversation. This lookup does not expand individual words in a longer query.
 
-When no eligible record contains every term, search returns partial matches
+When there are no full matches, search returns partial matches
 and reports `match_mode: any_terms`. It sets aside common English function
 words such as `what`, `the` and `before`, lists the remaining terms in
 `considered_terms`, and returns records that contain at least one of them.
-Records are ordered by how many distinct considered terms they contain, then by
-most recent record update and stable ID. Each record lists the terms it contains
-in `matched_terms`. That count belongs to the record alone, so no other record,
-inside or outside the subscription, changes its position. A one-term query has
-no partial form, and a query of function words alone has no partial matches.
+Partial results list their `matched_terms`. More distinct matches come first.
+A single-term miss or a query made up of function words has no partial matches.
+
+Among equally close matches, Tedd normally favors current records. Check
+`claim_period` on facts. An older value can still apply until its replacement
+starts. Repeated updates can move behind distinct evidence. Current full
+matches can bring one open item and an accepted decision near the top.
+Check the source, status and authority of each. Confirm an open item without
+an authority state before acting.
+
+For earlier decisions, set `order`<!-- mcp:graph.search_memory -->
+to `history` when offered. This favors expired facts, superseded records and
+resolved commitments among equally close matches. Either order can return
+both periods. Compare the dates and evidence for each change.
 
 A partial match is a lead, not an answer. A record that matched `logo` but not
 `approved` does not show that anything was approved. Compare `matched_terms`
@@ -358,8 +366,8 @@ The optional `match`<!-- mcp:graph.search_memory --> argument selects this behav
 
 | `match`<!-- mcp:graph.search_memory --> | Returns |
 | --- | --- |
-| `auto` | Records containing every term; partial matches only when there are none. This is the default. |
-| `all` | Records containing every term, or an empty list. |
+| `auto` | Full matches first. Return partial matches only when there are none. This is the default. |
+| `all` | Records containing every term, an exact record ID or an entity with an exact, confirmed nickname. |
 | `any` | Partial matching for every query. Records containing more of the considered terms still come first. |
 | `subject` | One permitted entity by exact current name or alias, or its effective claims for one exact fact key. |
 
@@ -387,6 +395,16 @@ the subscription. Ordinary text searches can still match words copied to
 an older index when a claim was saved. Those words alone cannot identify
 the person.
 
+For a truncated word search, check that the tool offers
+`offset`<!-- mcp:graph.search_memory -->. Repeat the same query, matching mode
+and order, skipping the cumulative number of results actually shown. If four
+records fit and then three more fit, the next offset is seven. Restart on a
+changed watermark or when a fact crosses its effective date. A date can pass
+unseen between pages, so a result can move, repeat or be missed. For a
+time-sensitive decision, recheck the applicable facts together in one read.
+If a page fits no record or the next offset exceeds 100, stop paging and
+narrow the query. Reset the offset when the query, mode or order changes.
+
 Check that the connected `search_memory`<!-- mcp:graph --> tool lists `match`<!-- mcp:graph.search_memory --> before relying on
 partial matches or sending the argument. A build without it requires every term,
 returns an empty list when one is missing, and refuses `match`<!-- mcp:graph.search_memory --> as
@@ -411,10 +429,13 @@ force a match. An empty result is not proof that the event never happened.
 
 | Argument | Default | Accepted range |
 | --- | --- | --- |
-| `query`<!-- mcp:graph.search_memory --> | Required | Nonblank text, at most 2,000 characters and 32 distinct terms; punctuation alone is invalid |
+| `query`<!-- mcp:graph.search_memory --> | Required | Nonblank text up to 2,000 characters. For word searches use at most 32 distinct terms and include more than punctuation. |
 | `limit`<!-- mcp:graph.search_memory --> | 10 | 1 to 100 records |
+| `offset`<!-- mcp:graph.search_memory --> | 0 | Skip 0 to 100 ranked matches. |
 | `max_chars`<!-- mcp:graph.search_memory --> | 12,000 | 2 to 100,000 characters of disclosed result-list JSON |
-| `match`<!-- mcp:graph.search_memory --> | `auto` | `auto`, `all` or `any` |
+| `match`<!-- mcp:graph.search_memory --> | `auto` | `auto`, `all`, `any` or `subject` |
+| `facet`<!-- mcp:graph.search_memory --> | Omitted | Only with `subject`. A nonblank fact key of at most 512 characters. |
+| `order`<!-- mcp:graph.search_memory --> | `current` | Set to `history` for past evidence in a word search. Subject lookup only supports `current`. |
 
 The character cap applies after review-safe sanitization and includes the list
 brackets, separators and first record. Metadata is outside that cap. Search
@@ -426,8 +447,9 @@ revisions require the separately authorized CLI history workflow.
 
 ### Interpret the result
 
-`match_mode` says which pass produced the list: `all_terms` records contain
-every term, and `any_terms` records are partial matches that each carry
+`match_mode` says which pass produced the list. In word search,
+`all_terms` includes exact IDs and verified nickname matches.
+`any_terms` records are partial matches that each carry
 `matched_terms`. `considered_terms` lists the terms that pass used. State a
 partial match as partial when reporting it.
 
@@ -439,6 +461,11 @@ is an error, not a no-match result; resolve the exact registration rather than
 widening the read.
 
 Results retain record IDs, revisions, watermarks and their disclosed payloads.
+An incomplete-index warning means search coverage is uncertain. Tedd can
+recover a match with a damaged index label when the indexed text and
+collection still agree with the record. Validate the graph before relying on
+the results. Searching leaves the index unchanged.
+
 A watermark is the graph's mutation sequence number; it is not an event date or
 an authority score. Respect lifecycle, decision status, authority and source
 tier separately. A decision with `status: proposed` is still a proposal even
