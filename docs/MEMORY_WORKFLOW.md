@@ -128,6 +128,15 @@ if a hosting contract takes effect on January 1, the previous provider stays
 on the sheet through December 31 when the evidence supports that interval.
 The new provider appears at the start of the contract, even without another save.
 
+When two people come up in the same conversation, look for a name next to
+each fact. Maya's usual drink might be iced chai and Kim's lemonade.
+Each name stays paired with its subject ID, even if two people share a
+name. Names use only space left after facts, recent records, overdue work
+and preferences. A name can be absent when space is tight, the name is over
+128 characters or the task cannot verify it. To look up a later nickname
+on a supported connection, use [subject search](../plugins/tedd/skills/obsidian-knowledge-graph/references/recall.md#on-demand-mcp-search)
+in the same scope. Ask for clarification when identity is uncertain.
+
 Check the meaning of the date. If someone plans to move to Denver, January 1
 can come and go without evidence of a move. Treat a dated address as an
 assertion. Confirm the move before saying it happened. Recent records and

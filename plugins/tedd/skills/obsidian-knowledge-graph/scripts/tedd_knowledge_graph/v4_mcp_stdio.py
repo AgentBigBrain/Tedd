@@ -123,7 +123,10 @@ TOOLS: tuple[JsonObject, ...] = (
             "after dropping common function words and single characters. That mode ranks "
             "by distinct terms matched and lists matched_terms on each result. Set match "
             "to all for strict search or any to rank by matched terms directly. A partial result "
-            "supports only the terms it matched. "
+            "supports only the terms it matched. In subject mode, query is one exact current "
+            "name or nickname. Omit facet to find the entity, or give an exact fact key such "
+            "as drink for effective facts. Ask when an ambiguous or unconfirmed identity matters. "
+            "Check for conflicts and truncation before choosing a value. "
             "Results retain authority/lifecycle; no matches do not prove no memory. "
             "Read-only: no source bytes, acknowledgement or scope expansion."
         ),
@@ -137,7 +140,8 @@ TOOLS: tuple[JsonObject, ...] = (
                 "query": {"type": "string", "minLength": 1, "maxLength": 2000},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100},
                 "max_chars": {"type": "integer", "minimum": 2, "maximum": 100000},
-                "match": {"type": "string", "enum": ["auto", "all", "any"]},
+                "match": {"type": "string", "enum": ["auto", "all", "any", "subject"]},
+                "facet": {"type": "string", "minLength": 1, "maxLength": 512},
             },
             ["subscription_id", "consumer_id", "agent_id", "task_id", "query"],
         ),
@@ -378,7 +382,8 @@ class McpServer(McpLifecycle):
 
         Defaults and ranges: ``recall_context`` takes ``max_items`` 100 (1 to 500) and
         ``max_chars`` 50000 (1 to 100000); ``search_memory`` takes ``limit`` 10 (1 to
-        100), ``max_chars`` 12000 (2 to 100000) and ``match`` ``auto``;
+        100), ``max_chars`` 12000 (2 to 100000) and ``match`` ``auto``. Only
+        ``subject`` search accepts an optional ``facet`` (1 to 512 characters).
         ``pull_changes`` takes ``limit`` 100 (1 to 500). Any ``name`` other than the
         first three is handled as ``pull_changes``, so the caller must have checked it
         against ``TOOLS``.
@@ -440,13 +445,17 @@ class McpServer(McpLifecycle):
                     "limit",
                     "max_chars",
                     "match",
+                    "facet",
                 },
             )
             session, subscription_id = self._subscription(values)
             query = self._optional_string(values.get("query"), "query", maximum=2000)
             match = values.get("match", "auto")
-            if match not in ("auto", "all", "any"):
-                raise ValueError("match must be auto, all or any")
+            if match not in ("auto", "all", "any", "subject"):
+                raise ValueError("match must be auto, all, any or subject")
+            facet = self._optional_string(values.get("facet"), "facet", maximum=512)
+            if "facet" in values and (match != "subject" or not facet or not facet.strip()):
+                raise ValueError("facet requires subject mode and a fact key")
             if query is None or not query.strip():
                 raise ValueError("query is required")
             return self._service.search_memory(
@@ -459,6 +468,7 @@ class McpServer(McpLifecycle):
                         values.get("max_chars", 12_000), "max_chars", minimum=2, maximum=100_000
                     ),
                     match=str(match),
+                    facet=facet,
                 )
             ).payload
         self._closed(

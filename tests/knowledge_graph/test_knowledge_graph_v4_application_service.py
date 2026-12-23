@@ -145,7 +145,13 @@ class _WriteFailingReadStore:
         return {"subscription_id": subscription_id, "records": []}
 
     def search_subscription(
-        self, subscription_id: str, query: str, *, limit: int = 10, match: str = "all"
+        self,
+        subscription_id: str,
+        query: str,
+        *,
+        limit: int = 10,
+        match: str = "all",
+        facet: str | None = None,
     ) -> Mapping[str, object]:
         self.read_calls.append("search_subscription")
         return {"subscription_id": subscription_id, "results": [], "truncated": False}

@@ -101,6 +101,11 @@ effective date alone cannot confirm that a planned event happened. Use
 on a person and [`fold-candidates`](references/recall.md#find-notes-to-fold) to
 list notes no claim cites. All three only read.
 
+Use the ID and optional name beside each fact to check who it concerns.
+For a nickname learned later, use the [exact subject lookup](references/recall.md#on-demand-mcp-search)
+when available in the same scope. A name in search text alone cannot
+establish identity.
+
 ## Capture workflow
 
 Before an authorized write, read [capture and correction](references/capture-and-correction.md#capture-workflow)

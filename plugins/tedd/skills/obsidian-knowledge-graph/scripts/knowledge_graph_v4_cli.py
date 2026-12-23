@@ -1134,6 +1134,8 @@ def _make_graph_read_service(
 ) -> GraphReadService:
     """Compose one read-only application service from already-secured CLI state."""
 
+    from knowledge_graph_v4_integration import sanitize_review_safe_value
+
     def open_read_store(
         path: Path,
         *,
@@ -1166,6 +1168,7 @@ def _make_graph_read_service(
                 if review_sanitizer is not None
                 else (lambda value: value)
             ),
+            independent_records=review_sanitizer is sanitize_review_safe_value,
             limits=GraphReadLimits(
                 max_query_chars=MAX_QUERY_CHARS,
                 max_page_size=MAX_PAGE_SIZE,

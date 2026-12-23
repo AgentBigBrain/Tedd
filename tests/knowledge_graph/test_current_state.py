@@ -11,18 +11,20 @@ from unittest import mock
 import knowledge_graph as graph
 import knowledge_graph_v4 as v4
 import knowledge_graph_v4_capture as capture
-from tedd_knowledge_graph import v4_claim_dates
+from tedd_knowledge_graph import v4_claim_dates, v4_review
 from tedd_knowledge_graph.v4_claim_dates import claim_period
 
 from tests.knowledge_graph.outcome_support import (
+    EARLY,
     INFERENCE,
     LATER,
     SCOPE,
+    USER,
     VALIDATED,
     OutcomeFixture,
     Packet,
 )
-from tests.support.graph_cases import PLAN_KEY
+from tests.support.graph_cases import PLAN_KEY, change
 
 MUCH_LATER = "2026-02-01T09:30:00Z"
 LATEST = "2026-02-05T09:30:00Z"
@@ -110,6 +112,334 @@ class CurrentStateFixture(OutcomeFixture):
 
     def provider(self) -> dict[str, object]:
         return next(item for item in self.sheet()["items"] if item["key"] == "provider")
+
+
+class DisplayNameAuthorityTests(OutcomeFixture):
+    def test_stronger_old_statement_does_not_confirm_the_current_inferred_name(self) -> None:
+        person = {"id": "entity_guest", "namespace": "owner", "type": "person", "name": "Maya"}
+        self.save(
+            {**self.packet(tier=INFERENCE, observed_at=MUCH_LATER), "entities": [person]},
+            ceiling=INFERENCE,
+        )
+        self.save(
+            {
+                **self.packet(observed_at=LATER),
+                "entities": [{**person, "name": "Kim"}],
+                "claims": [self.claim("drink", "iced chai", subject_refs=["entity_guest"])],
+            }
+        )
+        self.subscribe("entity_guest")
+        self.assertEqual("Maya", self.payload("entity_guest")["name"])
+        [item] = self.context()["current_state"]["items"]
+        self.assertNotIn("subject_labels", item)
+        self.assertEqual(
+            "unconfirmed_subject",
+            self.read("search_subscription", SCOPE, "Kim", match="subject", facet="drink")[
+                "match_mode"
+            ],
+        )
+
+    def test_distinct_long_ids_stay_paired_after_review_sanitizing(self) -> None:
+        ids = ["entity_" + "a" * 101 + letter for letter in "bc"]
+        self.save(
+            {
+                **self.packet(),
+                "entities": [
+                    {"id": key, "name": name, "type": "person", "namespace": "people"}
+                    for key, name in zip(ids, ("Kim", "Maya"), strict=True)
+                ],
+                "claims": [self.claim("seat", "window", subject_refs=ids)],
+            }
+        )
+        self.subscribe(*ids)
+        [item] = self.context()["current_state"]["items"]
+        self.assertEqual(
+            {r["id"]: r["name"] for r in item["subject_labels"]},
+            dict(zip(ids, ("Kim", "Maya"), strict=True)),
+        )
+
+
+class SubjectLabelTests(OutcomeFixture):
+    def setUp(self) -> None:
+        super().setUp()
+        self.people = {"entity_maya": "Maya", "entity_kim": "Kim"}
+        self.save(
+            {
+                **self.packet(),
+                "entities": [
+                    {"id": key, "name": name, "namespace": key, "type": "person"}
+                    for key, name in self.people.items()
+                ],
+                "claims": [
+                    self.claim(
+                        "drink",
+                        value,
+                        family="personal",
+                        surface_id="surface_" + key,
+                        subject_refs=[key],
+                    )
+                    for key, value in zip(self.people, ("iced chai", "lemonade"), strict=True)
+                ],
+            }
+        )
+        self.subscribe(*self.people)
+
+    def test_busy_sheet_keeps_exact_names_and_an_independent_read_set(self) -> None:
+        self.save(
+            {
+                **self.packet(observed_at=LATER),
+                "events": [
+                    {
+                        "id": f"event_chat_{i}",
+                        "kind": "milestone",
+                        "title": f"Talk {i}",
+                        "summary": "An unrelated report. " * 32,
+                        "occurred_at": LATER,
+                        "entity_refs": list(self.people),
+                    }
+                    for i in range(18)
+                ],
+            }
+        )
+        result = self.run_cli(
+            "context",
+            "--subscription-id",
+            SCOPE,
+            "--max-chars",
+            "12000",
+            "--plan",
+            "--fingerprint",
+            "sheet-names",
+            "--mode",
+            "operator_full",
+        )
+        self.assertTrue(result["records"])
+        self.assertFalse(set(self.people).intersection(r["record_id"] for r in result["records"]))
+        self.assertEqual(
+            {r["value"]: r.get("subject_labels") for r in result["current_state"]["items"]},
+            {
+                "iced chai": [{"id": "entity_maya", "name": "Maya"}],
+                "lemonade": [{"id": "entity_kim", "name": "Kim"}],
+            },
+        )
+        plan = v4.verify_plan_token(result["plan_token"], PLAN_KEY)
+        ids = {r["record_id"] for r in plan["read_set"]}
+        self.assertTrue(set(self.people).issubset(ids))
+        self.save(
+            {
+                **self.packet(observed_at=MUCH_LATER),
+                "entities": [
+                    {
+                        "id": "entity_maya",
+                        "name": "May",
+                        "namespace": "entity_maya",
+                        "type": "person",
+                    }
+                ],
+            }
+        )
+        with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
+            with self.assertRaises(v4.ConcurrencyConflict):
+                store.apply_changes(
+                    [change("stale")], fingerprint="sheet-names", plan_token=result["plan_token"]
+                )
+            with self.assertRaises(KeyError):
+                store.get_record("stale")
+
+    def test_labels_use_spare_space_without_displacing_other_sections(self) -> None:
+        self.save(
+            {
+                **self.packet(tier=USER, observed_at=LATER),
+                "open_loops": [
+                    self.loop("loop_notify", checkpoint_at=EARLY, entity_refs=["entity_maya"])
+                ],
+                "claims": [
+                    self.claim(
+                        "reports", PREFERENCE, family="preference", subject_refs=["entity_maya"]
+                    )
+                ],
+                "events": [
+                    {
+                        "id": f"event_note_{n}",
+                        "title": f"Proof {n}",
+                        "summary": "Test result. " * 15,
+                        "entity_refs": list(self.people),
+                        "kind": "visit",
+                        "occurred_at": LATER,
+                    }
+                    for n in range(14)
+                ],
+            },
+            ceiling=USER,
+        )
+        for budget in (3500, 4000, 4500, 5250, 10000, 12000):
+            with self.subTest(budget=budget):
+                with mock.patch.object(v4_review, "_label_claims", return_value=None):
+                    original = self.context(max_chars=budget)
+                actual = self.context(max_chars=budget)
+                self.assertLessEqual(len(json.dumps(actual, ensure_ascii=False)), budget)
+                for item in actual["current_state"]["items"]:
+                    item.pop("subject_labels", None)
+                self.assertEqual(original, actual)
+
+    def test_labels_avoid_repeated_record_filtering_and_keep_full_disclosure(self) -> None:
+        import knowledge_graph_v4_cli as cli
+        from knowledge_graph_v4_integration import sanitize_review_safe_value
+
+        self.save(
+            {
+                **self.packet(observed_at=LATER),
+                "events": [
+                    {
+                        "id": f"event_{index}",
+                        "kind": "visit",
+                        "title": f"Note {index}",
+                        "summary": "See /Users/example/private/report.md",
+                        "occurred_at": LATER,
+                        "entity_refs": list(self.people),
+                    }
+                    for index in range(10)
+                ],
+            }
+        )
+        with mock.patch.object(
+            cli, "_apply_review_sanitizer", wraps=cli._apply_review_sanitizer
+        ) as calls:
+            result = self.context(max_items=5)
+        self.assertNotIn("/Users/example", str(result))
+        self.assertEqual(5, len(result["records"]))
+        self.assertTrue(all(item["subject_labels"] for item in result["current_state"]["items"]))
+        full = [args[0] for args, _ in calls.call_args_list if args[0]["records"]]
+        self.assertLessEqual(len(full), 2)
+        self.assertEqual(result, sanitize_review_safe_value(full[-1]))
+
+        # A custom policy may change how names are shown depending on other records.
+        def conditional(value: object) -> object:
+            safe = sanitize_review_safe_value(value)
+            if isinstance(safe, dict) and safe["records"]:
+                for item in safe["current_state"]["items"]:
+                    for label in item.get("subject_labels", []):
+                        label["name"] = "withheld"
+            return safe
+
+        with mock.patch(
+            "tests.knowledge_graph.outcome_support.sanitize_review_safe_value", conditional
+        ):
+            custom = self.context(max_items=5)
+        self.assertEqual(
+            ["withheld", "withheld"],
+            [r["subject_labels"][0]["name"] for r in custom["current_state"]["items"]],
+        )
+
+    def test_truncated_facet_cannot_establish_a_unique_answer(self) -> None:
+        self.save(
+            {
+                **self.packet(observed_at=LATER),
+                "claims": [
+                    self.claim(
+                        "drink",
+                        "lemon water",
+                        family="personal",
+                        surface_id="surface_entity_maya",
+                        subject_refs=["entity_maya"],
+                        valid_from=LATER,
+                    )
+                ],
+            }
+        )
+        limited = self.read(
+            "search_subscription", SCOPE, "Maya", match="subject", facet="drink", limit=1
+        )
+        self.assertTrue(limited["truncated"])
+        self.assertEqual(1, len(limited["results"]))
+        complete = self.read("search_subscription", SCOPE, "Maya", match="subject", facet="drink")
+        self.assertFalse(complete["truncated"])
+        self.assertCountEqual(
+            ["iced chai", "lemon water"], [r["payload"]["value"] for r in complete["results"]]
+        )
+
+    def test_subject_facet_observes_the_same_transition_as_the_labeled_sheet(self) -> None:
+        replacement = self.claim(
+            "drink",
+            "mint tea",
+            family="personal",
+            surface_id="surface_entity_maya",
+            subject_refs=["entity_maya"],
+            valid_from="2098-12-31T19:00:00-05:00",
+            conflict_policy="replace",
+        )
+        self.save({**self.packet(observed_at=LATER), "claims": [replacement]})
+        before = self.read("state")
+        for now, value in (
+            ("2098-12-31T23:59:59.999999Z", "iced chai"),
+            ("2099-01-01T00:00:00Z", "mint tea"),
+        ):
+            with self.subTest(now=now):
+                result = self.read(
+                    "search_subscription", SCOPE, "Maya", match="subject", facet="drink", now=now
+                )
+                [fact] = result["results"]
+                self.assertEqual("effective", fact["claim_period"])
+                self.assertEqual(value, fact["payload"]["value"])
+                [item] = [
+                    row
+                    for row in self.read("current_state", SCOPE, now=now)["items"]
+                    if row["id"] == fact["record_id"]
+                ]
+                self.assertEqual([{"id": "entity_maya", "name": "Maya"}], item["subject_labels"])
+                self.assertEqual(value, item["value"])
+        self.assertEqual(before, self.read("state"))
+
+    def test_joint_claim_only_names_the_subjects_the_reader_can_read(self) -> None:
+        self.save(
+            {
+                **self.packet(observed_at=LATER),
+                "entities": [
+                    {
+                        "id": "entity_kim",
+                        "namespace": "entity_kim",
+                        "type": "person",
+                        "name": "Maya",
+                    }
+                ],
+                "claims": [self.claim("meeting", "lunch", subject_refs=list(self.people))],
+            }
+        )
+        self.subscribe("entity_maya", subscription_id="one")
+        for scope, visible in [(SCOPE, list(self.people)), ("one", ["entity_maya"])]:
+            items = self.read("current_state", scope)["items"]
+            joint = next(i for i in items if i["key"] == "meeting")
+            self.assertEqual(set(joint["subject_refs"]), set(self.people))
+            self.assertEqual(
+                {r["id"]: r["name"] for r in joint["subject_labels"]},
+                {key: "Maya" for key in visible},
+            )
+
+    def test_large_or_untrusted_names_never_displace_a_complete_fact(self) -> None:
+        label = '**"Mí"** [Link](file:///hidden)'
+        self.save(
+            {
+                **self.packet(observed_at=LATER),
+                "entities": [
+                    {"id": key, "namespace": key, "type": "person", "name": name}
+                    for key, name in zip(self.people, (label, "ま" * 400), strict=True)
+                ],
+            }
+        )
+        full = self.context(max_chars=12000)
+        facts = full["current_state"]["items"]
+        self.assertEqual(len(facts), 2)
+        maya = next(i for i in facts if "entity_maya" in i["subject_refs"])
+        self.assertIn('**"Mí"**', maya["subject_labels"][0]["name"])
+        self.assertNotIn("file:///hidden", json.dumps(full))
+        self.assertNotIn("ま" * 400, json.dumps(facts, ensure_ascii=False))
+        for budget in (2000, 4800, 5200, 12000):
+            response = self.context(max_chars=budget)
+            sheet = response["current_state"]
+            self.assertLessEqual(len(json.dumps(response, ensure_ascii=False)), budget)
+            self.assertLessEqual(len(json.dumps(sheet, ensure_ascii=False)), min(budget // 4, 2400))
+            if budget >= 4800:
+                self.assertEqual(len(sheet["items"]), 2)
 
 
 class CurrentStateTests(CurrentStateFixture):

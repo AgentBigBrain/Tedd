@@ -142,8 +142,10 @@ class ReviewAnswersRequest:
 class SearchMemoryRequest:
     """Request to search the records that one subscription may read.
 
-    ``match`` is ``all``, ``any`` or ``auto``. The read service accepts a
-    ``limit`` of at most 100 and cuts the result list to ``max_chars`` characters.
+    ``match`` is ``all``, ``any``, ``auto`` or ``subject``. Subject lookup
+    takes an exact label and an optional exact fact key in ``facet``. The read
+    service accepts a ``limit`` of at most 100 and cuts the result list to
+    ``max_chars`` characters.
     """
 
     session: GraphReadSession
@@ -152,6 +154,7 @@ class SearchMemoryRequest:
     limit: int = 10
     max_chars: int = 12_000
     match: str = "auto"
+    facet: str | None = None
 
 
 @dataclass(frozen=True)
