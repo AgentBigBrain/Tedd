@@ -60,9 +60,14 @@ class McpSubprocessTests(unittest.TestCase):
                 client["payload"].update(aliases=["Mimi"], source_tier="explicit_user_statement")
                 sensitive = change("sensitive", name=question)
                 sensitive["payload"]["sensitive"] = True
+                retired = change("retired", collection="decisions", name="Palette orange")
+                retired["payload"].update(status="superseded", superseded_by="palette")
                 applied(
                     store,
                     [
+                        change("palette", collection="decisions", name="Palette green"),
+                        retired,
+                        change("other", collection="decisions", name="Palette violet"),
                         change("approval", name="Harborstudio logo approved teal"),
                         change("proposal", name="Harborstudio logo proposal cobalt"),
                         change("foreign", name=question),
@@ -74,7 +79,16 @@ class McpSubprocessTests(unittest.TestCase):
                 store.register_consumer("reader", agent_id="agent", task_id="task")
                 store.subscribe(
                     "reader",
-                    {"record_ids": ["approval", "proposal", "sensitive", "person"]},
+                    {
+                        "record_ids": [
+                            "approval",
+                            "proposal",
+                            "sensitive",
+                            "person",
+                            "palette",
+                            "retired",
+                        ]
+                    },
                     subscription_id="scope",
                 )
                 config = root / "config.json"
@@ -92,6 +106,12 @@ class McpSubprocessTests(unittest.TestCase):
                     "no_fact": {"query": "Mimi", "match": "subject", "facet": "state"},
                     "tiny": {"query": "Mimi", "match": "subject", "max_chars": 2},
                     "bounded_partial": {"query": question, "limit": 1},
+                    "char_page": {"query": question, "max_chars": 800},
+                    "continued": {"query": question, "offset": 1},
+                    "strict_end": {"query": "logo approved", "offset": 1},
+                    "palette": {"query": "Palette"},
+                    "prior": {"query": "Palette", "order": "history"},
+                    "nickname": {"query": "Mimi"},
                 }
                 requests = [
                     {
@@ -148,6 +168,24 @@ class McpSubprocessTests(unittest.TestCase):
                     [r["matched_terms"] for r in partial["results"]],
                 )
                 self.assertFalse(partial["truncated"])
+                self.assertEqual(partial["results"][1:], results["continued"]["results"])
+                page = results["char_page"]
+                self.assertTrue(page["truncated"])
+                self.assertEqual(1, page["result_count"])
+                self.assertEqual(
+                    partial["results"], page["results"] + results["continued"]["results"]
+                )
+                self.assertFalse(results["continued"]["truncated"])
+                # Reaching the end of an exact match must not trigger a broader search.
+                self.assertEqual("all_terms", results["strict_end"]["match_mode"])
+                self.assertEqual([], results["strict_end"]["results"])
+                self.assertEqual(
+                    ["palette", "retired"], [r["record_id"] for r in results["palette"]["results"]]
+                )
+                self.assertEqual(results["palette"]["results"][::-1], results["prior"]["results"])
+                nickname = results["nickname"]
+                self.assertEqual("all_terms", nickname["match_mode"])
+                self.assertEqual(["person"], [r["record_id"] for r in nickname["results"]])
                 self.assertEqual([], results["strict_opt_out"]["results"])
                 self.assertEqual("all_terms", results["strict_opt_out"]["match_mode"])
                 strict = results["strict_match"]

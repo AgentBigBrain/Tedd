@@ -8,14 +8,16 @@ transactions, and never imports the facade back into itself.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import unicodedata
+from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import AbstractSet, Protocol, TypeAlias, TypedDict, cast
 
 from .v4_claim_dates import CONFIRMING_TIERS, VISIBLE_PREFERENCE_SUBJECT, instant
-from .v4_search_terms import MAX_SCOPED_SEARCH_CHARS, compile_query
+from .v4_search_terms import INDEX_DOCUMENT_MATCH, MAX_SCOPED_SEARCH_CHARS, compile_query
 
 JsonScalar: TypeAlias = None | bool | int | float | str
 JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
@@ -724,6 +726,12 @@ def semantic_key_owner(
 
 SCOPED_MATCH_MODES = ("all", "any", "auto", "subject")
 
+# A fixed window keeps page boundaries independent of the requested page size.
+# It covers the largest offset plus a full page and a lookahead for truncation.
+_SEARCH_WINDOW = 512
+_TOPIC_WINDOW = 4096
+_PAGE_HORIZON = 100 + 100 + 1  # Maximum offset, page size and truncation lookahead.
+
 # Function words dropped only when ranking partial matches. An all-terms search
 # still requires every literal word, so this list never widens a strict match.
 _PARTIAL_MATCH_STOP_WORDS = frozenset(
@@ -749,7 +757,12 @@ def _display_term(term: str) -> str:
     return f"{term[1:-2]}*" if term.endswith("*") else term[1:-1]
 
 
-def _index_warnings(connection: sqlite3.Connection) -> _SearchWarnings:
+_INDEX_MISMATCH = (
+    f"records_fts.record_id IS NOT r.record_id OR ({INDEX_DOCUMENT_MATCH}) IS NOT TRUE"
+)
+
+
+def _index_warnings(connection: sqlite3.Connection, *, observed: bool = False) -> _SearchWarnings:
     """Flag visible gaps without scanning the index or certifying unsampled rows.
 
     Check both ends and three interior rowids in this snapshot. Derive
@@ -757,27 +770,26 @@ def _index_warnings(connection: sqlite3.Connection) -> _SearchWarnings:
     A watermark cannot detect index-only damage or repair. Never disclose
     sample IDs or counts.
     """
-    missing = connection.execute(
-        """
+    sample = f"""
         WITH edges AS (
-            SELECT * FROM (SELECT rowid, record_id FROM records ORDER BY rowid LIMIT 8)
+            SELECT * FROM (SELECT rowid FROM records ORDER BY rowid LIMIT 8)
             UNION ALL
-            SELECT * FROM (SELECT rowid, record_id FROM records ORDER BY rowid DESC LIMIT 8)
+            SELECT * FROM (SELECT rowid FROM records ORDER BY rowid DESC LIMIT 8)
         ), bounds AS (
             SELECT MIN(rowid) AS lo, MAX(rowid) AS hi FROM edges
         ), quarters(n) AS (VALUES (1), (2), (3)),
         sample AS (
             SELECT * FROM edges
             UNION ALL
-            SELECT rowid, record_id FROM records WHERE rowid IN (
+            SELECT rowid FROM records WHERE rowid IN (
                 SELECT lo + (hi - lo) * n / 4 FROM bounds, quarters
             )
         )
-        SELECT 1 FROM sample s LEFT JOIN records_fts f ON f.rowid=s.rowid
-        WHERE f.record_id IS NOT s.record_id LIMIT 1
+        SELECT 1 FROM sample s CROSS JOIN records r ON r.rowid=s.rowid
+        LEFT JOIN records_fts ON records_fts.rowid=r.rowid
+        WHERE {_INDEX_MISMATCH} LIMIT 1
         """
-    ).fetchone()
-    if missing:
+    if observed or connection.execute(sample).fetchone():
         return {
             "warnings": ["Search index is incomplete. Validate the graph before relying on search."]
         }
@@ -797,27 +809,25 @@ DISPLAY_NAME_TIER = """(
 )"""
 
 
-def _search_subject(
+def _resolve_subject(
     connection: sqlite3.Connection,
     label: str,
-    facet: str | None,
     eligible: str,
     parameters: Sequence[object],
-    limit: int,
-    records_loader: RecordsLoader,
-    normalize: Callable[[object], str],
-) -> tuple[list[ScopedRecordSnapshot], int, str]:
-    """Resolve one readable current label before looking for a fact about that subject.
+) -> tuple[sqlite3.Row | None, str]:
+    """Resolve a normalized label only when one readable entity confirms it.
 
     Keep the two eligibility checks in the caller's snapshot. Registry entries
     outlive a rename. Ignore stale spellings and never follow a redirect. A
     mention in a record, including an indexed nickname, cannot establish its subject.
     """
+    # Start with the registry. Starting with records can decode every readable
+    # entity payload just to rule out an ordinary topic that names nobody.
     people = connection.execute(
         f"""
         SELECT r.record_id,r.current_revision,r.source_tier,min(a.first_watermark) AS introduced,
                json_extract(p.payload_json,'$.name') AS name, {DISPLAY_NAME_TIER} AS name_tier
-        FROM entity_aliases a JOIN records r ON r.record_id=a.entity_id
+        FROM entity_aliases a CROSS JOIN records r ON r.record_id=a.entity_id
         {eligible}
           AND r.collection='entities' AND r.lifecycle='active'
           AND a.label_norm=?
@@ -826,10 +836,10 @@ def _search_subject(
             OR EXISTS (SELECT 1 FROM json_each(p.payload_json,'$.aliases') alias
                        WHERE alias.type='text' AND tedd_normalize_key(alias.value)=a.label_norm))
         GROUP BY r.record_id LIMIT 2""",
-        (*parameters, normalize(label)),
+        (*parameters, label),
     ).fetchall()
     if len(people) != 1:
-        return [], 0, "ambiguous_subject" if people else "subject"
+        return None, "ambiguous_subject" if people else "subject"
     person = people[0]
     key = str(person["record_id"])
     # Check current membership in the payload but count the earliest use
@@ -847,7 +857,26 @@ def _search_subject(
         or not origin
         or origin[0] not in CONFIRMING_TIERS
     ):
-        return [], 0, "unconfirmed_subject"
+        return None, "unconfirmed_subject"
+    return person, "subject"
+
+
+def _search_subject(
+    connection: sqlite3.Connection,
+    label: str,
+    facet: str | None,
+    eligible: str,
+    parameters: Sequence[object],
+    limit: int,
+    offset: int,
+    records_loader: RecordsLoader,
+    normalize: Callable[[object], str],
+) -> tuple[list[ScopedRecordSnapshot], int, str]:
+    """Read the confirmed subject or its independently eligible current facts."""
+    person, mode = _resolve_subject(connection, normalize(label), eligible, parameters)
+    if person is None:
+        return [], 0, mode
+    key = str(person["record_id"])
     if facet is None:
         ids = [key]
     else:
@@ -877,10 +906,12 @@ def _search_subject(
               AND tedd_claim_period(r.lifecycle,json_extract(p.payload_json,'$.active'),r.source_tier,
                   json_extract(p.payload_json,'$.valid_from'),json_extract(p.payload_json,'$.valid_to'))='effective'
             ORDER BY r.last_watermark DESC, r.record_id LIMIT ?""",
-            (*parameters, key, normalize(facet), limit + 1),
+            (*parameters, key, normalize(facet), offset + limit + 1),
         )
         ids = [str(row[0]) for row in rows]
-    records = [cast(ScopedRecordSnapshot, row) for row in records_loader(ids[:limit])]
+    records = [
+        cast(ScopedRecordSnapshot, row) for row in records_loader(ids[offset : offset + limit])
+    ]
     for item in records:
         item["matched_subject"] = {
             "record_id": key,
@@ -889,6 +920,238 @@ def _search_subject(
             "basis": "name" if normalize(person["name"]) == normalize(label) else "alias",
         }
     return records, len(ids), "subject"
+
+
+def _match_metadata(connection: sqlite3.Connection, rows: list[sqlite3.Row]) -> sqlite3.Cursor:
+    """Load one batch of eligible payloads by snapshot-local rowid, in rank order."""
+    return connection.execute(
+        """
+        SELECT json_extract(p.payload_json,'$.status') AS status,
+               json_extract(p.payload_json,'$.authority_state') AS authority,
+               substr(json_extract(p.payload_json,'$.summary'),1,513) AS summary,
+               substr(json_extract(p.payload_json,'$.title'),1,513) AS title,
+               substr(json_extract(p.payload_json,'$.entity_refs'),1,513) AS subjects,
+               CASE WHEN json_type(p.payload_json,'$.active') IS NOT NULL THEN
+                   tedd_claim_period(json_extract(p.payload_json,'$.lifecycle'),
+                       json_extract(p.payload_json,'$.active'),json_extract(p.payload_json,'$.source_tier'),
+                       json_extract(p.payload_json,'$.valid_from'),json_extract(p.payload_json,'$.valid_to'))
+               END AS period
+        FROM json_each(?) candidates CROSS JOIN record_revision_payloads p ON p.rowid=candidates.value
+        ORDER BY candidates.key
+        """,
+        (json.dumps([row["payload_id"] for row in rows]),),
+    )
+
+
+@dataclass(slots=True)
+class _UpdateSeries:
+    """Share a count across hits without retaining each copy of the normalized text."""
+
+    count: int = 0
+    first_hit: int | None = None
+
+    @property
+    def recurring(self) -> bool:
+        return self.count >= 3
+
+
+def _update_pattern(row: sqlite3.Row, info: sqlite3.Row) -> tuple[object, ...]:
+    """Group short numbered updates. Keep accepted and clipped evidence separate."""
+    status, authority, summary, title, subjects, _ = info
+    if not summary or authority == "accepted":
+        return ()
+    if len(summary) > 512 or len(title or "") > 512 or len(subjects or "") > 512:
+        return ()
+    words = summary.casefold().split()
+    if len(words) < 6:
+        return ()
+    # Normalize standalone sequence numbers. Keep punctuation in dates, prices and IDs.
+    for index, word in enumerate(words):
+        if word[0].isdecimal() and word.rstrip(".,;:!?").isdecimal():
+            words[index] = ""
+    return (
+        row["collection"],
+        row["lifecycle"],
+        status,
+        row["source_tier"],
+        title,
+        subjects,
+        tuple(words),
+    )
+
+
+_SERIAL = re.compile(r" \d+[.,;:!?]*(?= |$)")
+
+
+def _repeat_key(row: sqlite3.Row, info: sqlite3.Row) -> tuple[object, ...]:
+    """Recognize a strict subset of the updates grouped by _update_pattern."""
+    status, authority, summary, title, subjects, _ = info
+    collection = row["collection"]
+    if collection == "claims" or not summary or len(summary) > 512:
+        return ()
+    # Only one standalone number may differ. Other whitespace, case and
+    # punctuation must match literally or we repeat the full comparison.
+    return (
+        collection,
+        row["lifecycle"],
+        row["source_tier"],
+        status,
+        authority,
+        title,
+        subjects,
+        tuple(_SERIAL.split(summary, 1)),
+    )
+
+
+def _evidence_order(row: sqlite3.Row, info: sqlite3.Row, order: str) -> int:
+    """A superseded claim can still be effective until its replacement starts."""
+    if row["collection"] == "claims":
+        period = info["period"]
+        if period not in ("historical", "effective"):
+            return 2  # An upcoming or unverified value establishes neither past nor present.
+        past = period == "historical"
+    else:
+        past = row["lifecycle"] == "superseded" or info["status"] in ("superseded", "resolved")
+    return int(past != (order == "history"))
+
+
+def _accepted_work(row: sqlite3.Row, info: sqlite3.Row) -> bool:
+    """Recognize an accepted decision or open commitment from a confirming source."""
+    return (
+        row["source_tier"] in CONFIRMING_TIERS
+        and row["lifecycle"] in (None, "active")
+        and info["authority"] == "accepted"
+        and (row["collection"], info["status"])
+        in {("decisions", "accepted"), ("open_loops", "open")}
+    )
+
+
+def _surface_work(
+    results: list[sqlite3.Row],
+    threads: list[tuple[_UpdateSeries, sqlite3.Row, bool]],
+    decision: sqlite3.Row | None,
+) -> None:
+    """Keep the first two hits, then make room for one open item and one accepted decision."""
+    selected = None
+    for group, row, accepted in threads:
+        if accepted:
+            selected = row
+            break
+        # Earlier records can describe open work without establishing approval.
+        if selected is None and not group.recurring:
+            selected = row
+    slot = 2
+    for item in (selected, decision):
+        if item is None:
+            continue
+        position = results.index(item)
+        if position < slot:
+            continue
+        if position > slot:
+            results.insert(slot, results.pop(position))
+        slot += 1
+
+
+def _rank_matches(
+    connection: sqlite3.Connection, cursor: sqlite3.Cursor, *, partial: bool, order: str
+) -> list[sqlite3.Row]:
+    """Prefer the requested period within a match tier, then diversify recurring updates."""
+    groups: defaultdict[tuple[object, ...], _UpdateSeries] = defaultdict(_UpdateSeries)
+    repeats: dict[tuple[object, ...], _UpdateSeries] = {}
+    distinct = _UpdateSeries()
+    tiers: defaultdict[tuple[int, int, bool], list[tuple[_UpdateSeries, sqlite3.Row]]] = (
+        defaultdict(list)
+    )
+    threads = []
+    decision = None
+    current_topic = not partial and order == "current"
+    preferred = 0
+    batch = cursor.fetchmany(_SEARCH_WINDOW)
+    if len(batch) < 2:
+        return batch
+    while batch:
+        for row, info in zip(batch, _match_metadata(connection, batch), strict=True):
+            coverage = row["matched_count"] if partial else row["exact"]
+            if repeats and (repeat := repeats.get(_repeat_key(row, info))) is not None:
+                # Only recurring, current full matches enter this table.
+                # Accepted work is always distinct, and claims need a date check.
+                preferred += 1
+                repeat.count += 1
+                tiers[-coverage, 0, False].append((repeat, row))
+                continue
+            priority = _evidence_order(row, info, order)
+            group = distinct
+            if priority == 0:
+                preferred += 1
+                key = _update_pattern(row, info)
+                if key:
+                    if partial:
+                        key = (tuple(sorted(row["matched_terms"].split(","))), key)
+                    group = groups[key]
+                    group.count += 1
+                    if group.count == 1:
+                        group.first_hit = row["hit"]
+                    elif current_topic and group.count == 3 and (key := _repeat_key(row, info)):
+                        repeats[key] = group
+                if (
+                    current_topic
+                    and decision is None
+                    and row["collection"] == "decisions"
+                    and _accepted_work(row, info)
+                ):
+                    decision = row
+                if current_topic and row["collection"] == "open_loops" and info["status"] == "open":
+                    accepted = _accepted_work(row, info)
+                    if accepted or (
+                        row["lifecycle"] == "active"
+                        and row["source_tier"] in CONFIRMING_TIERS
+                        and info["authority"] is None
+                    ):
+                        threads.append((group, row, accepted))
+                if preferred <= 2:
+                    group = distinct  # Keep the two newest hits from the requested period.
+            tiers[-coverage, priority, partial and not _accepted_work(row, info)].append(
+                (group, row)
+            )
+        # Use the same horizon on every page, even when the caller asks for one result.
+        if (
+            preferred >= _PAGE_HORIZON
+            and 2 * sum(g.count for g in groups.values() if g.recurring) < preferred
+        ):
+            break
+        batch = cursor.fetchmany(_SEARCH_WINDOW)
+    results = []
+    for tier in sorted(tiers):
+        repeated = []
+        for group, row in tiers[tier]:
+            # In shorter conversations a numbered update may recur just once.
+            # Keep its newest example and page the second behind distinct work.
+            if group.recurring or (
+                current_topic and group.count == 2 and row["hit"] != group.first_hit
+            ):
+                repeated.append(row)
+            else:
+                results.append(row)
+        results.extend(repeated)
+    _surface_work(results, threads, decision)
+    return results
+
+
+def _mismatched_hits(connection: sqlite3.Connection, rows: list[sqlite3.Row]) -> bool:
+    """Check the entire ranked window, including hits outside the index health sample."""
+    if not rows:
+        return False
+    mismatch = connection.execute(
+        f"""
+        SELECT 1 FROM json_each(?) hits
+        CROSS JOIN records r ON r.rowid=hits.value
+        LEFT JOIN records_fts ON records_fts.rowid=r.rowid
+        WHERE {_INDEX_MISMATCH}
+        LIMIT 1
+        """,
+        (json.dumps([row["hit"] for row in rows]),),
+    ).fetchone()
+    return mismatch is not None
 
 
 def search_scoped(
@@ -901,6 +1164,8 @@ def search_scoped(
     limit: int = 10,
     match: str = "all",
     facet: str | None = None,
+    offset: int = 0,
+    order: str = "current",
     collection_scope: bool = False,
     records_loader: RecordsLoader,
     watermark_loader: Callable[[], int],
@@ -909,17 +1174,23 @@ def search_scoped(
     """Search within a resolved subscription scope. Subject mode uses an exact label
     and optionally an exact effective fact key, independently of full-text matching.
 
-    ``all`` requires every term. ``any`` ranks records that contain at least one
+    ``all`` requires every term or an exact ID or confirmed alias.
+    ``any`` ranks records that contain at least one
     meaningful term. ``auto`` returns the all-terms result and ranks partial
-    matches only when no eligible record contains every term.
+    matches only when no eligible record contains every term. Topic ordering
+    favors current or past evidence without changing the records in scope.
     """
 
     if not isinstance(query, str) or not query.strip() or len(query) > MAX_SCOPED_SEARCH_CHARS:
         raise ValueError("Search query must contain 1 to 2,000 characters")
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
         raise ValueError("Search limit must be between 1 and 100")
+    if type(offset) is not int or not 0 <= offset <= 100:
+        raise ValueError("Search offset must be between 0 and 100")
     if match not in SCOPED_MATCH_MODES:
         raise ValueError("Search match must be all, any, auto or subject")
+    if order != "current" and (order != "history" or match == "subject"):
+        raise ValueError("Invalid search order")
     if facet is not None and (
         match != "subject" or not isinstance(facet, str) or not facet.strip() or len(facet) > 512
     ):
@@ -935,6 +1206,21 @@ def search_scoped(
         WHERE ({predicate}) AND r.sensitive=0
           AND COALESCE(r.lifecycle,'') NOT IN ('redacted','tombstoned')
     """
+    observed_damage = False
+
+    def ranked_candidates(
+        sql: str, bindings: list[object], window: int, *, partial: bool
+    ) -> list[sqlite3.Row]:
+        """Reselect before LIMIT on damage so a false hit cannot crowd out valid evidence."""
+        nonlocal observed_damage
+        cursor = connection.execute(sql, [*bindings, False, window])
+        rows = _rank_matches(connection, cursor, partial=partial, order=order)
+        if _mismatched_hits(connection, rows):
+            cursor = connection.execute(sql, [*bindings, True, window])
+            rows = _rank_matches(connection, cursor, partial=partial, order=order)
+            # Do not let a warning tell the caller which discarded text matched.
+            observed_damage = observed_damage or _mismatched_hits(connection, rows)
+        return rows
 
     def result(
         records: list[ScopedRecordSnapshot], found: int, mode: str, considered: Sequence[str]
@@ -945,10 +1231,10 @@ def search_scoped(
             "watermark": watermark_loader(),
             "result_count": len(records),
             "results": records,
-            "truncated": found > limit,
+            "truncated": found > offset + limit,
             "match_mode": mode,
             "considered_terms": [_display_term(term) for term in considered],
-            **_index_warnings(connection),
+            **_index_warnings(connection, observed=observed_damage),
         }
 
     if match == "subject":
@@ -959,6 +1245,7 @@ def search_scoped(
             current + eligible,
             parameters,
             limit,
+            offset,
             records_loader,
             dependencies.normalize_key,
         )
@@ -976,30 +1263,62 @@ def search_scoped(
         )
     )
     terms = list(expressions)
+    # On intact graphs, locate candidates by integer rowid and verify only the
+    # bounded window. When a label is damaged, the text and collection must
+    # still agree with the authorized record in that slot. Never follow the label.
+    verified = f"""(NOT ? OR (
+        SELECT {INDEX_DOCUMENT_MATCH} FROM records_fts WHERE records_fts.rowid=r.rowid
+    ))"""
 
     if match != "any":
+        # A new alias is absent from older text indexes. Only a complete,
+        # confirmed label can add the entity itself. Never expand a word in
+        # a longer question or grant access to another record through a link.
+        alias_id = None
+        if "*" not in query:
+            label = dependencies.normalize_key(query)
+            person, _ = _resolve_subject(connection, label, current + eligible, parameters)
+            if person is not None and dependencies.normalize_key(person["name"]) != label:
+                alias_id = person["record_id"]
         # Do not use corpus-wide BM25 here: unrelated records must not affect the
-        # ordering of authorized matches. Exact IDs lead, then matched recency.
-        rows = connection.execute(
+        # ordering of authorized matches.
+        window = _TOPIC_WINDOW if len(terms) > 1 else _SEARCH_WINDOW
+        rows = ranked_candidates(
             f"""
-            SELECT r.record_id
-            FROM records r
+            WITH hits(hit, exact) AS (
+                SELECT rowid, CASE WHEN record_id=? THEN 2 ELSE 1 END
+                FROM records WHERE record_id IN (?, ?)
+                UNION ALL
+                SELECT rowid, 0 FROM records_fts WHERE records_fts MATCH ?
+            )
+            SELECT r.record_id, hits.exact, hits.hit, r.collection, r.lifecycle, r.source_tier,
+                   p.rowid AS payload_id
+            FROM hits CROSS JOIN records r ON r.rowid=hits.hit
             {current}
             {eligible}
-              AND (r.record_id=? OR r.record_id IN (
-                SELECT record_id FROM records_fts WHERE records_fts MATCH ?))
-            ORDER BY CASE WHEN r.record_id=? THEN 0 ELSE 1 END,
-                     r.last_watermark DESC,r.record_id
+              AND (hits.exact OR (r.record_id<>? AND r.record_id IS NOT ? AND {verified}))
+            ORDER BY hits.exact DESC, r.last_watermark DESC, r.record_id
             LIMIT ?
             """,
-            [*parameters, query, " AND ".join(expressions.values()), query, limit + 1],
-        ).fetchall()
+            [
+                query,
+                query,
+                alias_id,
+                " AND ".join(expressions.values()),
+                *parameters,
+                query,
+                alias_id,
+            ],
+            window,
+            partial=False,
+        )
         partial_terms = _partial_match_terms(terms)
         # A one-term query has no partial form: the strict pass already ran it.
         if match == "all" or rows or not partial_terms or len(terms) == 1:
+            page = rows[offset : offset + limit]
             strict = [
                 cast(ScopedRecordSnapshot, record)
-                for record in records_loader(str(row[0]) for row in rows[:limit])
+                for record in records_loader(str(row[0]) for row in page)
             ]
             return result(strict, len(rows), "all_terms", terms)
     else:
@@ -1009,33 +1328,35 @@ def search_scoped(
     # Rank by how many distinct query terms one record contains. That count is a
     # property of the record alone, so no other record, in or out of scope, can
     # change it. Eligibility is applied before the limit, as in the strict path.
-    # Validation keeps each FTS rowid equal to its record's rowid.
+    # Large rowids often correspond to recent inserts. Feed those to the
+    # bounded sort first, while watermark and ID still decide the order.
     arms = " UNION ALL ".join(
         f"SELECT rowid AS hit, {index} AS term FROM records_fts WHERE records_fts MATCH ?"
         for index in range(len(partial_terms))
     )
-    rows = connection.execute(
-        f"""
+    sql = f"""
         WITH hits(hit, term) AS ({arms}),
         matched(hit, matched_count, matched_terms) AS (
-          SELECT hit, COUNT(*), GROUP_CONCAT(term) FROM hits GROUP BY hit
+            SELECT hit, COUNT(*), GROUP_CONCAT(term) FROM hits GROUP BY hit ORDER BY hit DESC
         )
-        SELECT r.record_id, m.matched_terms
+        SELECT r.record_id, m.matched_terms, m.matched_count, m.hit, r.collection,
+               r.lifecycle, r.source_tier, p.rowid AS payload_id
         FROM matched m
         JOIN records r ON r.rowid=m.hit
         {current}
-        {eligible}
+        {eligible} AND {verified}
         ORDER BY m.matched_count DESC, r.last_watermark DESC, r.record_id
         LIMIT ?
-        """,
-        [*(expressions[term] for term in partial_terms), *parameters, limit + 1],
-    ).fetchall()
+    """
+    bindings = [*(expressions[term] for term in partial_terms), *parameters]
+
+    rows = ranked_candidates(sql, bindings, _SEARCH_WINDOW, partial=True)
     matched_terms = {
         str(row[0]): [
             _display_term(partial_terms[index])
             for index in sorted(int(item) for item in str(row[1]).split(","))
         ]
-        for row in rows[:limit]
+        for row in rows[offset : offset + limit]
     }
     partial = [
         cast(
@@ -1097,6 +1418,7 @@ def search(
         )
     filter_values = [*collection_filter, *subjects]
     ids: list[str] = []
+    mislabeled = False
     exact = connection.execute(
         f"SELECT r.record_id FROM records r WHERE r.record_id=?{filters}",
         (query, *filter_values),
@@ -1116,13 +1438,15 @@ def search(
         if terms:
             expression = " OR ".join(expr for _, expr in terms)
             rows = connection.execute(
-                "SELECT r.record_id FROM records_fts JOIN records r ON r.rowid=records_fts.rowid "
-                f"WHERE records_fts MATCH ?{filters} "
+                "SELECT r.record_id, records_fts.record_id IS NOT r.record_id "
+                "FROM records_fts JOIN records r ON r.rowid=records_fts.rowid "
+                f"WHERE records_fts MATCH ?{filters} AND {INDEX_DOCUMENT_MATCH} "
                 "ORDER BY bm25(records_fts) LIMIT ?",
                 (expression, *filter_values, limit),
             )
             for row in rows:
                 record_id = str(row[0])
+                mislabeled = mislabeled or bool(row[1])
                 if record_id not in ids:
                     ids.append(record_id)
     except sqlite3.OperationalError as error:
@@ -1135,7 +1459,7 @@ def search(
         "watermark": watermark_loader(),
         "result_count": len(records),
         "results": records,
-        **_index_warnings(connection),
+        **_index_warnings(connection, observed=mislabeled),
     }
 
 

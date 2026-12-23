@@ -71,6 +71,8 @@ class GraphReadStore(Protocol):
         limit: int = 10,
         match: str = "all",
         facet: str | None = None,
+        offset: int = 0,
+        order: str = "current",
     ) -> Mapping[str, object]: ...
 
     def mutation_feed(
@@ -707,9 +709,11 @@ class GraphReadService:
             GraphReadError: ``scope_denied`` when the scope is not a subscription.
                 ``invalid_request`` when the query is not text, is blank or exceeds
                 ``max_query_chars``; when ``limit`` is not a positive integer or is
-                above 100 or ``max_page_size``; when ``max_chars`` is not an integer
+                above 100 or ``max_page_size``; when ``offset`` is not an integer
+                from 0 to 100; when ``max_chars`` is not an integer
                 from 2 to ``max_context_chars``; or when ``match`` is not ``all``,
                 ``any``, ``auto`` or ``subject``. Only subject lookup accepts a facet.
+                Order must be current, or history for topic searches.
                 Other scope failures, ownership failures and backend failures are
                 raised as the helpers classify them.
         """
@@ -726,9 +730,15 @@ class GraphReadService:
         limit = self._bounded_positive(request.limit, "search limit")
         if limit > 100:
             self._raise(GraphReadErrorCategory.INVALID_REQUEST, "search limit is too large")
+        if type(request.offset) is not int or not 0 <= request.offset <= 100:
+            self._raise(GraphReadErrorCategory.INVALID_REQUEST, "search offset is invalid")
         max_chars = self._search_char_budget(request.max_chars)
         if request.match not in ("all", "any", "auto", "subject"):
             self._raise(GraphReadErrorCategory.INVALID_REQUEST, "search match is invalid")
+        if request.order != "current" and (
+            request.order != "history" or request.match == "subject"
+        ):
+            self._raise(GraphReadErrorCategory.INVALID_REQUEST, "search order is invalid")
 
         if request.facet is not None and (
             request.match != "subject"
@@ -747,6 +757,8 @@ class GraphReadService:
                     limit=limit,
                     match=request.match,
                     facet=request.facet,
+                    order=request.order,
+                    offset=request.offset,
                 )
             )
 

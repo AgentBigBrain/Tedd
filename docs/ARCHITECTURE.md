@@ -97,16 +97,57 @@ task in the same database snapshot as the results. Search reuses the subscriptio
 selection rules: a record can match any included criterion, so an intentionally
 broad subscription stays broad. Out-of-scope, sensitive, redacted, tombstoned and
 missing-payload records cannot occupy the result limit, even through an exact ID.
-Records that contain every query term are ordered by exact ID first, then most
-recent record update and stable ID. When no eligible record contains every
-term, search returns labeled partial matches. It sets aside common function
-words and orders eligible records by how many distinct query terms each
-contains, then by update and ID. That count is a property of the single record.
+Full matches put the exact record ID first. A whole nickname can also match
+its entity ahead of ordinary text. The same current-label, scope, ambiguity
+and evidence checks apply as in subject mode. This adds at most one ID and
+never expands individual words or follows references. Partial matches prioritize the
+number of distinct terms present after setting aside common function words.
+The query takes up to 512 eligible hits in recency and ID order, or 4,096
+for multiword full matches. It uses full-text row positions to locate records
+and reads ranking fields from the selected payloads in the same snapshot.
+
+Before disclosure, scoped search checks the ranked window against the current
+record IDs, collections and stored search text. On a mismatch it repeats the
+selection with collection and text checks before the limit. A wrong index
+label alone can still yield a match under the record's own ID. Direct ID and
+confirmed nickname lookups use the records themselves. Warnings come from a
+fixed sample and surviving hits so discarded text cannot trigger a warning
+for just one query. Validation checks the full index. Searches never repair it.
+
+Within a match tier, current order favors effective claims and records that
+have not been superseded or resolved. History order reverses that preference.
+Upcoming and unverifiable claims follow both groups. A superseded claim can
+still be effective until its replacement starts. Both orders search the latest
+revision of each record. Partial ties favor accepted decisions and open work
+from confirming sources within the same period.
+
+The ranker starts with 512 hits. It considers another batch when fewer than
+201 hits match the preferred period or when at least half of that group
+consists of recurring updates. This covers the maximum offset and page size
+plus one result for truncation. Within the preferred period, the two latest
+full matches lead, then distinct evidence comes before series of three or more.
+For a pair of matching updates in current full results, the newer entry keeps
+its place and the second follows distinct evidence in its tier.
+Current full matches can bring one open item into third place. The most recent
+accepted commitment from a confirming source wins. If none qualifies, a
+distinct active item from a confirming source with open status and no recorded
+authority can surface for review. Its authority stays unchanged.
+The most recent decision with accepted status and authority from a confirming
+source can take the next slot, third or fourth, if it would otherwise rank
+lower. Both selections use the eligible window and leave the first two hits
+in place. Recency here follows the last recorded update.
+
+Grouping compares summaries of six or more words, ignoring standalone numbers,
+with the same title, subjects, collection, status, lifecycle, source tier and
+matched terms. Hits in one series share a count for the life of the search.
+Accepted records stay separate. Remaining ties retain recency
+and ID order. These preferences leave authority and evidence intact.
+A new write or an effective date boundary can change the order between pages.
 Neither ordering uses corpus-wide relevance statistics, so records outside the
 scope do not influence it. Both passes read the same database snapshot and apply
-the same eligibility rules before the limit. Output is sanitized before the
-result-list character limit is applied. Search adds no migration, dependency,
-source-byte access or change to global CLI search.
+the same eligibility rules before ranking and paging. Output is sanitized before the
+result-list character limit is applied. Global CLI search retains BM25 ranking
+and checks indexed text and collection against the record before applying its limit.
 
 Subscription context carries standing state ahead of recent records. A
 current-claims sheet lists the active claims in scope, each with the latest

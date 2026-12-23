@@ -311,6 +311,96 @@ class V4QueryConsistencyTests(V4TestCase):
                         result = store.search_subscription("scope", "massegasse", match=mode)
                         self.assertEqual(["venue"], [r["record_id"] for r in result["results"]])
 
+    def test_mislabeled_hit_uses_the_scoped_record_and_warns_even_outside_the_sample(self) -> None:
+        with self.create_store() as store:
+            rows = [change(f"place_{i:02}", name="Park") for i in range(32)]
+            rows[11] = change("place_11", name="Copper harbor")
+            applied(store, rows, fingerprint="labels")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"record_ids": ["place_11"]}, subscription_id="scope")
+            search = partial(store.search_subscription, "scope")
+            with store.connection:
+                store.connection.execute(
+                    "UPDATE records_fts SET record_id='place_12' WHERE record_id='place_11'"
+                )
+            before = store.connection.total_changes
+            for mode, query in (
+                ("all", "Copper harbor"),
+                ("auto", "Copper bay"),
+                ("any", "Copper bay"),
+            ):
+                with self.subTest(mode=mode):
+                    reply = search(query, match=mode)
+                    self.assertEqual(["place_11"], [r["record_id"] for r in reply["results"]])
+                    self.assertIn("warnings", reply)
+                    self.assertIn("incomplete", reply["warnings"][0])
+                    self.assertNotIn("place_12", str(reply))
+                    if mode != "all":
+                        self.assertEqual(["copper"], reply["results"][0]["matched_terms"])
+            self.assertEqual([], search("Park")["results"])
+            self.assertEqual(before, store.connection.total_changes)
+            with self.subTest(route="ranked"):
+                self.assertIn("warnings", store.search("Copper"))
+
+            # A query must not reveal displaced text via a query-dependent warning.
+            with store.connection:
+                store.connection.execute(
+                    """UPDATE records_fts SET record_id='place_11', search_text='private pasture'
+                       WHERE rowid=(SELECT rowid FROM records WHERE record_id='place_11')"""
+                )
+            for mode in ("all", "auto", "any"):
+                with self.subTest(discarded=mode):
+                    reply = search("private pasture", match=mode)
+                    self.assertEqual([], reply["results"])
+                    self.assertNotIn("warnings", reply)
+
+    def test_swapped_index_rows_cannot_supply_terms_for_another_record(self) -> None:
+        with self.create_store() as store:
+            visible = change("visible", name="Harbor")
+            applied(
+                store,
+                [
+                    visible,
+                    change("foreign", name="Violet quarry"),
+                    change("garden", name="Meadow"),
+                ],
+                fingerprint="swap",
+            )
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe(
+                "reader", {"record_ids": ["visible", "garden"]}, subscription_id="scope"
+            )
+            search = partial(store.search_subscription, "scope")
+            for label, section, text, query in (
+                ("foreign", "events", visible["search_text"], "Harbor"),
+                ("visible", "entities", "Violet quarry", "Violet quarry"),
+                ("foreign", "entities", "Violet quarry", "Violet quarry"),
+            ):
+                with store.connection:
+                    store.connection.execute(
+                        """UPDATE records_fts SET record_id=?, collection=?, search_text=?
+                           WHERE rowid=(SELECT rowid FROM records WHERE record_id='visible')""",
+                        (label, section, text),
+                    )
+                self.assertNotIn(
+                    "visible", [r["record_id"] for r in store.search(query)["results"]]
+                )
+                for mode in ("all", "auto", "any"):
+                    with self.subTest(label=label, text=text, mode=mode):
+                        reply = search(query, match=mode)
+                        self.assertEqual([], reply["results"])
+                        self.assertIn("incomplete", reply["warnings"][0])
+                        self.assertEqual(reply["warnings"], search("absent").get("warnings"))
+            self.assertEqual("visible", search("visible")["results"][0]["record_id"])
+            # A stronger false match may fill an entire small window. Check that
+            # reselecting admits the weaker eligible hit instead of just dropping it.
+            with mock.patch.object(v4_queries, "_SEARCH_WINDOW", 1):
+                for mode in ("auto", "any"):
+                    reply = search("Violet quarry meadow", match=mode, limit=1)
+                    self.assertEqual(["garden"], [r["record_id"] for r in reply["results"]])
+                    self.assertEqual(["meadow"], reply["results"][0]["matched_terms"])
+                    self.assertFalse(reply["truncated"])
+
     def test_missing_index_rows_warn_and_a_rescue_copy_can_be_repaired(self) -> None:
         with self.create_store() as store:
             applied(store, [change("venue", name="Harbor")], fingerprint="rescue")
@@ -698,6 +788,15 @@ class V4QueryConsistencyTests(V4TestCase):
             self.assertEqual([], store.search_subscription("both", "Mimí state")["results"])
             person = store.search_subscription("person", "mIMI\u0301", match="subject")
             self.assertEqual(["entity_subject"], [r["record_id"] for r in person["results"]])
+            # A nickname added later can find the readable identity on its own.
+            # Its presence cannot add a match to a claim-only subscription.
+            for mode in ("auto", "all"):
+                topic = store.search_subscription("both", "mIMI\u0301", match=mode)
+                self.assertEqual(["entity_subject"], [r["record_id"] for r in topic["results"]])
+                self.assertEqual(
+                    [], store.search_subscription("claim", "Mimí", match=mode)["results"]
+                )
+            self.assertEqual([], store.search_subscription("person", "Mimi")["results"])
             for scope, name, facet in (
                 ("person", "Mimí", "state"),
                 ("claim", "Mimí", "state"),
@@ -725,6 +824,8 @@ class V4QueryConsistencyTests(V4TestCase):
             )
             for args in (
                 {"match": "auto", "facet": "state"},
+                {"match": "subject", "order": "history"},
+                {"order": "recent"},
                 {"match": "subject", "facet": " "},
                 {"match": "subject", "facet": "x" * 513},
             ):
@@ -751,6 +852,7 @@ class V4QueryConsistencyTests(V4TestCase):
                 )
             alias["payload"]["aliases"] = []
             applied(store, [alias], fingerprint="removed", expected_revisions={"entity_subject": 2})
+            self.assertEqual([], store.search_subscription("both", "Mimí")["results"])
             for label in ("Subject", "Mimí"):
                 self.assertEqual(
                     [], store.search_subscription("both", label, match="subject")["results"]
@@ -770,6 +872,7 @@ class V4QueryConsistencyTests(V4TestCase):
                     store, [item], fingerprint=tier, expected_revisions={"entity_subject": revision}
                 )
                 result = store.search_subscription("scope", "Mimi", match="subject", facet="state")
+                self.assertEqual([], store.search_subscription("scope", "Mimi")["results"])
                 self.assertEqual(
                     ("unconfirmed_subject", []), (result["match_mode"], result["results"])
                 )
@@ -795,11 +898,17 @@ class V4QueryConsistencyTests(V4TestCase):
                 store.subscribe("reader", {"record_ids": ids}, subscription_id=scope)
             alone = store.search_subscription("one", "Mimi", match="subject", limit=1)
             self.assertEqual(["c_maya"], [r["record_id"] for r in alone["results"]])
-            tied = store.search_subscription("two", "Mimi", match="subject", limit=1)
-            self.assertEqual(
-                ("ambiguous_subject", [], False),
-                (tied["match_mode"], tied["results"], tied["truncated"]),
-            )
+            topic = store.search_subscription("one", "Mimi")
+            self.assertEqual(["c_maya"], [r["record_id"] for r in topic["results"]])
+            self.assertEqual([], store.search_subscription("two", "Mimi", limit=1)["results"])
+            for offset in (0, 1):
+                tied = store.search_subscription(
+                    "two", "Mimi", match="subject", limit=1, offset=offset
+                )
+                self.assertEqual(
+                    ("ambiguous_subject", [], False),
+                    (tied["match_mode"], tied["results"], tied["truncated"]),
+                )
             self.assertTrue(store.validate(full=True)["valid"])
 
     def test_subject_never_follows_redirects_or_treats_index_text_as_identity(self) -> None:
@@ -851,11 +960,28 @@ class V4QueryConsistencyTests(V4TestCase):
                 lifecycle="redirected", redirect_to="target", redirect_source_ref="reason"
             )
             applied(store, [item], fingerprint="redirect", expected_revisions={"entity_subject": 2})
+            visible = store.search_subscription("scope", "Mimi")["results"]
+            self.assertEqual(["claim_one"], [row["record_id"] for row in visible])
             for facet in (None, "state"):
                 result = store.search_subscription("scope", "Mimi", match="subject", facet=facet)
                 self.assertEqual([], result["results"])
                 self.assertNotIn("target", str(result))
             self.assertTrue(store.validate(full=True)["valid"])
+
+    def test_exact_nickname_follows_an_exact_id_without_duplicating_text_hits(self) -> None:
+        with self.create_store() as store:
+            person = change("jo", name="Josephine")
+            person["payload"].update(aliases=["Josie"], source_tier="explicit_user_statement")
+            person["search_text"] = "Josephine Josie"
+            note = partial(change, collection="events", name="Josie")
+            applied(store, [person, note("Josie"), note("event")], fingerprint="id-clash")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"all": True}, subscription_id="scope")
+            search = partial(store.search_subscription, "scope", "Josie", limit=1)
+            for offset, expected in enumerate(("Josie", "jo", "event")):
+                page = search(offset=offset)
+                self.assertEqual([expected], [item["record_id"] for item in page["results"]])
+                self.assertEqual(offset < 2, page["truncated"])
 
     def test_subscription_search_literal_terms_unicode_caps_and_stable_order(self) -> None:
         with self.create_store() as store:
@@ -891,6 +1017,371 @@ class V4QueryConsistencyTests(V4TestCase):
             for limit in (0, 101, True):
                 with self.subTest(limit=limit), self.assertRaises(ValueError):
                     store.search_subscription("scope", "logo", limit=limit)
+
+    def test_search_makes_room_for_distinct_evidence_and_pages_the_repeats(self) -> None:
+        with self.create_store() as store:
+            entry = partial(change, collection="events", name="Harbor delivery")
+            applied(
+                store, [entry("agreement", value="Courier confirmed Tuesday")], fingerprint="old"
+            )
+            series = [
+                entry(f"scan_{i}", value=f"Parcel {i} has arrived at the distribution center")
+                for i in range(13)
+            ]
+            applied(store, series, fingerprint="scans")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"all": True}, subscription_id="scope")
+            for match in ("all", "any"):
+                search = partial(store.search_subscription, "scope", "Harbor", match=match)
+                page = search(limit=3)
+                ids = [r["record_id"] for r in page["results"]]
+                self.assertEqual(["scan_0", "scan_1", "agreement"], ids)
+                self.assertEqual(page["results"][:2], search(limit=2)["results"])
+                self.assertTrue(page["truncated"])
+                tail = search(offset=3, limit=11)
+                self.assertFalse(tail["truncated"])
+                whole = page["results"] + tail["results"]
+                self.assertEqual(search(limit=100)["results"], whole)
+                self.assertCountEqual(
+                    ["agreement", *(row["record_id"] for row in series)],
+                    [row["record_id"] for row in whole],
+                )
+            # The same number of matching words can identify different parcels.
+            numbered = store.search_subscription("scope", "Harbor 10 11 12 Tuesday", match="any")
+            self.assertEqual(
+                ["scan_10", "scan_11", "scan_12", "agreement"],
+                [r["record_id"] for r in numbered["results"][:4]],
+            )
+            for bad in (True, -1, 101):
+                with self.assertRaises(ValueError):
+                    search(offset=bad)
+
+    def test_topic_reuses_only_verified_repeats_with_the_same_evidence(self) -> None:
+        with self.create_store() as store:
+            report = partial(change, collection="decisions", name="Dock repairs")
+            template = "Review {} of the rail at the west dock"
+            reports = [report(f"log_{i:02}", value=template.format(i)) for i in range(18)]
+            for item in reports:
+                item["payload"].update(status="accepted", source_tier="explicit_user_statement")
+            applied(store, reports, fingerprint="reports")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"all": True}, subscription_id="scope")
+            search = partial(store.search_subscription, "scope", "dock repairs", limit=20)
+            with mock.patch.object(
+                v4_queries, "_update_pattern", wraps=v4_queries._update_pattern
+            ) as normalize:
+                page = search()
+            self.assertEqual(
+                [x["record_id"] for x in reports], [x["record_id"] for x in page["results"]]
+            )
+            self.assertEqual(3, normalize.call_count)
+
+            # Same words, even the same status, do not establish the same authority.
+            reports[9]["payload"]["authority_state"] = "accepted"
+            reports[10]["payload"]["source_tier"] = "assistant_inference"
+            reports[11]["payload"]["summary"] = template.format("11.50")
+            reports[12]["payload"]["summary"] = template.format("12-14")
+            reports[13]["payload"]["summary"] = template.format("13B")
+            reports[14]["payload"]["summary"] = template.format("14").replace("west", "east")
+            reports[15]["payload"]["title"] = "Dock repairs postponed"
+            reports[16]["payload"]["status"] = "proposed"
+            for item in reports:
+                item["search_text"] = item["payload"]["title"] + " " + item["payload"]["summary"]
+                item["expected_revision"] = 1
+            applied(store, reports, fingerprint="distinct")
+            ids = [x["record_id"] for x in search()["results"]]
+            self.assertEqual(["log_00", "log_01", *(f"log_{i:02}" for i in range(9, 17))], ids[:10])
+            self.assertCountEqual([x["record_id"] for x in reports], ids)
+
+    def test_current_topic_keeps_one_of_each_update_pair_before_an_older_decision(self) -> None:
+        with self.create_store() as store:
+            entry = partial(change, collection="decisions", name="Stage lighting")
+            applied(store, [entry("decision", value="Use amber bulbs")], fingerprint="design")
+            updates = [
+                entry(f"report_{i}", value=f"The {side} rig passed check {i}.")
+                for i, side in enumerate(("west", "east", "center") * 2)
+            ]
+            applied(store, updates, fingerprint="checks")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"all": True}, subscription_id="scope")
+            search = partial(store.search_subscription, "scope", "stage lighting", limit=4)
+            self.assertEqual(
+                ["report_0", "report_1", "report_2", "decision"],
+                [r["record_id"] for r in search()["results"]],
+            )
+            self.assertEqual(
+                ["report_3", "report_4", "report_5"],
+                [r["record_id"] for r in search(offset=4)["results"]],
+            )
+
+    def test_topic_makes_room_for_one_open_thread_among_newer_mentions(self) -> None:
+        with self.create_store() as store:
+            cases = (
+                ("a_unmarked", "open", None, "explicit_user_statement", True),
+                ("accepted", "open", "accepted", "explicit_user_statement", True),
+                ("suggested", "open", "candidate", "explicit_user_statement", False),
+                ("done", "resolved", "accepted", "explicit_user_statement", False),
+                ("guess", "open", "accepted", "assistant_inference", False),
+            )
+            loops = []
+            for key, status, authority, tier, _ in cases:
+                loop = change(
+                    key, collection="open_loops", name="Bay tour", value="Send the boarding passes"
+                )
+                loop["payload"].update(status=status, source_tier=tier)
+                if authority:
+                    loop["payload"]["authority_state"] = authority
+                if key == "accepted":
+                    # The semantic capture writer omits lifecycle for accepted loops.
+                    del loop["payload"]["lifecycle"]
+                loops.append(loop)
+            applied(store, loops, fingerprint="promises")
+            notes = [change(f"log_{i:02}", collection="events", name="Bay tour") for i in range(14)]
+            applied(store, notes, fingerprint="conversation")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            for key, _, _, _, promoted in cases:
+                with self.subTest(key=key):
+                    store.subscribe(
+                        "reader",
+                        {"record_ids": [key], "collections": ["events"]},
+                        subscription_id=key,
+                    )
+                    search = partial(store.search_subscription, key, "bay tour")
+                    page = search(limit=3)["results"] + search(offset=3, limit=1)["results"]
+                    tail = [key, "log_02"] if promoted else ["log_02", "log_03"]
+                    self.assertEqual(["log_00", "log_01", *tail], [r["record_id"] for r in page])
+                    if promoted:
+                        past = search(order="history", limit=3)["results"]
+                        self.assertEqual("log_02", past[2]["record_id"])
+            # At the same watermark, the unmarked item sorts before the accepted one.
+            store.subscribe("reader", {"all": True}, subscription_id="both")
+            best = store.search_subscription("both", "bay tour", limit=4)["results"]
+            self.assertEqual(
+                ["log_00", "log_01", "accepted", "log_02"], [r["record_id"] for r in best]
+            )
+
+    def test_current_topic_surfaces_a_confirmed_decision_alongside_open_work(self) -> None:
+        with self.create_store() as store:
+            item = partial(change, name="Market delivery")
+            decision = partial(item, collection="decisions")
+            choices = []
+            for key, status, authority, tier in (
+                ("carrier", "accepted", "accepted", "explicit_user_statement"),
+                ("draft", "proposed", "accepted", "explicit_user_statement"),
+                ("guess", "accepted", "accepted", "assistant_inference"),
+                ("pending", "accepted", "candidate", "explicit_user_statement"),
+                ("route", "accepted", "accepted", "validated_structured_candidate"),
+                ("van", "accepted", "accepted", "explicit_user_statement"),
+            ):
+                choice = decision(key, value=f"Compare {key} against the current route")
+                choice["payload"].update(status=status, authority_state=authority, source_tier=tier)
+                del choice["payload"]["lifecycle"]
+                choices.append(choice)
+            # The earlier accepted choice sorts before both newer ones by ID.
+            applied(store, choices[:1], fingerprint="earlier")
+            promise = item("pickup", collection="open_loops", value="Book a driver")
+            promise["payload"].update(
+                status="open", authority_state="accepted", source_tier="explicit_user_statement"
+            )
+            applied(store, [*choices[1:], promise], fingerprint="work")
+            reports = [item(f"log_{i}", collection="events") for i in range(8)]
+            applied(store, reports, fingerprint="chatter")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            for key, scope, expected in (
+                ("all", {"all": True}, ["pickup", "route"]),
+                ("no_loop", {"collections": ["events", "decisions"]}, ["route", "log_2"]),
+                (
+                    "limited",
+                    {"collections": ["events"], "record_ids": ["draft"]},
+                    ["log_2", "log_3"],
+                ),
+            ):
+                with self.subTest(scope=key):
+                    store.subscribe("reader", scope, subscription_id=key)
+                    search = partial(store.search_subscription, key, "market delivery")
+                    head = search(limit=4)["results"]
+                    self.assertEqual(["log_0", "log_1", *expected], [r["record_id"] for r in head])
+                    self.assertEqual(
+                        head, search(limit=3)["results"] + search(offset=3, limit=1)["results"]
+                    )
+                    past = search(order="history", limit=4)["results"]
+                    self.assertEqual([f"log_{i}" for i in range(4)], [r["record_id"] for r in past])
+
+    def test_recurring_series_cannot_fill_a_topic_search_with_only_recent_templates(self) -> None:
+        with self.create_store() as store:
+            entry = partial(change, collection="events", name="Quarterly inventory")
+            applied(
+                store, [entry("first", value="The staging room was proposed")], fingerprint="first"
+            )
+            agreement = change("approved", collection="decisions", name="Quarterly inventory")
+            agreement["payload"].update(
+                status="accepted", authority_state="accepted", source_tier="explicit_user_statement"
+            )
+            applied(store, [agreement], fingerprint="approval")
+            # An uncommon past decision is still stale, even among recurring reports.
+            retired = change("retired", collection="decisions", name="Quarterly inventory")
+            retired["payload"].update(status="superseded", superseded_by="approved")
+            applied(store, [retired], fingerprint="replacement")
+            for batch in range(6):
+                reports = [
+                    entry(
+                        f"scan_{batch}_{i:02}",
+                        value=f"Zone {i % 8}A checked shelf {i}. No changes recorded.",
+                    )
+                    for i in range(90)
+                ]
+                applied(store, reports, fingerprint=f"reports_{batch}")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"all": True}, subscription_id="scope")
+            search = partial(store.search_subscription, "scope", "quarterly inventory")
+            self.assertEqual(
+                ["scan_5_00", "scan_5_01", "approved", "first"],
+                [r["record_id"] for r in search(limit=4)["results"]],
+            )
+            first = search(limit=100)
+            next_page = search(limit=100, offset=100)
+            self.assertEqual("retired", search(order="history", limit=1)["results"][0]["record_id"])
+            self.assertTrue(next_page["truncated"])
+            self.assertEqual(
+                200, len({r["record_id"] for r in first["results"] + next_page["results"]})
+            )
+
+            # A series of settled work must not obscure the earlier decision.
+            settled = [
+                change(
+                    f"done_{i}",
+                    collection="open_loops",
+                    name="Quarterly inventory",
+                    value=f"Completed review {i} of this warehouse",
+                )
+                for i in range(3)
+            ]
+            for loop in settled:
+                loop["payload"]["status"] = "resolved"
+            applied(store, settled, fingerprint="settled")
+            self.assertEqual("retired", search(order="history", limit=3)["results"][2]["record_id"])
+
+    def test_topic_search_distinguishes_replaced_evidence_before_paging(self) -> None:
+        with self.create_store() as store:
+            item = partial(change, name="Timber gate")
+            current = item("repair", collection="events", value="Consult the archive")
+            past = item("archive", collection="events")
+            past["payload"]["lifecycle"] = "superseded"
+            canceled = item("canceled", collection="open_loops")
+            canceled["payload"]["status"] = "superseded"
+            resolved = item("resolved", collection="open_loops")
+            resolved["payload"]["status"] = "resolved"
+            applied(store, [current], fingerprint="current")
+            applied(store, [past, canceled, resolved], fingerprint="past")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"all": True}, subscription_id="scope")
+            for match in ("all", "any"):
+                search = partial(store.search_subscription, "scope", "Timber gate", match=match)
+                self.assertEqual("repair", search(limit=1)["results"][0]["record_id"])
+                self.assertEqual("archive", search(offset=1)["results"][0]["record_id"])
+                self.assertEqual(
+                    ["archive", "canceled", "resolved", "repair"],
+                    [r["record_id"] for r in search(order="history")["results"]],
+                )
+            self.assertEqual(
+                "archive", store.search_subscription("scope", "archive")["results"][0]["record_id"]
+            )
+
+    def test_recurring_reports_do_not_demote_effective_claims_or_stronger_ties(self) -> None:
+        with self.create_store() as store:
+            date = "2099-01-01T00:00:00Z"
+            applied(store, [change("port")], fingerprint="location")
+            surface = change("dock", collection="claim_surfaces", namespace="port", name="Harbor")
+            applied(store, [surface], fingerprint="subject")
+            claim = partial(change, collection="claims", namespace="dock", name="Harbor")
+            older = claim("d_now", value="Pier")
+            older["payload"].update(
+                lifecycle="superseded", active=False, valid_to=date, superseded_by="e_future"
+            )
+            future = claim("e_future", value="Marina")
+            future["payload"]["valid_from"] = date
+            past = change("b_past", collection="decisions", name="Harbor permits")
+            past["payload"].update(status="superseded", superseded_by="c_next")
+            items = [
+                change("a_one", name="Harbor permits"),
+                change("a_two", name="Harbor permits"),
+                past,
+                change("c_next", collection="decisions", name="Harbor permits"),
+                older,
+                future,
+                *(
+                    change(
+                        f"report_{i}",
+                        collection="events",
+                        name="Harbor",
+                        value=f"Received report {i} from the dock",
+                    )
+                    for i in range(3)
+                ),
+            ]
+            applied(store, items, fingerprint="schedule")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"all": True}, subscription_id="scope")
+            rows = store.search_subscription("scope", "Harbor permits", match="any")["results"]
+            ids = [row["record_id"] for row in rows]
+            self.assertLess(ids.index("c_next"), ids.index("b_past"))
+            # Better term coverage still wins over a weaker match in a different series.
+            self.assertLess(ids.index("b_past"), ids.index("d_now"))
+            self.assertLess(ids.index("d_now"), ids.index("e_future"))
+
+    def test_partial_search_prefers_confirmed_decisions_and_open_work_within_a_tie(self) -> None:
+        with self.create_store() as store:
+            decision = change("decision", collection="decisions", name="Harbor terms")
+            owed = [
+                change(
+                    f"owed_{i}",
+                    collection="open_loops",
+                    name="Harbor follow-up",
+                    value=f"Send the revised invoice for {i} today",
+                )
+                for i in range(3)
+            ]
+            for item in [decision, *owed]:
+                # A generic capture carries status and authority without lifecycle.
+                item["payload"].pop("lifecycle")
+                item["payload"].update(
+                    status="accepted" if item is decision else "open",
+                    authority_state="accepted",
+                    source_tier="explicit_user_statement",
+                )
+            applied(store, [decision, *owed], fingerprint="agreement")
+            stale = change("stale", collection="decisions", name="Harbor terms")
+            stale["payload"].update(
+                status="superseded",
+                authority_state="accepted",
+                source_tier="explicit_user_statement",
+                superseded_by="decision",
+            )
+            proposed = change("proposed", collection="decisions", name="Harbor terms")
+            proposed["payload"].update(
+                status="proposed",
+                authority_state="candidate",
+                source_tier="explicit_user_statement",
+            )
+            applied(
+                store,
+                [
+                    change("comment", name="Harbor"),
+                    change("full", name="Harbor vendor"),
+                    stale,
+                    proposed,
+                ],
+                fingerprint="new",
+            )
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"all": True}, subscription_id="scope")
+            rows = store.search_subscription("scope", "Harbor vendor", match="any")["results"]
+            self.assertEqual(
+                ["full", "decision", "owed_0", "owed_1", "owed_2", "comment", "proposed", "stale"],
+                [r["record_id"] for r in rows],
+            )
+            self.assertEqual(["harbor"], rows[1]["matched_terms"])
+            self.assertEqual("superseded", cast(dict[str, object], rows[-1]["payload"])["status"])
 
     def test_subscription_search_finds_old_approval_without_recent_context_replacement(
         self,

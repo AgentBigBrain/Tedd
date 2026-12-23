@@ -1238,6 +1238,8 @@ class KnowledgeGraphV4:
         limit: int = 10,
         match: str = "all",
         facet: str | None = None,
+        offset: int = 0,
+        order: str = "current",
     ) -> _v4_queries.ScopedSearchResult:
         """Search current, non-sensitive records in one existing active scope."""
 
@@ -1253,6 +1255,8 @@ class KnowledgeGraphV4:
                 limit=limit,
                 match=match,
                 facet=facet,
+                order=order,
+                offset=offset,
                 records_loader=self.get_records,
                 watermark_loader=lambda: self.watermark,
                 dependencies=self._query_dependencies(),

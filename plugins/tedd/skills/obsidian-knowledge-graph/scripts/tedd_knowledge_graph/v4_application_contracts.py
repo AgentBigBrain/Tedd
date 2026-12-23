@@ -145,7 +145,9 @@ class SearchMemoryRequest:
     ``match`` is ``all``, ``any``, ``auto`` or ``subject``. Subject lookup
     takes an exact label and an optional exact fact key in ``facet``. The read
     service accepts a ``limit`` of at most 100 and cuts the result list to
-    ``max_chars`` characters.
+    ``max_chars`` characters. ``offset`` skips up to 100 ranked hits. Topic
+    searches can prefer replaced evidence with ``order="history"`` within
+    a match tier. Neither order filters out the other period.
     """
 
     session: GraphReadSession
@@ -155,6 +157,8 @@ class SearchMemoryRequest:
     max_chars: int = 12_000
     match: str = "auto"
     facet: str | None = None
+    offset: int = 0
+    order: str = "current"
 
 
 @dataclass(frozen=True)

@@ -61,8 +61,13 @@ MCP routes. Keep work local unless another lane materially helps.
 Use `search_memory`<!-- mcp:graph --> to supplement recent context when an older decision or
 detail matters. Reconcile the inbox independently. Follow the
 [scoped search procedure](../../obsidian-knowledge-graph/references/recall.md#on-demand-mcp-search)
-for literal queries, labeled partial matches, one deliberate prefix broadening
-when endings explain a miss, bounds, empty results and authority interpretation.
+for literal queries, verified nicknames and labeled partial matches.
+For what changed, use `order`<!-- mcp:graph.search_memory --> set to `history`
+when offered. Compare the previous record with its replacement. For what
+applies now, check the effective interval and status even on the first hit.
+Check the same search for another page with `offset`<!-- mcp:graph.search_memory -->
+when offered. Use one deliberate prefix broadening when endings explain a
+miss. Stay inside the task budget.
 Treat a partial match as a lead: it does not establish the unmatched words.
 
 ## During work

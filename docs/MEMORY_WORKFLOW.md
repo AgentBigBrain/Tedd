@@ -383,12 +383,33 @@ deliberately broad subscription remains broad.
 Text searches match saved words without regard to case; similar meaning alone
 is not a match. Search first looks for records that contain every word. For
 `logo approved`, a record with both words is a full match. An exact record ID
-takes priority; other full matches appear by most recent update, then ID.
+takes priority. When updates repeat the same wording, Tedd can make room
+for distinct evidence while keeping the newest updates in view. Reports
+with different titles or wording can still fill the page. Try a more
+specific search or continue to the next page.
 
-When no record contains every word, Tedd returns partial matches instead of an
+If you learned a nickname later, search for it on its own. For example,
+search for `Josie`, check which person it identifies, then try
+`Josephine boarding passes` to find the original conversation. If two people
+share the nickname, ask which one the user means.
+
+When recent messages bury a commitment, a current topic search can bring one
+open item near the top. Check who agreed to do what and whether it is still
+open before acting.
+
+For "Which logo do we use today?", Tedd favors current evidence among equally
+close matches. For "Which logo did this replace?", ask for a history search.
+On servers that offer `order`<!-- mcp:graph.search_memory -->, choose `history`
+to bring earlier decisions and expired facts forward. Both searches can show
+old and new records together. Check their dates and status. A planned change
+alone cannot confirm that it happened.
+
+When there are no full matches, Tedd returns partial matches instead of an
 empty list. It sets aside common words such as `what` and `the`, then lists the
 records that contain the most of the remaining words first. The result is
 marked `match_mode: any_terms`, and each record shows the words it matched.
+Among equally close matches, Tedd favors accepted decisions and open
+commitments backed by confirmed evidence.
 Treat a partial match as a lead to check: a record that matched `logo` but not
 `approved` does not show that the logo was approved. To accept full matches
 only, ask Tedd to search with `match`<!-- mcp:graph.search_memory --> set to `all`.
@@ -409,6 +430,12 @@ quotes or punctuation in that prefix. A full match still needs every other
 word. `harbor*` could find both `harborstudio` and `harborside`; that does not
 make them the same client. Try another relevant literal query if needed, while
 preserving the project's scope and the meaning of the question.
+
+When a page is full, ask Tedd to continue the same search. On servers that
+offer `offset`<!-- mcp:graph.search_memory -->, Tedd can skip up to 100 results already shown.
+For a change of plan, check the original decision and its replacement,
+including their dates and reasons. If the record only says what changed,
+leave the reason open.
 
 Check each result's status and evidence before acting. A record can reliably
 describe a proposed decision without establishing that anyone approved it.
