@@ -1690,6 +1690,43 @@ def _legacy_entity_claim_lines(
     return lines
 
 
+def _pending_intentions(
+    context: _ProjectionContext, events: Iterable[ProjectionRecord]
+) -> list[str]:
+    """Keep a reported plan separate from a claim or an accepted obligation.
+
+    The event timestamp dates the statement. The proposed date stays in the
+    speaker's wording, even when only a month or season was given.
+    """
+    if "projection_hot_set" not in context.graph:
+        return []
+    plans = (
+        event
+        for event in events
+        if event.get("kind") == "intention"
+        and event.get("status") == "planned"
+        and event.get("source_tier")
+        in ("explicit_user_statement", "validated_structured_candidate")
+    )
+    summary = _summary(
+        context,
+        plans,
+        lambda event: (
+            f"{_link_to_record(context, event['id'])} — "
+            f"{_projected_literal(context, event, event.get('summary'))} "
+            f"(original statement {context.hooks.markdown_literal(event.get('occurred_at'))}, "
+            f"last observation {context.hooks.markdown_literal(event.get('last_observed_at'))})"
+        ),
+    )
+    if not summary[0]:
+        return []
+    return [
+        "## Awaiting confirmation",
+        _render_bounded_summary(context, summary, empty="None", remainder_label="More plans"),
+        "",
+    ]
+
+
 def _render_entity_notes(context: _ProjectionContext) -> None:
     """Add one note per entity to ``context.notes``.
 
@@ -1772,6 +1809,7 @@ def _render_entity_notes(context: _ProjectionContext) -> None:
                 "## What Tedd remembers",
                 claim_section,
                 "",
+                *_pending_intentions(context, grouped.get("events", [])),
                 "## Relationships",
                 _folded_bullets(
                     context,

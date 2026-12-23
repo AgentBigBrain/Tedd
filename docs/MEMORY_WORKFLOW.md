@@ -150,6 +150,17 @@ prefers to be contacted, what a client agreed to, or a renewal date. Tedd saves
 only what your statement or the evidence supports, and leaves an unknown role
 or date unsaved.
 
+### Did the move happen?
+
+In December, Maya says she plans to move from Austin to Denver on January 1.
+Her signed Denver lease starts that day. On January 2, the lease is in force
+and the move still appears under **Awaiting confirmation** on Maya's page.
+Austin remains her last confirmed home if the evidence still supports it.
+
+When Maya later confirms she moved on January 3, record the move with
+that date. Keep the date she told you and the original proposal so readers
+can see why the dates differ. A reminder requires a separate commitment.
+
 ## Answer what is waiting
 
 Beside the fact sheet, Tedd reports how many accepted commitments are open,

@@ -376,6 +376,45 @@ Open loops may carry four optional operating fields: `owner_refs` is a list of p
 
 Open loops are episodes. A resolved loop cannot be reopened in place. If the same concern recurs, capture it with a new `created_at` so the prior resolution remains historical; changing only the explicit ID is rejected because the semantic episode identity would still collide.
 
+### Record a plan without changing a fact
+
+Use an event for the statement of intent. Keep the speaker and action in
+the title, the proposed date in the summary, and the time they said it in
+`occurred_at`. Keep partial dates in the speaker's words. Capture an
+authorized source with the statement. For example, this event records
+Maya's December announcement.
+
+```json
+{
+  "id": "event_maya_move",
+  "kind": "intention",
+  "status": "planned",
+  "title": "Maya plans to move to Denver",
+  "summary": "January 1, 2099",
+  "occurred_at": "2098-12-05T08:00:00Z",
+  "entity_refs": ["entity_maya"]
+}
+```
+
+An event takes its authority from the packet source. An event-level
+`source_tier` cannot lower it. Keep guesses out of an authoritative
+packet. If an inference merits capture, use a separate source at its
+actual tier. Leave tentative statements tentative.
+
+Give each plan its own identity. For another report about this plan,
+reuse its ID, title, people and original statement time. Date the new
+source with `observed_at`. A renewed intention stays `planned`. Use
+`canceled` only with evidence of cancellation. An explicit commitment
+to act needs its own accepted open loop.
+
+If Maya confirms the move, update that intention to `confirmed` in a
+reviewed capture. Keep its proposed date. Record the move as a separate
+event with its actual date. Identify the specific plan in the report of
+the outcome and cite the confirmation for both records. Sharing a source
+alone cannot establish which plan an event fulfills. If the link is
+unclear, leave the plan open. Change the residence claim only when the
+evidence supports that fact and its effective date.
+
 ### Settle or replace a decision
 
 To update a stored decision, recapture it with the same `id`, `title`,
