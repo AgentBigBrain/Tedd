@@ -3096,6 +3096,13 @@ class ProjectionIntegrationTests(TemporaryIntegrationCase):
         notes = list((vault / "Notes").rglob("*.md"))
         self.assertIn("Review Client Alpha", dashboard)
         self.assertTrue(any("Choose juniper" in note.read_text("utf-8") for note in notes))
+        entities = list((vault / "Notes" / "10 Entities").glob("*.md"))
+        self.assertTrue(entities)
+        for note in entities:
+            self.assertIn("This is a partial view.", note.read_text("utf-8"))
+        self.assertIn("This is a partial view.", dashboard)
+        table = vault / "Notes" / "30 Bases" / "claims.base"
+        self.assertIn("Claims (partial view)", table.read_text("utf-8"))
         with v4.open_store(path, readonly=True) as store:
             self.assertEqual(
                 store.connection.execute("SELECT COUNT(*) FROM records").fetchone()[0], count
@@ -3127,22 +3134,75 @@ class ProjectionIntegrationTests(TemporaryIntegrationCase):
             (json.dumps({"status": "accepted"}),),
         )
         db.execute("INSERT INTO revision_refs VALUES('decision',1,'7000')")
-        store = mock.Mock(connection=db)
+        db.execute("ALTER TABLE records ADD COLUMN source_tier TEXT")
+        db.execute("ALTER TABLE records ADD COLUMN sensitive INTEGER DEFAULT 0")
+        db.execute("UPDATE records SET collection='claim_surfaces' WHERE record_id='6000'")
+        switch = "2099-01-01T00:00:00Z"
+        for key, value, start, end in (
+            ("6001", "Austin", "2026-01-01T00:00:00Z", switch),
+            ("6002", "Denver", switch, None),
+        ):
+            db.execute(
+                "UPDATE records SET collection='claims', lifecycle=?, "
+                "source_tier='explicit_user_statement' WHERE record_id=?",
+                ("superseded" if end else "current", key),
+            )
+            payload = {
+                "value": value,
+                "active": not end,
+                "surface_ref": "6000",
+                "valid_from": start,
+                "valid_to": end,
+            }
+            db.execute(
+                "INSERT INTO record_revision_payloads VALUES(?,1,?)", (key, json.dumps(payload))
+            )
+        store = v4.KnowledgeGraphV4(
+            self.root / "graph.sqlite3", db, readonly=True, plan_hmac_key=PLAN_KEY
+        )
         with mock.patch.object(
-            v4_projection, "records_graph", side_effect=lambda _, ids, **kw: ids
+            v4_projection,
+            "records_graph",
+            side_effect=lambda _, ids, **kw: {"claims": [], "ids": ids},
         ):
             for count in (7499, 7500, 7501):
                 if count > 7499:
                     db.execute(
-                        "INSERT INTO records VALUES(?,'entities','active',1,1)", (str(count),)
+                        "INSERT INTO records(record_id,collection,lifecycle,last_watermark,current_revision) VALUES(?,'entities','active',1,1)",
+                        (str(count),),
                     )
-                selected, meta = integration._projection_graph(store)
+                with mock.patch.object(v4, "utc_now", return_value="2098-12-01T00:00:00Z"):
+                    selected, meta = integration._projection_graph(store)
                 self.assertEqual(meta["canonical_record_count"], count)
                 self.assertEqual(meta["complete"], count <= 7500)
-                self.assertTrue({"0", "decision", "7000"}.issubset(selected))
+                ids = selected["ids"]
+                assert isinstance(ids, set)
+                self.assertTrue({"0", "decision", "7000", "6001"}.issubset(ids))
+                periods = required_object_field(selected, "claim_periods")
+                self.assertEqual(periods["6001"], "effective")
+                self.assertEqual(meta["refresh_at"], "2099-01-01T00:00:00+00:00")
+                with mock.patch.object(v4, "utc_now", return_value=switch):
+                    after, _ = integration._projection_graph(store)
+                self.assertEqual(required_object_field(after, "claim_periods")["6002"], "effective")
                 if count > 7500:
-                    self.assertEqual(1501, len(selected))
-                    self.assertEqual(selected, integration._projection_graph(store)[0])
+                    self.assertEqual(1501, len(ids))
+                    with mock.patch.object(v4, "utc_now", return_value="2098-12-02T00:00:00Z"):
+                        self.assertEqual(selected, integration._projection_graph(store)[0])
+                    with (
+                        mock.patch.object(integration, "MAX_PROJECTION_ROOT_RECORDS", 3),
+                        mock.patch.object(v4, "utc_now", return_value="2098-12-02T00:00:00Z"),
+                    ):
+                        bounded, _ = integration._projection_graph(store)
+                        self.assertEqual(bounded["ids"], {"0", "decision", "7000", "6001"})
+                    with (
+                        mock.patch.object(integration, "MAX_PROJECTION_ROOT_RECORDS", 2),
+                        mock.patch.object(v4, "utc_now", return_value="2098-12-02T00:00:00Z"),
+                    ):
+                        omitted, partial = integration._projection_graph(store)
+                        self.assertEqual(omitted["ids"], {"0", "decision", "7000"})
+                        self.assertEqual(omitted["claim_periods"], {})
+                        self.assertFalse(partial["complete"])
+                        self.assertEqual(partial["refresh_at"], meta["refresh_at"])
             db.executemany(
                 "INSERT INTO revision_refs VALUES('0',1,?)",
                 db.execute("SELECT record_id FROM records").fetchall(),

@@ -97,6 +97,7 @@ from tedd_knowledge_graph import v4_review_answers as _v4_review_answers
 from tedd_knowledge_graph import v4_schema as _v4_schema
 from tedd_knowledge_graph import v4_store as _v4_store
 from tedd_knowledge_graph import v4_transactions as _v4_transactions
+from tedd_knowledge_graph.v4_claim_dates import ReadClock
 from tedd_knowledge_graph.v4_read_snapshot import read_snapshot as _read_snapshot
 
 SCHEMA_VERSION = _v4_schema.SCHEMA_VERSION
@@ -688,6 +689,8 @@ class KnowledgeGraphV4:
         """Take ownership of an open connection and its read-only and plan-key settings."""
         # Entity declarations and stored type names use the same Unicode normalization.
         connection.create_function("tedd_normalize_key", 1, normalize_key, deterministic=True)
+        self._clock = ReadClock()
+        connection.create_function("tedd_claim_period", 5, self._clock.period)
         self._session = _v4_store.StoreSession(
             path,
             connection,
@@ -697,7 +700,6 @@ class KnowledgeGraphV4:
         # Preserve the facade's historical mutable instance attributes.
         self.path = path
         self.readonly = readonly
-        self._preference_instant: str | None = None
 
     @classmethod
     def create(
@@ -759,19 +761,8 @@ class KnowledgeGraphV4:
     def read_snapshot(self) -> Iterator[None]:
         """Pin one materialized read, preserving any caller-owned transaction."""
 
-        with _read_snapshot(self.connection):
-            # A scheduled change may start between recent records and their summary.
-            previous = self._preference_instant
-            self._preference_instant = previous or utc_now()
-            try:
-                yield
-            finally:
-                self._preference_instant = previous
-
-    def _preference_now(self) -> str:
-        if self._preference_instant is None:
-            raise RuntimeError("Preference reads require a snapshot")
-        return self._preference_instant
+        with _read_snapshot(self.connection), self._clock.pin(utc_now):
+            yield
 
     def _query_dependencies(self) -> _v4_queries.QueryDependencies:
         """Resolve facade policy at call time for read-only query kernels."""
@@ -1212,7 +1203,7 @@ class KnowledgeGraphV4:
         applies no sensitivity or lifecycle filter. Results include the snapshot watermark.
         """
         with self.read_snapshot():
-            return cast(
+            result = cast(
                 dict[str, object],
                 _v4_queries.search(
                     self.connection,
@@ -1225,6 +1216,9 @@ class KnowledgeGraphV4:
                     dependencies=self._query_dependencies(),
                 ),
             )
+
+            self._clock.label(result["results"])
+            return result
 
     def _current_scope(
         self, subscription_id: str
@@ -1243,7 +1237,7 @@ class KnowledgeGraphV4:
 
         with self.read_snapshot():
             selector, predicate, parameters = self._current_scope(subscription_id)
-            return _v4_queries.search_scoped(
+            result = _v4_queries.search_scoped(
                 self.connection,
                 subscription_id,
                 query,
@@ -1257,6 +1251,9 @@ class KnowledgeGraphV4:
                 dependencies=self._query_dependencies(),
             )
 
+            self._clock.label(result["results"])
+            return result
+
     def preferences(self, subscription_id: str) -> dict[str, object]:
         """Read stated preferences without broadening the existing task scope."""
         with self.read_snapshot():
@@ -1267,7 +1264,6 @@ class KnowledgeGraphV4:
                 parameters,
                 subject_ids=sorted(set(selector["entity_ids"]) | set(selector["record_ids"])),
                 all_subjects=selector["all"],
-                now=self._preference_now(),
             )
 
     def review_loops(
@@ -1288,7 +1284,7 @@ class KnowledgeGraphV4:
                 subscription_id,
                 predicate,
                 parameters,
-                now=utc_now(),
+                now=self._clock.now,
                 accepted_only=accepted_only,
                 overdue_days=overdue_days,
                 age_days=age_days,
@@ -1333,7 +1329,7 @@ class KnowledgeGraphV4:
                 scope.parameters,
                 fold_clause=scope.fold_clause,
                 fold_parameters=scope.fold_parameters,
-                now=utc_now(),
+                now=self._clock.now,
             )
 
     def review_queue(self, subscription_id: str, *, limit: int = 20) -> _v4_review.ReviewQueue:
@@ -1349,7 +1345,7 @@ class KnowledgeGraphV4:
                 fold_clause=scope.fold_clause,
                 fold_parameters=scope.fold_parameters,
                 subject_ids=scope.subject_ids,
-                now=utc_now(),
+                now=self._clock.now,
                 limit=limit,
             )
 
@@ -1649,11 +1645,10 @@ class KnowledgeGraphV4:
         """
         with self.read_snapshot():
             subscription = self._subscription(subscription_id)
-            return _v4_coordination.context_pack(
+            result = _v4_coordination.context_pack(
                 self.connection,
                 subscription,
                 subscription_id,
-                now=self._preference_now(),
                 max_items=max_items,
                 max_chars=max_chars,
                 dependencies=_v4_coordination.ContextPackDependencies(
@@ -1663,6 +1658,9 @@ class KnowledgeGraphV4:
                     watermark_loader=lambda: self.watermark,
                 ),
             )
+
+            self._clock.label(result["records"])
+            return result
 
     def export_current_graph(
         self,

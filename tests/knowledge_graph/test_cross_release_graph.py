@@ -12,7 +12,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -22,6 +22,7 @@ RELEASES = {
     "v1.2.0-rc.17": "bb315cb93fe519634ddbd4905ac58e89e75582d1",
     "v1.2.0-rc.18": "b86806fd3acc66086a4946d6ee7b000fa9490137",
 }
+RC19 = ("v1.2.0-rc.19", "40d3c4212ce36f968d9018cc19b2787bb4c3e765")
 
 
 def release_scripts(tag: str, commit: str, dest: Path) -> Path:
@@ -50,18 +51,29 @@ def exercise(scripts: Path, root: Path, step: str) -> dict[str, object]:
     from platform_support import set_private_path_mode
 
     assert Path(graph.__file__).resolve().parent == scripts.resolve()
+    dated = step.startswith("dated-")
+    if dated:
+        step = step.removeprefix("dated-")
+        at = "2099-01-01T00:00:00Z" if step == "after" else "2098-12-31T23:59:59Z"
+        v4.utc_now = lambda: at
+        graph.utc_now = lambda: "2099-01-01T00:00:00Z" if step == "expired" else at
     config = root / "config.json"
     db = root / "graph.sqlite3"
 
-    def cli(*args: str) -> dict:
+    def cli(*args: str, refused: bool = False) -> dict:
         stream = io.StringIO()
+        errors = io.StringIO()
         with (
             redirect_stdout(stream),
+            redirect_stderr(errors),
             patch.object(sys, "argv", ["graph", "--config", str(config), *args]),
         ):
             code = graph.main()
+        if refused:
+            assert code and not stream.getvalue()
+            return json.loads(errors.getvalue())
         if code:
-            raise AssertionError((step, args[0], stream.getvalue()[:300]))
+            raise AssertionError((step, args[0], (errors.getvalue() or stream.getvalue())[:300]))
         return json.loads(stream.getvalue())
 
     def private(path: Path) -> None:
@@ -124,6 +136,16 @@ def exercise(scripts: Path, root: Path, step: str) -> dict[str, object]:
                 }
             ],
         }
+        if dated:
+            city = {
+                "family": "personal",
+                "key": "city",
+                "subject_refs": ["entity_demo"],
+                "surface_id": "surface_city",
+                "value": "Austin",
+                "valid_from": "2026-11-01T00:00:00Z",
+            }
+            packet["claims"] = [city]
         data = root / "sample.json"
         graph.atomic_write(data, json.dumps(packet))
 
@@ -164,6 +186,51 @@ def exercise(scripts: Path, root: Path, step: str) -> dict[str, object]:
         before = cli("doctor")["graph"]["watermark"]
         assert cli(*approved)["status"] == "duplicate"
         assert cli("doctor")["graph"]["watermark"] == before
+        if dated:
+            change = root / "dated.json"
+            graph.atomic_write(
+                change,
+                json.dumps(
+                    {
+                        "source": {
+                            **packet["source"],
+                            "observed_at": "2026-11-02T09:00:00Z",
+                            "title": "Address supplied in advance",
+                        },
+                        "claims": [
+                            {
+                                **city,
+                                "value": "Denver",
+                                "valid_from": "2099-01-01T00:00:00Z",
+                                "conflict_policy": "replace",
+                            }
+                        ],
+                    }
+                ),
+            )
+            replacement = [
+                "capture",
+                "--input",
+                str(change),
+                "--consumer-id",
+                "reader",
+                "--authority-ceiling",
+                "validated_structured_candidate",
+                "--allow-replace",
+                *provenance(),
+            ]
+            path = str(root / "dated.plan")
+            change_plan = cli(*replacement, "--dry-run", "--plan-output", path)
+            assert (
+                cli(
+                    *replacement,
+                    "--expect-plan-file",
+                    path,
+                    "--expect-fingerprint",
+                    change_plan["fingerprint"],
+                )["status"]
+                == "captured"
+            )
         cli("resolve-loop", "--id", "loop_demo", "--resolution", "Verified", *provenance())
         cli("redact", "--id", "decision_private", *provenance())
         cli(
@@ -227,9 +294,16 @@ def exercise(scripts: Path, root: Path, step: str) -> dict[str, object]:
         assert not store.search_subscription("scope_demo", "entity_other")["result_count"]
         if step in ("candidate", "restore"):
             assert store.search_subscription("scope_demo", "STRASSE")["result_count"] >= 1
-    cli("project", "--mode", "review_safe")
+    if step == "expired":
+        result = cli("project", "--mode", "review_safe", refused=True)
+        assert "date boundary" in result["error"]
+    else:
+        cli("project", "--mode", "review_safe")
     vault = root / "vault"
-    manifest = json.loads(next(vault.rglob(".codex-projection-manifest.json")).read_bytes())
+    manifest_path = next(vault.rglob(".codex-projection-manifest.json"))
+    manifest = json.loads(manifest_path.read_bytes())
+    if dated:
+        return dated_snapshot(graph, config, manifest_path.parent, manifest, context, state)
     return {
         "state": [state[k] for k in ("store_id", "generation", "watermark", "journal_head_hash")],
         "exact": record,
@@ -237,6 +311,59 @@ def exercise(scripts: Path, root: Path, step: str) -> dict[str, object]:
         "context": context["records"],
         "search": search,
         "notes": manifest["content_hashes"],
+    }
+
+
+def dated_snapshot(graph, config, path, manifest, context, state):
+    """Check every signed file, then expose only the intentional layout differences."""
+    hashes = manifest["content_hashes"]
+    key = json.loads(config.read_bytes())["projection_manifest_key"]
+    assert manifest["signature"] == graph.projection_manifest_signature(
+        key,
+        manifest["root_id"],
+        manifest["mode"],
+        manifest["generated_files"],
+        schema_version=manifest["schema_version"],
+        graph_watermark=manifest["graph_watermark"],
+        graph_sha256=manifest["graph_sha256"],
+        content_hashes=hashes,
+        canonical_store_schema_version=manifest["canonical_store_schema_version"],
+        projection_payload_schema_version=manifest["projection_payload_schema_version"],
+    )
+    assert set(hashes) == set(manifest["generated_files"])
+    affected = {"00 Dashboard.md", "30 Bases/claims.base"}
+    claims = {}
+    for name, digest in hashes.items():
+        data = (path / name).read_bytes()
+        assert hashlib.sha256(data).hexdigest() == digest
+        if name.startswith("10 Entities/") and b'kg_id: "entity_demo"' in data:
+            affected.add(name)
+            entity = data.decode()
+        if name.startswith("11 Claims/"):
+            affected.add(name)
+            claims[name] = data.decode()
+    assert len(claims) == 2 and len(affected) == 5
+    for claim in claims.values():
+        if "Austin" in claim:
+            # The redacted decision shares this statement's evidence.
+            assert "Evidence used: Evidence is not available in this view" in claim
+            assert "Sample restore check" not in claim
+            continue
+        target = claim.split("Evidence used: [[", 1)[1].split("|", 1)[0]
+        assert target.startswith(f"{path.name}/20 Evidence/")
+        note = target.removeprefix(f"{path.name}/") + ".md"
+        assert note in hashes
+        assert "Address supplied in advance" in (path / note).read_text(encoding="utf-8")
+    return {
+        "hashes": hashes,
+        "adjusted": sorted(affected),
+        "claims": claims,
+        "entity": entity,
+        "dashboard": (path / "00 Dashboard.md").read_text(encoding="utf-8"),
+        "table": (path / "30 Bases/claims.base").read_text(encoding="utf-8"),
+        "digest": manifest["graph_sha256"],
+        "state": state,
+        "facts": context["current_state"]["items"],
     }
 
 
@@ -255,6 +382,50 @@ class CrossReleaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             with self.assertRaisesRegex(AssertionError, "Expected v1.2.0-rc.17"):
                 release_scripts("v1.2.0-rc.17", RELEASES["v1.2.0-rc.18"], Path(name))
+
+    def test_dated_address_round_trip_keeps_unrelated_hashes_and_supporting_links(self) -> None:
+        from platform_support import set_private_path_mode
+
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name).resolve()
+            set_private_path_mode(tmp, 0o700)
+            old = release_scripts(*RC19, tmp)
+            root = tmp / "dated"
+            original = self.run_stage(old, root, "dated-create")
+            self.assertEqual(original["facts"][0]["value"], "Denver")
+            before = self.run_stage(ROOT / SCRIPTS, root, "dated-before")
+            self.assertEqual(before["facts"][0]["value"], "Austin")
+            self.assertIn("Austin", before["entity"].split("### Current")[1].split("###")[0])
+            self.assertIn("Denver", before["entity"].split("### Upcoming")[1].split("###")[0])
+            self.assertIn("2099-01-01", before["dashboard"])
+            self.assertIn("claim_period", before["table"])
+            for key in ("entity", "dashboard", "table"):
+                self.assertNotIn("partial view", before[key])
+            self.assertEqual(before, self.run_stage(ROOT / SCRIPTS, root, "dated-before"))
+            after = self.run_stage(ROOT / SCRIPTS, root, "dated-after")
+            held = self.run_stage(ROOT / SCRIPTS, root, "dated-expired")
+            self.assertEqual(held["hashes"], after["hashes"])
+            self.assertEqual(held["digest"], after["digest"])
+            self.assertEqual(after["facts"][0]["value"], "Denver")
+            self.assertIn("Denver", after["entity"].split("### Current")[1].split("###")[0])
+            self.assertIn("Austin", after["entity"].split("### Historical")[1])
+            self.assertNotEqual(before["digest"], after["digest"])
+            for reading in (before, after):
+                self.assertEqual(original["state"], reading["state"])
+                self.assertEqual(original["hashes"].keys(), reading["hashes"].keys())
+                changed = {k for k, v in original["hashes"].items() if reading["hashes"][k] != v}
+                self.assertEqual(changed, set(original["adjusted"]))
+                for path, claim in reading["claims"].items():
+                    self.assertIn(path.removesuffix(".md"), reading["entity"])
+                    original_city = "Austin" in claim
+                    lifecycle = "superseded" if original_city else "current"
+                    self.assertIn(f'lifecycle: "{lifecycle}"', claim)
+                    period = "historical" if original_city else "upcoming"
+                    if original_city == (reading is before):
+                        period = "effective"
+                    self.assertIn(f'claim_period: "{period}"', claim)
+            self.assertEqual(before, self.run_stage(ROOT / SCRIPTS, root, "dated-before"))
+            self.assertEqual(original, self.run_stage(old, root, "dated-check"))
 
     def test_released_graphs_round_trip_through_current_readers(self) -> None:
         from platform_support import set_private_path_mode

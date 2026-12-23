@@ -467,6 +467,21 @@ class PreferenceContextConflictTests(OutcomeFixture):
 class PreferenceRecallTests(PreferenceFixture):
     def test_real_mcp_endpoint_discloses_preferences_without_changing_the_graph(self):
         self.seed_preferences()
+
+        def location(value, start):
+            return self.preference(
+                surface_id="surface_city",
+                family="personal",
+                key="city",
+                value=value,
+                valid_from=start,
+                conflict_policy="replace",
+            )
+
+        with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
+            for city, year in (("Austin", 2021), ("Denver", 2099)):
+                request = self.packet_request(claims=[location(city, f"{year}-01-01T00:00:00Z")])
+                self.apply(store, dataclasses.replace(request, allow_replace=True))
         config = self.root / "reader-config.json"
         graph.atomic_write(config, json.dumps({"store_path": str(self.store_path)}))
         requests = [
@@ -512,6 +527,8 @@ class PreferenceRecallTests(PreferenceFixture):
         context = responses[1]["result"]["structuredContent"]
         self.assertEqual("preferences", next(iter(context)))
         self.assertEqual(3, len(context["preferences"]["items"]))
+        self.assertEqual(["Austin"], [item["value"] for item in context["current_state"]["items"]])
+        self.assertEqual("2099-01-01T00:00:00Z", context["current_state"]["items"][0]["valid_to"])
         self.assertLessEqual(len(json.dumps(context, ensure_ascii=False)), 12000)
         with v4.open_store(self.store_path, readonly=True, plan_hmac_key=PLAN_KEY) as store:
             self.assertEqual(before, store.state())

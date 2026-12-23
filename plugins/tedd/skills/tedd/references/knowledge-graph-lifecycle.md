@@ -30,10 +30,10 @@ use the [bounded review command](../../obsidian-knowledge-graph/references/recal
 within the same scope when that information matters.
 
 When the context pack carries a `current_state` section, read it before recent
-records. It holds the scope's current claims, each with the date validated
-evidence last confirmed it. Answer "what is true now" from those claims and use
-dated observations as supporting detail. A confirmed date shows when a claim
-was checked, not that it still holds. Follow the
+records. It shows which recorded values apply within the task's scope at
+read time. Keep disputes open. Check `time_basis` to distinguish a confirming
+observation from the time of the assertion. Neither date establishes that a
+planned event happened. Follow the
 [current-claims reference](../../obsidian-knowledge-graph/references/recall.md#current-claims)
 for its fields, limits and conflicts.
 

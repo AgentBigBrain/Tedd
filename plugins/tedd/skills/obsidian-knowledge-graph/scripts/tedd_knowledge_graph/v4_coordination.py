@@ -22,7 +22,11 @@ from tedd_knowledge_graph.v4_feed import (
     TokenSigner,
     TokenVerifier,
 )
-from tedd_knowledge_graph.v4_queries import JsonValue, mark_preference_conflicts
+from tedd_knowledge_graph.v4_queries import (
+    JsonValue,
+    mark_preference_conflicts,
+    preference_subject_sql,
+)
 
 
 class MutationFeedLoader(Protocol):
@@ -608,22 +612,35 @@ def current_record_predicate(selector: Selector) -> tuple[str, list[SqlParameter
 def folded_observation_clause(selector: Selector) -> tuple[str, list[SqlParameter]]:
     """SQL that is true when a claim visible in this scope cites record ``r``.
 
-    Only a non-sensitive claim that reached the truth surface folds a note, and
+    Only an effective non-sensitive claim on a visible surface folds a note, and
     only for a subscription that can read that claim.  A task that cannot see
     the claim therefore keeps seeing the note it summarizes.
     """
 
     membership, parameters = _membership_predicate(selector, "fc", "fh")
+    subjects = sorted(set(selector["entity_ids"]) | set(selector["record_ids"]))
     clause = (
         "EXISTS (SELECT 1 FROM revision_refs fr "
         "JOIN records fc ON fc.record_id=fr.record_id AND fc.current_revision=fr.revision "
         "JOIN record_revision_headers fh "
         "ON fh.record_id=fc.record_id AND fh.revision=fc.current_revision "
+        "JOIN record_revision_payloads fp "
+        "ON fp.record_id=fc.record_id AND fp.revision=fc.current_revision "
+        "JOIN records fs ON fs.record_id=json_extract(fp.payload_json,'$.surface_ref') "
         "WHERE fr.target_record_id=r.record_id AND fr.ref_kind='observation' "
         "AND fc.collection='claims' AND fc.sensitive=0 "
-        "AND fc.lifecycle IN ('current','conflicting','superseded') "
-        f"AND ({membership}))"
+        "AND fs.collection='claim_surfaces' AND fs.sensitive=0 AND fs.lifecycle='active' "
+        "AND tedd_claim_period(fc.lifecycle,json_extract(fp.payload_json,'$.active'),fc.source_tier,"
+        "json_extract(fp.payload_json,'$.valid_from'),json_extract(fp.payload_json,'$.valid_to'))='effective' "
+        f"AND ({membership}) "
+        "AND (COALESCE(json_extract(fp.payload_json,'$.family'),'')<>'preference' OR EXISTS ("
+        "SELECT 1 FROM record_revision_payloads sp "
+        "JOIN records er ON er.record_id=json_extract(sp.payload_json,'$.subject_refs[0]') "
+        "JOIN record_revision_payloads ep ON ep.record_id=er.record_id AND ep.revision=er.current_revision "
+        "WHERE sp.record_id=fs.record_id AND sp.revision=fs.current_revision "
+        f"AND {preference_subject_sql(subjects)})))"
     )
+    parameters.extend((int(selector["all"]), *subjects))
     return clause, parameters
 
 
@@ -632,7 +649,6 @@ def context_pack(
     subscription_row: sqlite3.Row,
     subscription_id: str,
     *,
-    now: str,
     max_items: int = 100,
     max_chars: int = 50_000,
     dependencies: ContextPackDependencies,
@@ -691,7 +707,6 @@ def context_pack(
         parameters,
         subject_ids=sorted(set(selector["entity_ids"]) | set(selector["record_ids"])),
         all_subjects=selector["all"],
-        now=now,
     )
     return {
         "subscription_id": subscription_id,

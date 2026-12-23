@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import AbstractSet, Protocol, TypeAlias, TypedDict, cast
 
-from .v4_contracts import time_value
+from .v4_claim_dates import VISIBLE_PREFERENCE_SUBJECT, instant
 from .v4_search_terms import MAX_SCOPED_SEARCH_CHARS, compile_query
 
 JsonScalar: TypeAlias = None | bool | int | float | str
@@ -1012,27 +1012,30 @@ def search(
     }
 
 
+def preference_subject_sql(subjects: Sequence[str]) -> str:
+    """Restrict recall and folding to visible, explicitly approved subjects.
+
+    Binding IDs directly avoids initializing a json_each virtual table under
+    the read-only queue authorizer on older SQLite versions.
+    """
+    slots = ",".join("?" for _ in subjects) or "NULL"
+    return f"{VISIBLE_PREFERENCE_SUBJECT} AND (? OR er.record_id IN ({slots}))"
+
+
 def _preference_time(value: object) -> str | None:
     """Comparable UTC instants without SQLite's millisecond rounding."""
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise ValueError("Preference dates must be ISO text")
-    return time_value(value).isoformat(timespec="microseconds")
+    date = instant(value)
+    return date.isoformat(timespec="microseconds") if date else None
 
 
 def _preference_query(
-    connection: sqlite3.Connection,
     predicate: str,
     parameters: Sequence[object],
     *,
     subject_ids: Sequence[str],
     all_subjects: bool,
-    now: str,
 ) -> tuple[str, list[object]]:
     """Count eligible values in this scope before either disclosure limit."""
-    connection.create_function("tedd_preference_time", 1, _preference_time, deterministic=True)
-    instant = _preference_time(now)
     sql = f"""
         SELECT r.record_id,r.current_revision,p.payload_json,
                (COUNT(*) OVER (PARTITION BY sr.record_id)>1
@@ -1048,19 +1051,13 @@ def _preference_query(
         JOIN records er ON er.record_id=json_extract(sp.payload_json,'$.subject_refs[0]')
         JOIN record_revision_payloads ep ON ep.record_id=er.record_id AND ep.revision=er.current_revision
         WHERE ({predicate}) AND r.collection='claims' AND r.sensitive=0
-          AND (r.lifecycle IN ('current','conflicting') AND json_extract(p.payload_json,'$.active')=1
-               OR r.lifecycle='superseded')
           AND json_extract(p.payload_json,'$.family')='preference'
-          AND tedd_preference_time(json_extract(p.payload_json,'$.valid_from'))<=?
-          AND (json_extract(p.payload_json,'$.valid_to') IS NULL
-               OR tedd_preference_time(json_extract(p.payload_json,'$.valid_to'))>?)
+          AND tedd_claim_period(r.lifecycle,json_extract(p.payload_json,'$.active'),r.source_tier,
+                 json_extract(p.payload_json,'$.valid_from'),json_extract(p.payload_json,'$.valid_to'))='effective'
           AND sr.collection='claim_surfaces' AND sr.sensitive=0 AND sr.lifecycle='active'
-          AND json_array_length(sp.payload_json,'$.subject_refs')=1
-          AND er.collection='entities' AND er.sensitive=0 AND er.lifecycle='active'
-          AND json_extract(ep.payload_json,'$.redirect_to') IS NULL
-          AND (? OR er.record_id IN (SELECT value FROM json_each(?)))
+          AND {preference_subject_sql(subject_ids)}
         """
-    return sql, [*parameters, instant, instant, all_subjects, json.dumps(list(subject_ids))]
+    return sql, [*parameters, all_subjects, *subject_ids]
 
 
 def mark_preference_conflicts(
@@ -1071,7 +1068,6 @@ def mark_preference_conflicts(
     *,
     subject_ids: Sequence[str],
     all_subjects: bool,
-    now: str,
 ) -> None:
     """Keep a dispute visible even when its separate preference summary will not fit."""
     candidates = {
@@ -1084,12 +1080,10 @@ def mark_preference_conflicts(
     if not candidates:
         return
     sql, values = _preference_query(
-        connection,
         predicate,
         parameters,
         subject_ids=subject_ids,
         all_subjects=all_subjects,
-        now=now,
     )
     # Filtering inside the window would hide a competitor outside the recent records.
     rows = connection.execute(
@@ -1108,17 +1102,15 @@ def preferences(
     *,
     subject_ids: Sequence[str],
     all_subjects: bool,
-    now: str,
 ) -> dict[str, object]:
     """Current stated preferences on explicitly approved, visible subjects."""
     sql, values = _preference_query(
-        connection,
         predicate,
         parameters,
         subject_ids=subject_ids,
         all_subjects=all_subjects,
-        now=now,
     )
+    connection.create_function("tedd_preference_time", 1, _preference_time, deterministic=True)
     rows = connection.execute(
         f"""
         {sql}

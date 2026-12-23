@@ -8,6 +8,13 @@ Read the [graph skill](../SKILL.md) for the shared invariants. Run command examp
 
 Project after successful capture or correction when a vault is configured.
 
+For v4 dated claims, compare the dashboard interval to the current UTC time.
+Offer a refresh on the next authorized use if the next change has passed or
+the clock moved before the stated interval, even with the same watermark.
+Use one updated projector. Verify the signed digest and all generated files.
+An older projector may label a future value current. After rollback, verify
+dates against stored evidence before relying on a regenerated view.
+
 ```bash
 python3 -B scripts/knowledge_graph.py project --mode review_safe
 ```

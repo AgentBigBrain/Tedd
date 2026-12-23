@@ -13,13 +13,12 @@ argument.
 
 from __future__ import annotations
 
-import datetime as dt
 import json
 import sqlite3
 from collections.abc import Sequence
 from typing import TypeAlias, TypedDict, cast
 
-from .v4_contracts import time_value
+from .v4_claim_dates import CONFIRMING_TIERS, instant
 from .v4_queries import ACCEPTED_COMMITMENT
 from .v4_review_answers import StoredRecord
 
@@ -36,8 +35,6 @@ MAX_SCOPED_RECORDS = 100
 DEFAULT_AGE_DAYS = 30
 MAX_AGE_DAYS = 36_500
 
-# Evidence at or above this authority counts as confirming a current claim.
-_CONFIRMING_TIERS = ("validated_structured_candidate", "explicit_user_statement")
 _VISIBLE = "r.sensitive=0 AND COALESCE(r.lifecycle,'') NOT IN ('redacted','tombstoned')"
 _CURRENT_JOIN = (
     "JOIN record_revision_headers h ON h.record_id=r.record_id AND h.revision=r.current_revision "
@@ -67,7 +64,10 @@ class CurrentClaim(TypedDict):
     key: JsonValue
     value: JsonValue
     valid_from: JsonValue
+    valid_to: JsonValue
     last_confirmed_at: JsonValue
+    time_basis: str
+    basis: str
     source_tier: JsonValue
     lifecycle: JsonValue
     effective_conflict: bool
@@ -228,17 +228,6 @@ def _payload(value: object) -> JsonObject:
     return decoded
 
 
-def _instant(value: object) -> dt.datetime | None:
-    """Read stored ISO text as a UTC instant; absent or unreadable text is ``None``."""
-
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        return time_value(value)
-    except ValueError:
-        return None
-
-
 def _bounded(value: int, maximum: int, label: str) -> int:
     """Accept integers from one through the maximum, raising ValueError for other values."""
     # An exact type check keeps a JSON boolean from passing as a count.
@@ -278,7 +267,7 @@ def _unfinished_loops(predicate: str) -> str:
 def _last_confirmed(connection: sqlite3.Connection, record_id: str, revision: int) -> str | None:
     """Latest observation time among a claim's validated evidence sources."""
 
-    placeholders = ",".join("?" for _ in _CONFIRMING_TIERS)
+    placeholders = ",".join("?" for _ in CONFIRMING_TIERS)
     rows = connection.execute(
         f"""
         SELECT json_extract(sp.payload_json,'$.observed_at')
@@ -289,12 +278,80 @@ def _last_confirmed(connection: sqlite3.Connection, record_id: str, revision: in
         WHERE e.record_id=? AND e.revision=? AND e.ref_kind='evidence'
           AND s.source_tier IN ({placeholders})
         """,
-        [record_id, revision, *_CONFIRMING_TIERS],
+        [record_id, revision, *CONFIRMING_TIERS],
     ).fetchall()
-    instants = [instant for row in rows if (instant := _instant(row[0])) is not None]
+    instants = [at for row in rows if (at := instant(row[0])) is not None]
     if not instants:
         return None
-    return max(instants).isoformat(timespec="seconds")
+    return max(instants).isoformat()
+
+
+def _ranked_claims(
+    connection: sqlite3.Connection,
+    eligible: str,
+    parameters: Sequence[object],
+    subject_ids: Sequence[str],
+    all_subjects: bool,
+    limit: int,
+) -> list[sqlite3.Row]:
+    """Merge bounded runs in the collection/lifecycle index's recency order.
+
+    A row outside the first page of its own priority and lifecycle cannot
+    enter the combined page. Only look for indirect mentions if space remains.
+    """
+    query = f"""
+        SELECT r.record_id,r.current_revision,r.last_watermark,p.payload_json,
+               sr.record_id AS surface_id,sp.payload_json AS surface_json
+        FROM records r {eligible}
+          AND r.lifecycle=?
+          AND (? OR EXISTS (
+              SELECT 1 FROM json_each(sp.payload_json,'$.subject_refs') s
+              WHERE s.value IN (SELECT value FROM json_each(?))))=?
+        ORDER BY r.last_watermark DESC,r.record_id
+        LIMIT ?
+    """
+    subjects = json.dumps(list(subject_ids))
+    page: list[sqlite3.Row] = []
+    for direct in (True, False):
+        remaining = limit - len(page)
+        rows: list[sqlite3.Row] = []
+        for lifecycle in ("current", "conflicting", "superseded"):
+            rows.extend(
+                connection.execute(
+                    query, [*parameters, lifecycle, all_subjects, subjects, direct, remaining]
+                )
+            )
+        rows.sort(key=lambda row: (-row["last_watermark"], row["record_id"]))
+        page.extend(rows[:remaining])
+        if len(page) == limit or all_subjects:
+            break
+    return page
+
+
+def _disputed_surfaces(
+    connection: sqlite3.Connection,
+    eligible: str,
+    parameters: Sequence[object],
+    page: Sequence[sqlite3.Row],
+) -> set[str]:
+    """Check all permitted current revisions on the returned surfaces, even off-page."""
+    if not page:
+        return set()
+    surfaces = sorted({row["surface_id"] for row in page})
+    slots = ",".join("?" for _ in surfaces)
+    # Start at the indexed surface references, not a second scan of all claims.
+    rows = connection.execute(
+        f"""
+        SELECT ref.target_record_id
+        FROM revision_refs ref CROSS JOIN records r {eligible}
+          AND ref.target_record_id IN ({slots}) AND ref.ref_kind='surface'
+          AND ref.record_id=r.record_id AND ref.revision=r.current_revision
+          AND ref.target_record_id=sr.record_id
+        GROUP BY ref.target_record_id HAVING COUNT(*) > 1
+        """,
+        [*parameters, *surfaces],
+    )
+    return {row[0] for row in rows}
 
 
 def _current_claims(
@@ -317,33 +374,21 @@ def _current_claims(
             "WHERE only_s.value=?)"
         )
         subject_parameters.append(only_subject)
-    rows = connection.execute(
-        f"""
-        SELECT r.record_id,r.current_revision,p.payload_json,sp.payload_json AS surface_json,
-               CASE WHEN ? OR EXISTS (
-                   SELECT 1 FROM json_each(sp.payload_json,'$.subject_refs') s
-                   WHERE s.value IN (SELECT value FROM json_each(?))) THEN 0 ELSE 1 END AS distance
-        FROM records r {_CURRENT_JOIN}
+    eligible = f"""
+        {_CURRENT_JOIN}
         JOIN records sr ON sr.record_id=json_extract(p.payload_json,'$.surface_ref')
         JOIN record_revision_payloads sp
           ON sp.record_id=sr.record_id AND sp.revision=sr.current_revision
         WHERE ({predicate}) AND r.collection='claims' AND r.sensitive=0
-          AND r.lifecycle IN ('current','conflicting')
-          AND json_extract(p.payload_json,'$.active')=1
           AND COALESCE(json_extract(p.payload_json,'$.family'),'')<>'preference'
+          AND tedd_claim_period(r.lifecycle,json_extract(p.payload_json,'$.active'),r.source_tier,
+                 json_extract(p.payload_json,'$.valid_from'),json_extract(p.payload_json,'$.valid_to'))='effective'
           AND sr.collection='claim_surfaces' AND sr.sensitive=0 AND sr.lifecycle='active'
           {subject_filter}
-        ORDER BY distance,r.last_watermark DESC,r.record_id
-        LIMIT ?
-        """,
-        [
-            int(all_subjects),
-            json.dumps(list(subject_ids)),
-            *parameters,
-            *subject_parameters,
-            limit + 1,
-        ],
-    ).fetchall()
+    """
+    values = [*parameters, *subject_parameters]
+    rows = _ranked_claims(connection, eligible, values, subject_ids, all_subjects, limit + 1)
+    disputed = _disputed_surfaces(connection, eligible, values, rows[:limit])
     items: list[CurrentClaim] = []
     for row in rows[:limit]:
         record_id = str(row["record_id"])
@@ -352,6 +397,7 @@ def _current_claims(
         surface = _payload(row["surface_json"])
         cited = payload.get("observation_refs")
         lifecycle = payload.get("lifecycle")
+        confirmed = _last_confirmed(connection, record_id, revision)
         items.append(
             {
                 "id": record_id,
@@ -362,11 +408,13 @@ def _current_claims(
                 "key": payload.get("key"),
                 "value": payload.get("value"),
                 "valid_from": payload.get("valid_from"),
-                "last_confirmed_at": _last_confirmed(connection, record_id, revision)
-                or payload.get("asserted_at"),
+                "valid_to": payload.get("valid_to"),
+                "last_confirmed_at": confirmed or payload.get("asserted_at"),
+                "time_basis": "observed_at" if confirmed else "asserted_at",
+                "basis": "dated_assertion",
                 "source_tier": payload.get("source_tier"),
                 "lifecycle": lifecycle,
-                "effective_conflict": lifecycle == "conflicting",
+                "effective_conflict": lifecycle == "conflicting" or row["surface_id"] in disputed,
                 "cited_observations": len(cited) if isinstance(cited, list) else 0,
             }
         )
