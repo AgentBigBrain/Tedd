@@ -9,6 +9,9 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Show reported plans under **Awaiting confirmation** on v4 entity pages.
+  Keep the proposed date separate from evidence of what happened.
+
 - Refresh the Obsidian dashboard, entity summaries, and Claims table when a
   recorded interval changes. Prioritize effective statements in large graphs
   and flag partial views and the next refresh date.

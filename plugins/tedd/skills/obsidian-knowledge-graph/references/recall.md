@@ -6,6 +6,14 @@ Read the [graph skill](../SKILL.md) for the shared invariants. Run command examp
 
 ## Recall workflow
 
+For an event of kind `intention`, read the title and summary together.
+`occurred_at` dates the original statement. The proposed date can be
+approximate. Treat `planned` as awaiting confirmation even after that
+date. A later observation can add evidence without reaffirming the plan.
+Check its source, the revisions of the specific plan and the separate
+outcome before saying what happened. A lease can be in force while a
+move remains unconfirmed.
+
 When a user questions a remembered statement, read [source-backed memory](../../tedd/references/source-backed-memory.md) and check the specific memory and saved source. Use the exact existing subscription, start with the bounded `source-evidence` command, and inspect relevant context before answering. Source integrity is not a truth verdict. A challenge does not authorize a durable correction or a wider client search.
 
 Use recall before working on an established client, site, repository, incident, release, or provider when prior decisions or unresolved work could affect the result.

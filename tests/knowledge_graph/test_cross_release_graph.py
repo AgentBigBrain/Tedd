@@ -314,10 +314,9 @@ def exercise(scripts: Path, root: Path, step: str) -> dict[str, object]:
     }
 
 
-def dated_snapshot(graph, config, path, manifest, context, state):
-    """Check every signed file, then expose only the intentional layout differences."""
+def signed_files(graph, path, manifest, key):
+    """Verify manifest ownership and every file before interpreting the Markdown."""
     hashes = manifest["content_hashes"]
-    key = json.loads(config.read_bytes())["projection_manifest_key"]
     assert manifest["signature"] == graph.projection_manifest_signature(
         key,
         manifest["root_id"],
@@ -331,11 +330,19 @@ def dated_snapshot(graph, config, path, manifest, context, state):
         projection_payload_schema_version=manifest["projection_payload_schema_version"],
     )
     assert set(hashes) == set(manifest["generated_files"])
-    affected = {"00 Dashboard.md", "30 Bases/claims.base"}
-    claims = {}
     for name, digest in hashes.items():
         data = (path / name).read_bytes()
         assert hashlib.sha256(data).hexdigest() == digest
+        yield name, data
+
+
+def dated_snapshot(graph, config, path, manifest, context, state):
+    """Expose only the intentional layout differences after verification."""
+    hashes = manifest["content_hashes"]
+    key = json.loads(config.read_bytes())["projection_manifest_key"]
+    affected = {"00 Dashboard.md", "30 Bases/claims.base"}
+    claims = {}
+    for name, data in signed_files(graph, path, manifest, key):
         if name.startswith("10 Entities/") and b'kg_id: "entity_demo"' in data:
             affected.add(name)
             entity = data.decode()
