@@ -91,6 +91,7 @@ class ProjectionManifestSignature(Protocol):
         content_hashes: dict[str, str] | None = None,
         canonical_store_schema_version: str | None = None,
         projection_payload_schema_version: str | None = None,
+        preserved_edit_files: list[str] | None = None,
     ) -> str: ...
 
 

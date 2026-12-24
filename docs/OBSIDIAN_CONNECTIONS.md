@@ -7,9 +7,10 @@ behind them. Changes to memory go through Tedd; editing these generated notes
 does not change the database.
 
 If an ordinary refresh reports `projection_incomplete`, it preserved local
-changes to files whose generated content stayed the same. Other pages can
-still advance. If Tedd needs to replace or remove an edited page, it stops.
-Keep a private copy of your changes before resolving the conflict. Follow the
+changes and refreshed the other pages. An edited page may still be readable
+even after its record was removed. Links from an older page can be stale.
+Find the affected files in the private projection manifest under `preserved_edit_files`.
+Keep a private copy of your changes and follow the
 [recovery steps](../plugins/tedd/skills/obsidian-knowledge-graph/references/projection.md#local-edits)
 before relying on the refreshed view.
 

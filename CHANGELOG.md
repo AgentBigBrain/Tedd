@@ -9,6 +9,9 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Keep edited Obsidian pages in place when they need updating or removal,
+  refresh other pages and identify the held files in the private manifest.
+  The standalone project command exits with code 1 while edits remain.
 - On Windows, wait briefly when another process is replacing the graph
   during file format detection. Report persistent access failures without
   retrying a save.

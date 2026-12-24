@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
+import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 import knowledge_graph as kg
+import knowledge_graph_v4 as v4
 from tedd_knowledge_graph import projection_edits, source_files
 
-from tests.support.graph_cases import make_v3_graph
+from tests.support.graph_cases import canonical_v3_bytes, make_v3_graph
 
 DASHBOARD = "00 Dashboard.md"
 BASE = "30 Bases/claims.base"
@@ -100,36 +104,53 @@ class ProjectionEditTests(unittest.TestCase):
             (self.root / name).write_bytes(original[name])
         self.assertEqual(self.publish()["status"], "projected")
 
-    def test_edited_dashboard_blocks_its_replacement_before_any_write(self) -> None:
+    def test_edited_dashboard_blocks_its_replacement_only(self) -> None:
         dashboard = self.root / DASHBOARD
-        dashboard.write_bytes(dashboard.read_bytes() + b"\nOwner addition\n")
-        prior = self.inventory()
+        original = self.inventory()
+        edited = original[DASHBOARD] + b"\nOwner addition\n"
+        dashboard.write_bytes(edited)
         self.advance()
-        with self.assertRaisesRegex(ValueError, "owner edit"):
-            self.publish()
-        self.assertEqual(self.inventory(), prior)
+        for _ in range(2):
+            result = self.publish()
+            self.assertEqual(result["status"], "projection_incomplete")
+            self.assertEqual(dashboard.read_bytes(), edited)
+            self.assertNotIn("root", result)
+            self.assertNotIn(DASHBOARD, json.dumps(result))
+            self.assertIn("preserved_edit_files", str(result["recovery_hint"]))
+            self.assertTrue(self.inventory().keys() - original.keys())
+            signed = json.loads(self.manifest.read_bytes())
+            self.assertEqual(signed["status"], "projection_incomplete")
+            self.assertEqual(signed["preserved_edit_files"], [DASHBOARD])
+            self.assertEqual(
+                signed["content_hashes"][DASHBOARD], hashlib.sha256(original[DASHBOARD]).hexdigest()
+            )
+        dashboard.write_bytes(original[DASHBOARD])
+        self.assertEqual(self.publish()["status"], "projected")
+        self.assertIn(b"Choose the second hall", dashboard.read_bytes())
+        self.assertNotIn("preserved_edit_files", json.loads(self.manifest.read_bytes()))
 
     def test_stale_edited_page_cannot_be_deleted(self) -> None:
         original = self.inventory()
         note = next(name for name in original if name.startswith("10 Entities/"))
         (self.root / note).write_bytes(original[note] + b"\nOwner addition\n")
-        prior = self.inventory()
-        build = kg.build_projection_notes
-
-        def retire(
-            graph: dict[str, object], mode: str, root_name: str, *, skip_validation: bool
-        ) -> dict[str, str]:
-            notes = build(graph, mode, root_name, skip_validation=skip_validation)
-            del notes[note]
-            return notes
-
-        with mock.patch.object(kg, "build_projection_notes", side_effect=retire):
-            with self.assertRaisesRegex(ValueError, "owner edit"):
-                self.publish()
-            self.assertEqual(self.inventory(), prior)
-            (self.root / note).write_bytes(original[note])
-            self.assertEqual(self.publish()["deleted_files"], 1)
-            self.assertFalse((self.root / note).exists())
+        self.assertTrue(kg.redact_record(self.graph, "entity_client_alpha_site")["changed"])
+        self.advance()
+        for _ in range(2):
+            result = self.publish()
+            self.assertEqual(result["status"], "projection_incomplete")
+            self.assertNotIn(note, json.dumps(result))
+            self.assertIn(b"Choose the second hall", (self.root / DASHBOARD).read_bytes())
+            self.assertEqual(
+                (self.root / note).read_bytes(), original[note] + b"\nOwner addition\n"
+            )
+            signed = json.loads(self.manifest.read_bytes())
+            self.assertEqual(signed["preserved_edit_files"], [note])
+            self.assertEqual(
+                signed["content_hashes"][note], hashlib.sha256(original[note]).hexdigest()
+            )
+        (self.root / note).write_bytes(original[note])
+        self.assertEqual(self.publish()["deleted_files"], 1)
+        self.assertFalse((self.root / note).exists())
 
     def interrupt(self) -> None:
         original = self.inventory()
@@ -155,14 +176,93 @@ class ProjectionEditTests(unittest.TestCase):
         self.assertEqual(result["written_files"], 0)
         self.assertNotEqual(self.manifest.read_bytes(), before)
 
-    def test_edited_file_after_interruption_blocks_retry(self) -> None:
+    def test_edited_file_after_interruption_stays_held_on_retry(self) -> None:
         self.interrupt()
+        dashboard = self.root / DASHBOARD
+        planned = dashboard.read_bytes()
+        dashboard.write_bytes(planned + b"Owner addition\n")
+        self.assertEqual(self.publish()["status"], "projection_incomplete")
+        self.assertEqual(dashboard.read_bytes(), planned + b"Owner addition\n")
+        dashboard.write_bytes(planned)
+        self.assertEqual(self.publish()["status"], "projected")
+
+    def test_held_edit_blocks_mode_change(self) -> None:
+        kg.project_graph(self.graph, self.vault, "Notes", "operator_full", "a" * 64)
         dashboard = self.root / DASHBOARD
         dashboard.write_bytes(dashboard.read_bytes() + b"Owner addition\n")
         before = self.inventory()
-        with self.assertRaisesRegex(ValueError, "owner edit"):
+        with self.assertRaisesRegex(ValueError, "mode"):
             self.publish()
         self.assertEqual(self.inventory(), before)
+
+    def test_held_inventory_is_authenticated_and_fences_an_older_graph(self) -> None:
+        dashboard = self.root / DASHBOARD
+        dashboard.write_bytes(dashboard.read_bytes() + b"Owner addition\n")
+        self.advance()
+        self.assertEqual(self.publish()["status"], "projection_incomplete")
+        prior = self.inventory()
+        stale = kg.project_graph(make_v3_graph(), self.vault, "Notes", "review_safe", "a" * 64)
+        self.assertEqual(stale["status"], "stale_projection_skipped")
+        self.assertEqual(stale["prior_status"], "projection_incomplete")
+        self.assertIs(stale["publication_complete"], False)
+        self.assertNotIn("projected_watermark", stale)
+        self.assertEqual(prior, self.inventory())
+        signed = json.loads(prior[kg.PROJECTION_MANIFEST])
+        for tampering in (
+            {"preserved_edit_files": [BASE]},
+            {"preserved_edit_files": [DASHBOARD, DASHBOARD]},
+            {"status": "projected"},
+        ):
+            kg.atomic_write(self.manifest, json.dumps(signed | tampering), mode=0o600)
+            before = self.inventory()
+            with self.assertRaisesRegex(ValueError, "manifest"):
+                self.publish()
+            self.assertEqual(self.inventory(), before)
+        del signed["status"], signed["preserved_edit_files"]
+        kg.atomic_write(self.manifest, json.dumps(signed), mode=0o600)
+        with self.assertRaisesRegex(ValueError, "authentication"):
+            self.publish()
+
+    def test_held_edit_is_checked_again_before_manifest_and_can_be_moved_aside(self) -> None:
+        dashboard = self.root / DASHBOARD
+        edited = dashboard.read_bytes() + b"Owner addition\n"
+        dashboard.write_bytes(edited)
+        manifest = self.manifest.read_bytes()
+        self.advance()
+        write = source_files.write_bytes
+
+        def change(path: Path, data: bytes) -> None:
+            write(path, data)
+            dashboard.write_bytes(edited + b"Later edit\n")
+
+        with mock.patch.object(source_files, "write_bytes", side_effect=change):
+            with self.assertRaisesRegex(ValueError, "held page changed"):
+                self.publish()
+        self.assertEqual(self.manifest.read_bytes(), manifest)
+        self.assertEqual(self.publish()["status"], "projection_incomplete")
+        saved = dashboard.rename(self.vault / "saved.md")
+        self.assertEqual(self.publish()["status"], "projected")
+        self.assertEqual(saved.read_bytes(), edited + b"Later edit\n")
+        self.assertIn(b"Choose the second hall", dashboard.read_bytes())
+
+    def test_unmarked_or_unreadable_held_note_does_not_expose_the_path(self) -> None:
+        note = next(name for name in self.inventory() if name.startswith("10 Entities/"))
+        page = self.root / note
+        page.write_bytes(page.read_bytes() + b"Private annotation\n")
+        self.assertEqual(self.publish()["status"], "projection_incomplete")
+        before = self.inventory()
+        denied = PermissionError(13, "Access denied", str(page))
+        with mock.patch.object(projection_edits, "inspect_page", side_effect=denied):
+            with self.assertRaises(OSError) as failure:
+                self.publish()
+        self.assertNotIn(page.name, str(failure.exception))
+        self.assertEqual(before, self.inventory())
+        page.write_bytes(b"Private annotation\n")
+        before = self.inventory()
+        with self.assertRaisesRegex(ValueError, "unowned") as refusal:
+            self.publish()
+        self.assertNotIn(page.name, str(refusal.exception))
+        self.assertEqual(before, self.inventory())
 
     def test_missing_or_names_only_manifest_cannot_authorize_lost_edits(self) -> None:
         prior = json.loads(self.manifest.read_bytes())
@@ -186,6 +286,70 @@ class ProjectionEditTests(unittest.TestCase):
         self.assertEqual(self.inventory(), before)
         path.write_bytes(original)
         self.assertEqual(self.publish()["status"], "projected")
+
+    def test_committed_resolution_and_incomplete_refresh_have_distinct_cli_results(self) -> None:
+        config = self.vault / "config.json"
+        store = self.vault / "graph.sqlite3"
+        vault = self.vault / "vault"
+        vault.mkdir()
+        kg.set_private_path_mode(vault, 0o700)
+
+        def run(*args: str, expected: int = 0) -> dict[str, object]:
+            output, errors = io.StringIO(), io.StringIO()
+            argv = ["graph", "--config", str(config), *args]
+            with (
+                mock.patch.object(sys, "argv", argv),
+                redirect_stdout(output),
+                redirect_stderr(errors),
+            ):
+                self.assertEqual(kg.main(), expected, errors.getvalue())
+            self.assertFalse(errors.getvalue())
+            return dict(json.loads(output.getvalue()))
+
+        run("configure", "--store", str(store), "--vault", str(vault))
+        with v4.import_v3_graph(
+            self.graph,
+            store,
+            hashlib.sha256(canonical_v3_bytes(self.graph)).hexdigest(),
+            producer_agent_id="agent_a",
+            task_id="refresh",
+            plan_hmac_key=b"k" * 32,
+        ) as imported:
+            watermark = imported.state()["watermark"]
+        run("project")
+        path = vault / "Tedd Knowledge" / DASHBOARD
+        edited = path.read_bytes() + b"Private addition\n"
+        path.write_bytes(edited)
+        result = run(
+            "resolve-loop",
+            "--id",
+            "loop_client_alpha_review",
+            "--resolution",
+            "Verified",
+            "--producer-agent-id",
+            "agent_a",
+            "--task-id",
+            "refresh",
+            "--producer-run-id",
+            "run_1",
+            "--discovery-kind",
+            "loop_resolution",
+            "--based-on-watermark",
+            str(watermark),
+            "--project",
+        )
+        held = run("project", expected=1)
+        for report in (result["projection"], held):
+            assert isinstance(report, dict)
+            self.assertEqual(report["status"], "projection_incomplete")
+            self.assertIs(report["publication_complete"], False)
+            self.assertNotIn("complete", report["hot_set"])
+            self.assertNotIn("projected_record_count", report["hot_set"])
+            self.assertNotIn(str(vault), str(report))
+        self.assertEqual(path.read_bytes(), edited)
+        with v4.open_store(store, readonly=True) as reader:
+            self.assertEqual(reader.state()["watermark"], watermark + 1)
+            self.assertTrue(reader.validate(full=True)["valid"])
 
     def test_identity_is_checked_at_replacement_even_if_content_matches(self) -> None:
         self.advance()
