@@ -13,6 +13,7 @@ import errno
 import os
 import stat
 import sys
+import time
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -96,6 +97,7 @@ _PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
 _SDDL_REVISION_1 = 1
 _ERROR_FILE_EXISTS = 80
 _ERROR_ALREADY_EXISTS = 183
+_ERROR_SHARING_VIOLATION = 32
 _ERROR_LOCK_VIOLATION = 33
 _ERROR_NOT_LOCKED = 158
 _DRIVE_REMOTE = 4
@@ -579,11 +581,13 @@ class MutationGuardUnavailable(OSError):
     """This platform has no supported uncooperative-writer exclusion primitive."""
 
 
-def _windows_read_descriptor(path: Path, access: int, flags: int) -> int:
-    """Open an existing object while denying writes/renames; transfer handle ownership."""
+def _windows_read_descriptor(
+    path: Path, access: int, flags: int, *, share: int = _FILE_SHARE_READ
+) -> int:
+    """Open an existing object, denying writes and renames by default."""
     if not IS_WINDOWS:
         raise MutationGuardUnavailable(errno.ENOTSUP, "Windows descriptor unavailable")
-    handle = _KERNEL32.CreateFileW(str(path), access, _FILE_SHARE_READ, None, 3, flags, None)
+    handle = _KERNEL32.CreateFileW(str(path), access, share, None, 3, flags, None)
     if not handle or handle == ctypes.c_void_p(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
@@ -591,6 +595,39 @@ def _windows_read_descriptor(path: Path, access: int, flags: int) -> int:
     except BaseException:
         _KERNEL32.CloseHandle(handle)
         raise
+
+
+def open_store_probe(path: Path) -> int:
+    """Open an existing store for format detection. The caller closes the descriptor.
+
+    Use the native Windows error because a CRT open can report both sharing
+    violations and denied read access as EACCES. Allow concurrent SQLite writes
+    but pin the name during the read. Never follow a replacement link.
+    """
+    if not IS_WINDOWS:
+        nofollow = getattr(os, "O_NOFOLLOW", None)
+        nonblock = getattr(os, "O_NONBLOCK", None)
+        if nofollow is None or nonblock is None:
+            raise OSError(errno.ENOTSUP, "Safe store inspection unavailable")
+        return os.open(path, os.O_RDONLY | nofollow | nonblock)
+
+    deadline = time.monotonic() + 0.15
+    retries = 10
+    while True:
+        try:
+            return _windows_read_descriptor(
+                path, _GENERIC_READ, 0x00200000, share=_FILE_SHARE_READ | _FILE_SHARE_WRITE
+            )
+        except OSError as error:
+            if getattr(error, "winerror", None) != _ERROR_SHARING_VIOLATION or not retries:
+                raise
+            retries -= 1
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(0.01, remaining))
+            if time.monotonic() >= deadline:
+                raise
 
 
 def create_private_exclusive_file(path: Path) -> int:

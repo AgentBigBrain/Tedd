@@ -9,6 +9,9 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- On Windows, wait briefly when another process is replacing the graph
+  during file format detection. Report persistent access failures without
+  retrying a save.
 - Fit more complete facts in short task summaries by stating shared date
   information once. Keep the dates and any exceptions beside each fact.
 - Use an exact name or nickname to find an authorized subject and their

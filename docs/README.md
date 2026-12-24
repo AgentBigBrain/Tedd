@@ -17,7 +17,7 @@ development guidance and historical evidence.
 | [Local source walkthrough](sources/local-example.md) | Try metadata, preservation, reviewed memory binding, and evidence checking on disposable state |
 | [Source reference](sources/reference.md) | Supported formats and limits, selected file intake, inputs for reading saved sources and linking them to memory, and how to respond to each result |
 | [Source qualification](sources/qualification.md) | Current versions, source and installation status, verified routes, and platform limits |
-| [Architecture](ARCHITECTURE.md) | How agent instructions, identity, memory, scoped search ranking, source storage, and generated views fit together |
+| [Architecture](ARCHITECTURE.md) | How agent instructions, identity, memory, graph format detection, scoped search ranking, source storage, and generated views fit together |
 | [Glossary](../plugins/tedd/skills/tedd/references/glossary.md) | Plain-language definitions of Tedd's terms, the other names each one goes by, and an A-Z index; it ships inside the plugin so an installed assistant can read it |
 | [Identity and private profile](IDENTITY.md) | Operator setup, authorship, and account matching |
 | [Windows setup](WINDOWS_SETUP.md) | Verify the installed files, graph and source connections, and hooks after an update |
