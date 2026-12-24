@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Protocol, TypedDict, cast
 
 from tedd_knowledge_graph import v4_projection
+from tedd_knowledge_graph.v4_claim_dates import CONFIRMING_TIERS
 from tedd_knowledge_graph.v4_cli_contracts import InitializeRequest
 
 
@@ -86,6 +87,7 @@ class LifecycleStore(Protocol):
         expected_revisions: Mapping[str, object],
         idempotency_key: str,
         redaction_count: int = 0,
+        preflight: Callable[[], None] | None = None,
     ) -> dict[str, object]: ...
 
 
@@ -164,6 +166,8 @@ class MutationDependencies:
     blank_graph: Callable[[], object]
     resolve_loop: Callable[[dict[str, object], str, str], object]
     redact_record: Callable[[dict[str, object], str], object]
+    redact_payload: Callable[[dict[str, object]], None]
+    concurrency_conflict: type[Exception]
     stable_hash: Callable[[object, int], str]
     canonical_json: Callable[[object], str]
     open_store: OpenStore
@@ -400,8 +404,8 @@ def resolve_loop_v4(
     Raises:
         KeyError: When the store has no record with the requested loop ID.
         ValueError: When ``producer_arguments`` refuses the producer or watermark,
-            when the loop ID or the resolution is empty, or when the record is not
-            in ``open_loops``.
+            when the loop ID or the resolution is empty, or when the record is
+            redacted, withheld or outside ``open_loops``.
     """
     with dependencies.open_store(store_path, readonly=False) as store:
         producer = producer_arguments(args, store, dependencies=dependencies)
@@ -465,6 +469,243 @@ def resolve_loop_v4(
         return {"status": "updated", "result": result, **applied}
 
 
+_REDACTION_LIMIT = 2_000
+
+
+def _links(payload: Mapping[str, object], field: str) -> set[str]:
+    values = payload.get(field, [])
+    if not isinstance(values, list) or not all(isinstance(key, str) for key in values):
+        raise ValueError(f"Invalid {field} in redaction lineage")
+    return set(cast(list[str], values))
+
+
+def _incoming(
+    store: LifecycleStore, targets: set[str], kind: str | None = None
+) -> list[Mapping[str, object]]:
+    """Refuse to plan a partial cascade when a reverse lookup might have been capped."""
+    if len(targets) > _REDACTION_LIMIT:
+        raise ValueError("Redaction lineage exceeds the reviewed maintenance bound")
+    ordered = sorted(targets)
+    rows: dict[str, Mapping[str, object]] = {}
+    for start in range(0, len(ordered), 500):
+        batch = store.records_referencing(
+            ordered[start : start + 500], ref_kinds=[kind] if kind else None, limit=_REDACTION_LIMIT
+        )
+        rows.update((str(row["record_id"]), row) for row in batch)
+        if len(batch) == _REDACTION_LIMIT or len(rows) > _REDACTION_LIMIT:
+            raise ValueError("Redaction lineage exceeds the reviewed maintenance bound")
+    return list(rows.values())
+
+
+def _redaction_selection(store: LifecycleStore, record_id: str) -> set[str]:
+    """Include claims citing the withdrawn notes and candidate follow-ups from their sources."""
+    target = store.get_record(record_id)
+    related = _incoming(store, {record_id})
+    selected = {record_id, *(str(row["record_id"]) for row in related)}
+    if target["collection"] == "observations":
+        citations = related
+    else:
+        payload = _object_dict(target["payload"], label="Redaction target")
+        citations = _incoming(store, _links(payload, "observation_refs"), "observation")
+    sources: set[str] = set()
+    for row in citations:
+        if row["collection"] == "claims" and row["record_id"] != record_id:
+            claim = _object_dict(row["payload"], label="Citing claim")
+            if claim.get("lifecycle") != "redacted":
+                selected.add(str(row["record_id"]))
+                sources.update(_links(claim, "evidence_refs"))
+    for row in _incoming(store, sources, "evidence"):
+        if row["collection"] == "open_loops":
+            loop = _object_dict(row["payload"], label="Related open loop")
+            if loop.get("status") == "candidate":
+                selected.add(str(row["record_id"]))
+    selected = v4_projection.forward_closure(
+        cast(v4_projection.ProjectionStore, store), sorted(selected)
+    )
+    if len(selected) > _REDACTION_LIMIT:
+        raise ValueError("Redaction closure exceeds the reviewed maintenance bound")
+    return selected
+
+
+@dataclass(frozen=True)
+class _Support:
+    basis: dict[str, dict[str, str]]
+    schedule_sources: set[str]
+    rescheduled_from: dict[str, str]
+
+    def kind(self, source: str, origins: Sequence[str]) -> str | None:
+        """Match a source to the occurrence it originally supported."""
+        inputs = self.basis[source]
+        return next((inputs[key] for key in origins if key in inputs), None)
+
+    def origins(self, identifier: str) -> list[str]:
+        """Follow only new occurrences created by reviewed reschedules."""
+        chain = [identifier]
+        while identifier in self.rescheduled_from:
+            identifier = self.rescheduled_from[identifier]
+            if identifier in chain:
+                raise ValueError("Invalid reschedule lineage")
+            chain.append(identifier)
+        return chain
+
+
+def _support_by_source(store: LifecycleStore, graph: dict[str, object]) -> _Support:
+    """Read the origin of each live confirming packet once, inside the redaction bound.
+
+    A pre-existing source without per-item provenance has an empty map. Never
+    infer a second direct assertion from the number of capture envelopes.
+    """
+    support: dict[str, dict[str, str]] = {}
+    schedule_sources: set[str] = set()
+    rescheduled_from: dict[str, str] = {}
+    for row in v4_projection.graph_records(graph, "sources"):
+        if row.get("lifecycle") == "active" and row.get("source_tier") in CONFIRMING_TIERS:
+            support[str(row["id"])] = {}
+    sources = sorted(support)
+    for start in range(0, len(sources), 500):
+        batch = sources[start : start + 500]
+        slots = ",".join("?" for _ in batch)
+        for source, identifier, kind, target, successor in store.connection.execute(
+            f"""
+            SELECT h.record_id, b.key, b.value,
+                   json_extract(m.details_json, '$.schedule_change.target_id'), n.record_id
+            FROM record_revision_headers h
+            JOIN mutations m ON m.watermark=h.watermark AND m.source_ref=h.record_id
+            LEFT JOIN json_each(m.details_json, '$.input_basis') b
+            LEFT JOIN mutation_changes n ON n.watermark=m.watermark
+              AND n.collection='claims' AND n.revision=1
+              AND json_extract(m.details_json, '$.schedule_change.action')='reschedule'
+            WHERE h.revision=1 AND h.record_id IN ({slots})
+            """,
+            batch,
+        ):
+            if target:
+                # An edit supplies a date, never independent support for the fact.
+                schedule_sources.add(source)
+                if successor:
+                    rescheduled_from[successor] = target
+            elif identifier:
+                support[source][identifier] = kind
+    return _Support(support, schedule_sources, rescheduled_from)
+
+
+def _hold_suggestions(
+    graph: dict[str, object],
+    support: dict[str, dict[str, str]],
+    affected: set[tuple[str, frozenset[str]]],
+    dependencies: MutationDependencies,
+) -> set[str]:
+    """Pause an unconfirmed same-subject suggestion with no separate confirmation.
+
+    Sharing a source cannot prove dependence. Replace only the active text,
+    retain the earlier revision for explicit review and report the hold.
+    """
+    held: set[str] = set()
+    for loop in v4_projection.graph_records(graph, "open_loops"):
+        if loop.get("status") != "candidate" or loop.get("lifecycle") == "tombstoned":
+            continue
+        evidence = _links(loop, "evidence_refs")
+        subjects = frozenset(_links(loop, "entity_refs"))
+        same = {key for key in evidence if (key, subjects) in affected}
+        if not same or not subjects:
+            continue
+        identifier = str(loop["id"])
+        if any(
+            support[key].get(identifier) == "direct" for key in (evidence - same) & support.keys()
+        ):
+            continue
+        held.add(identifier)
+        dependencies.redact_payload(loop)
+        loop.pop("redacted_at")
+        loop.update(
+            lifecycle="tombstoned",
+            status="withheld",
+            authority_state="withheld",
+            title=f"Withheld suggestion {dependencies.stable_hash(identifier, 16)}",
+        )
+    return held
+
+
+def _predates_fold(
+    store: LifecycleStore, claim: Mapping[str, object], origin: str, live_sources: set[str]
+) -> bool:
+    """Recognize an older graph's original independent assertion of the same fact.
+
+    Later revisions merge citations. Only an uncited initial assertion with
+    its own surviving evidence establishes this without per-input provenance.
+    """
+    payload = store.get_record(origin, 1)["payload"]
+    if payload is None:
+        return False
+    original = _object_dict(payload, label="First claim revision")
+    return (
+        original.get("source_tier") in CONFIRMING_TIERS
+        and not _links(original, "observation_refs")
+        and bool(_links(original, "evidence_refs") & live_sources)
+        and original["surface_ref"] == claim["surface_ref"]
+        and original["value"] == claim["value"]
+        and _links(original, "entity_refs") == _links(claim, "entity_refs")
+    )
+
+
+def _retire_recaps(
+    store: LifecycleStore,
+    graph: dict[str, object],
+    result: dict[str, object],
+    dependencies: MutationDependencies,
+) -> set[str]:
+    """Retire folds with no live basis, preserving uncertain history and independent evidence."""
+    cascade = cast(list[str], result["cascaded_ids"])
+    notes = {str(row["id"]): row for row in v4_projection.graph_records(graph, "observations")}
+    withdrawn = notes.keys() & set(cascade)
+    if not withdrawn:
+        return set()
+    live_notes = {key for key, row in notes.items() if row.get("lifecycle") == "active"}
+    support = _support_by_source(store, graph)
+    affected: set[tuple[str, frozenset[str]]] = set()
+    uncertain: set[str] = set()
+    for claim in v4_projection.graph_records(graph, "claims"):
+        cited = _links(claim, "observation_refs")
+        if claim.get("lifecycle") in ("redacted", "tombstoned") or not cited & withdrawn:
+            continue
+        identifier = str(claim["id"])
+        sources = _links(claim, "evidence_refs") - support.schedule_sources
+        # Automatic folds also name the note's own source. It cannot serve
+        # as an independent confirmation, even if the archive retains it.
+        other = sources - {str(notes[key]["source_ref"]) for key in cited}
+        confirming = other & support.basis.keys()
+        origins = support.origins(identifier)
+        kinds = {support.kind(source, origins) for source in confirming}
+        if "direct" in kinds or (
+            None in kinds and _predates_fold(store, claim, origins[-1], confirming)
+        ):
+            continue
+        subjects = frozenset(_links(claim, "entity_refs"))
+        remaining = cited & live_notes
+        if any(
+            notes[key]["value"] == claim["value"]
+            and _links(notes[key], "entity_refs") == subjects
+            and notes[key]["source_tier"] in CONFIRMING_TIERS
+            and notes[key]["source_ref"] in support.basis
+            for key in remaining
+        ):
+            continue
+        affected.update((source, subjects) for source in sources)
+        if remaining or "mixed" in kinds or (None in kinds and len(sources) > 1):
+            # Joint notes and older merged references can leave the basis unclear.
+            uncertain.add(identifier)
+            claim.update(active=False, lifecycle="tombstoned", value="[withheld]")
+        else:
+            dependencies.redact_payload(claim)
+            cascade.append(identifier)
+    held = _hold_suggestions(graph, support.basis, affected, dependencies)
+    if held:
+        result["withheld_candidate_ids"] = sorted(held)
+    if uncertain:
+        result["withheld_claim_ids"] = sorted(uncertain)
+    return held | uncertain
+
+
 def redact_v4(
     store_path: Path,
     args: argparse.Namespace,
@@ -473,11 +714,10 @@ def redact_v4(
 ) -> dict[str, object]:
     """Redact one record and its dependents and record it as one journal mutation.
 
-    Opens the store for writing. The selection is the record, up to 2,000 records
-    whose current revision references it, and everything those reference in
-    turn. It is converted to a legacy graph and handed to the ``redact_record``
-    callback. Each record whose payload the callback changed is then written with
-    change kind ``redact`` against the revision that was read beforehand.
+    Include claims citing the affected notes in the bounded selection. Redact
+    a recap that loses its last support. Withhold ambiguous candidate text in a
+    separate revision without erasing its history. Refuse a concurrent change
+    to the selected graph before writing any of these changes.
 
     An archived source record (URI starting with ``tedd-source:``) other than the
     target is not redacted: its prior payload is put back, it is removed from the
@@ -505,14 +745,9 @@ def redact_v4(
         record_id = dependencies.normalize_space(getattr(args, "id", None))
         if not record_id:
             raise ValueError("Redaction record ID is required")
-        store.get_record(record_id)
-        selected = {record_id}
-        related = store.records_referencing([record_id], limit=2_000)
-        selected.update(str(item["record_id"]) for item in related)
+        watermark = store.watermark
+        selected = _redaction_selection(store, record_id)
         projection_store = cast(v4_projection.ProjectionStore, store)
-        selected = v4_projection.forward_closure(projection_store, sorted(selected))
-        if len(selected) > 2_000:
-            raise ValueError("Redaction closure exceeds the reviewed maintenance bound")
         graph = v4_projection.records_graph(
             projection_store,
             selected,
@@ -566,6 +801,7 @@ def redact_v4(
                 "result": result,
                 "watermark": store.watermark,
             }
+        held = _retire_recaps(store, graph, result, dependencies)
         changes: list[object] = []
         changed_record_ids: list[str] = []
         for collection in dependencies.collections:
@@ -583,7 +819,7 @@ def redact_v4(
                         payload_id,
                         collection,
                         payload,
-                        change_kind="redact",
+                        change_kind="withhold" if payload_id in held else "redact",
                         expected_revision=prior["revision"],
                     )
                 )
@@ -599,6 +835,11 @@ def redact_v4(
             },
             64,
         )
+
+        def ensure_unchanged() -> None:
+            if store.watermark != watermark:
+                raise dependencies.concurrency_conflict("Graph changed during redaction review")
+
         applied = store.apply_changes(
             changes,
             fingerprint=fingerprint,
@@ -613,7 +854,8 @@ def redact_v4(
             based_on_watermark=producer["based_on_watermark"],
             expected_revisions=expected_revisions,
             idempotency_key=f"redact:{record_id}:{fingerprint}",
-            redaction_count=len(changes),
+            redaction_count=len(changes) - len(held),
+            preflight=ensure_unchanged,
         )
         return {"status": "updated", "result": result, **applied}
 

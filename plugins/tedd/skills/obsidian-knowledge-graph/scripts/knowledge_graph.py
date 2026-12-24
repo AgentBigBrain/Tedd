@@ -2018,7 +2018,7 @@ def redact_record(graph: dict[str, object], record_id: str) -> dict[str, object]
 def resolve_loop(graph: dict[str, object], loop_id: str, resolution: str) -> dict[str, object]:
     """Record the resolution on the in-memory loop and report whether it changed.
 
-    An unknown or redacted loop raises ValueError. The caller journals and persists the change.
+    An unknown, redacted or withheld loop raises ValueError. The caller journals the change.
     """
     return _legacy_maintenance.resolve_loop(
         graph,

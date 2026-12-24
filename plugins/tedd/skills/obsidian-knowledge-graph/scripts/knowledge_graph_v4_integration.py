@@ -132,8 +132,11 @@ class _LegacyPolicy(Protocol):
         """Tombstone the record and its associated evidence in the supplied graph."""
         ...
 
+    def redact_payload(self, record: dict[str, object], *, include_identity: bool) -> None: ...
+
 
 class _StoragePolicy(Protocol):
+    ConcurrencyConflict: type[Exception]
     COLLECTIONS: tuple[str, ...]
     DDL: str
     SCHEMA_USER_VERSION: int
@@ -668,6 +671,8 @@ def _mutation_dependencies() -> _v4_lifecycle.MutationDependencies:
         blank_graph=legacy.blank_graph,
         resolve_loop=legacy.resolve_loop,
         redact_record=legacy.redact_record,
+        redact_payload=lambda record: legacy.redact_payload(record, include_identity=True),
+        concurrency_conflict=storage.ConcurrencyConflict,
         stable_hash=legacy.stable_hash,
         canonical_json=storage.canonical_json,
         open_store=cast(_v4_lifecycle.OpenStore, storage.open_store),

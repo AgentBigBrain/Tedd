@@ -7,6 +7,7 @@ reviewed dry-run and apply path that production capture uses.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -16,7 +17,7 @@ import knowledge_graph as graph
 import knowledge_graph_v4 as v4
 import knowledge_graph_v4_capture as capture
 import knowledge_graph_v4_cli as cli
-from knowledge_graph_v4_integration import sanitize_review_safe_value
+from knowledge_graph_v4_integration import project_v4, sanitize_review_safe_value
 from platform_support import set_private_path_mode
 
 from tests.knowledge_graph.test_handoff_receipts import HandoffFixture
@@ -182,6 +183,45 @@ class OutcomeFixture(HandoffFixture):
             "valid_from": EARLY,
             **fields,
         }
+
+    def signed_pages(self) -> dict[Path, bytes]:
+        """Refresh the synthetic notes and check every signed file before reading them."""
+        vault = self.root / "vault"
+        vault.mkdir(exist_ok=True, mode=0o700)
+        set_private_path_mode(vault, 0o700)
+        key = "8" * 64
+        project_v4(
+            self.store_path,
+            vault=vault,
+            root_name="Notes",
+            mode="review_safe",
+            manifest_key=key,
+            root_id="conversation",
+            timeout_seconds=5,
+        )
+        root = vault / "Notes"
+        manifest = json.loads((root / graph.PROJECTION_MANIFEST).read_bytes())
+        hashes = manifest["content_hashes"]
+        signature = graph.projection_manifest_signature(
+            key,
+            manifest["root_id"],
+            manifest["mode"],
+            manifest["generated_files"],
+            schema_version=manifest["schema_version"],
+            graph_watermark=manifest["graph_watermark"],
+            graph_sha256=manifest["graph_sha256"],
+            content_hashes=hashes,
+            canonical_store_schema_version=manifest["canonical_store_schema_version"],
+            projection_payload_schema_version=manifest["projection_payload_schema_version"],
+        )
+        self.assertEqual(signature, manifest["signature"])
+        self.assertEqual(set(hashes), set(manifest["generated_files"]))
+        pages = {}
+        for name, digest in hashes.items():
+            data = (root / name).read_bytes()
+            self.assertEqual(digest, hashlib.sha256(data).hexdigest())
+            pages[root / name] = data
+        return pages
 
     def private_json(self, name: str, document: object) -> Path:
         """Write one owner-only JSON file inside the fixture's private directory."""

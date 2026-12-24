@@ -144,7 +144,9 @@ or path-safety failures. Report pending memory separately from verified work.
 Use [correction and redaction](references/capture-and-correction.md#corrections-and-forgetting)
 for successor claims, identity redirects, graph redaction and verified loop
 resolution. Whole-source forgetting uses the separate [source maintenance procedure](../tedd/references/source-viewing-and-maintenance.md).
-Keep history and authority thresholds intact; do not edit generated notes as truth.
+Check both cascaded redactions and withheld summaries or suggestions.
+Graph redaction alone leaves existing files readable. Keep history and
+authority thresholds intact and never edit generated notes as truth.
 
 ## Projection workflow
 

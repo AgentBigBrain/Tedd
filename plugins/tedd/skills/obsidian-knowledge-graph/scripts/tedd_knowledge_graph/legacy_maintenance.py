@@ -183,11 +183,13 @@ def resolve_loop(
         normalization.
 
     Raises:
-        ValueError: When ``loop_id`` is unknown or the loop is redacted.
+        ValueError: When ``loop_id`` is unknown or the loop is redacted or withheld.
     """
     loop = dependencies.index_by_id(_records(graph, "open_loops")).get(loop_id)
     if not loop:
         raise ValueError(f"Unknown open-loop id: {loop_id}")
+    if loop.get("lifecycle") == "tombstoned":
+        raise ValueError("A withheld open loop cannot be resolved or restored")
     if loop.get("lifecycle") == "redacted":
         raise ValueError("A redacted open loop cannot be resolved or restored")
     normalized_resolution = dependencies.normalize_space(resolution)
