@@ -147,6 +147,12 @@ time, falling back to the assertion time when needed. Recheck anything that
 may have changed before acting on it. When two values for one fact both
 apply, the sheet flags the conflict.
 
+When space is tight, the sheet can describe the source of several dates
+once. If the sheet uses observation times and one fact uses the time it
+was asserted, that fact says so. Each fact keeps its own dates, subject
+IDs and conflict warning. Sharing this detail can make room for another
+complete fact without dropping recent work or reminders.
+
 Tedd considers up to <!-- sheet: candidates -->12 eligible facts for the sheet.
 The whole section, including record IDs, dates, and JSON fields, must fit
 within <!-- sheet: characters -->2,400 characters or <!-- sheet: percent -->25%

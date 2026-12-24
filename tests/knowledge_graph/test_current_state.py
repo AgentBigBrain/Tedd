@@ -721,6 +721,200 @@ class CurrentStateTests(CurrentStateFixture):
         self.assertTrue(sheet["truncated"])
 
 
+class ShortFactSheetTests(OutcomeFixture):
+    def setUp(self) -> None:
+        super().setUp()
+        self.subscribe()
+        self.save(
+            {
+                **self.packet(),
+                "claims": [
+                    self.claim(f"slot_{i:02}", f"Cabinet {i}", entity_refs=["entity_project"])
+                    for i in range(8)
+                ],
+            }
+        )
+
+    def test_five_complete_facts_survive_a_page_of_more_recent_events(self) -> None:
+        self.save(
+            {
+                **self.packet(observed_at=LATER),
+                "events": [
+                    {
+                        "id": f"event_bulk_{i:02}",
+                        "kind": "milestone",
+                        "occurred_at": LATER,
+                        "title": f"Review {i}",
+                        "summary": "Checked the seating chart before rehearsal.",
+                        "entity_refs": ["entity_project"],
+                    }
+                    for i in range(16)
+                ],
+            }
+        )
+        full = self.read("current_state", SCOPE)
+        self.assertEqual(len(full["items"]), 8)
+        self.assertNotIn("item_defaults", full)
+        result = self.context(max_items=12, max_chars=12_000)
+        sheet = result["current_state"]
+        self.assertEqual(len(result["records"]), 12)
+        self.assertTrue(all(r["record_id"].startswith("event_bulk_") for r in result["records"]))
+        self.assertLessEqual(len(json.dumps(result, ensure_ascii=False)), 12_000)
+        self.assertLessEqual(len(json.dumps(sheet, ensure_ascii=False)), 2_400)
+        self.assertTrue(sheet["truncated"])
+        self.assertFalse(sheet["omitted"])
+        self.assertEqual(len(sheet["items"]), 5)
+        self.assertEqual(
+            [{**sheet["item_defaults"], **row} for row in sheet["items"]], full["items"][:5]
+        )
+
+    def test_fitting_one_more_fact_filters_the_full_recent_page_once(self) -> None:
+        import knowledge_graph_v4_cli as cli
+        from knowledge_graph_v4_integration import sanitize_review_safe_value
+
+        with mock.patch.object(
+            cli, "_apply_review_sanitizer", wraps=cli._apply_review_sanitizer
+        ) as calls:
+            result = self.context()
+        self.assertEqual(len(result["current_state"]["items"]), 5)
+        pages = [args[0] for args, _ in calls.call_args_list if args[0]["records"]]
+        self.assertEqual(len(pages), 1)
+        self.assertEqual(result, sanitize_review_safe_value(pages[0]))
+        shared = [
+            args[0]
+            for args, _ in calls.call_args_list
+            if "item_defaults" in args[0]["current_state"]
+        ]
+        self.assertEqual(len(shared), 1)
+        self.assertEqual(shared[0], pages[0])
+
+    def test_custom_filter_can_reject_a_larger_sheet_beside_records(self) -> None:
+        from knowledge_graph_v4_integration import sanitize_review_safe_value
+
+        def coupled(value):
+            result = sanitize_review_safe_value(value)
+            if result.get("records") and "item_defaults" in result["current_state"]:
+                result["current_state"]["label"] = "Review with care. " * 100
+            return result
+
+        with mock.patch(
+            "tests.knowledge_graph.outcome_support.sanitize_review_safe_value", coupled
+        ):
+            result = self.context()
+        self.assertTrue(result["records"])
+        self.assertEqual(
+            result["current_state"]["items"], self.read("current_state", SCOPE)["items"][:4]
+        )
+        self.assertNotIn("item_defaults", result["current_state"])
+
+    def test_an_exception_and_a_real_end_date_survive_sharing(self) -> None:
+        self.save(
+            {
+                **self.packet(observed_at=LATER),
+                "claims": [
+                    self.claim(
+                        "slot_00",
+                        "New",
+                        conflict_policy="replace",
+                        valid_from="2099-01-01T00:00:00Z",
+                    )
+                ],
+            }
+        )
+        # Simulate an older claim without a qualifying observation.
+        first = self.read("current_state", SCOPE)["items"][0]
+        original = v4_review._last_confirmed
+
+        def missing(connection, record_id, revision):
+            return None if record_id == first["id"] else original(connection, record_id, revision)
+
+        with mock.patch.object(v4_review, "_last_confirmed", missing):
+            full = self.read("current_state", SCOPE)
+            sheet = self.context()["current_state"]
+        self.assertEqual(len(sheet["items"]), 5)
+        item = sheet["items"][0]
+        self.assertEqual(item["lifecycle"], "superseded")
+        self.assertEqual(item["valid_to"], "2099-01-01T00:00:00Z")
+        self.assertEqual(item["time_basis"], "asserted_at")
+        self.assertEqual(sheet["item_defaults"]["time_basis"], "observed_at")
+        self.assertEqual(
+            [{**sheet["item_defaults"], **row} for row in sheet["items"]], full["items"][:5]
+        )
+
+    def test_shared_metadata_does_not_replace_a_readable_name_or_other_work(self) -> None:
+        self.save(
+            {
+                **self.packet(tier=USER, observed_at=LATER),
+                "entities": [
+                    {"id": "entity_kim", "name": "Kim", "type": "person", "namespace": "team"}
+                ],
+                "claims": [
+                    self.claim("drink", "Tea", family="personal", subject_refs=["entity_kim"]),
+                    self.claim("reports", PREFERENCE, family="preference"),
+                ],
+                "open_loops": [self.loop("loop_notify", checkpoint_at=EARLY)],
+            },
+            ceiling=USER,
+        )
+        self.subscribe("entity_project", "entity_kim", subscription_id="named")
+        result = self.run_cli(
+            "context",
+            "--subscription-id",
+            "named",
+            "--max-items",
+            "1",
+            "--max-chars",
+            "12000",
+            "--mode",
+            "review_safe",
+        )
+        sheet = result["current_state"]
+        self.assertEqual(sheet["items"][0]["value"], "Tea")
+        self.assertEqual(sheet["items"][0]["subject_labels"], [{"id": "entity_kim", "name": "Kim"}])
+        self.assertEqual(result["overdue"]["items"][0]["id"], "loop_notify")
+        self.assertEqual(result["preferences"]["items"][0]["value"], PREFERENCE)
+        self.assertLessEqual(len(json.dumps(sheet, ensure_ascii=False)), 2_400)
+        self.assertNotIn("Kim", str(self.context()["current_state"]))
+
+    def test_exact_quarter_limit_and_an_unobserved_sheet(self) -> None:
+        with mock.patch.object(v4_review, "_last_confirmed", return_value=None):
+            full = self.read("current_state", SCOPE)
+            sheet = self.context(max_items=1)["current_state"]
+            self.assertEqual(sheet["item_defaults"]["time_basis"], "asserted_at")
+            self.assertEqual(
+                [{**sheet["item_defaults"], **row} for row in sheet["items"]], full["items"][:5]
+            )
+            budget = 4 * len(json.dumps(sheet, ensure_ascii=False))
+            self.assertEqual(self.context(max_items=1, max_chars=budget)["current_state"], sheet)
+            short = self.context(max_items=1, max_chars=budget - 1)["current_state"]
+            self.assertEqual(short["items"], full["items"][:4])
+            self.assertNotIn("item_defaults", short)
+            self.assertTrue(short["truncated"])
+
+    def test_review_covers_the_extra_fact_but_no_omitted_claim(self) -> None:
+        result = self.run_cli(
+            "context",
+            "--subscription-id",
+            SCOPE,
+            "--max-items",
+            "1",
+            "--max-chars",
+            "12000",
+            "--plan",
+            "--fingerprint",
+            "short-facts",
+            "--mode",
+            "operator_full",
+        )
+        sheet = result["current_state"]
+        self.assertEqual(len(sheet["items"]), 5)
+        self.assertLessEqual(len(json.dumps(result, ensure_ascii=False)), 12_000)
+        selected = {r["record_id"] for r in result["records"]}
+        selected.update(row["id"] for row in sheet["items"])
+        plan = v4.verify_plan_token(result["plan_token"], PLAN_KEY)
+        self.assertEqual({r["record_id"] for r in plan["read_set"]}, selected)
+
+
 class CurrentStateContextTests(CurrentStateFixture):
     def fill_scope_with_events(self, count: int) -> None:
         packet = self.packet(observed_at=MUCH_LATER)

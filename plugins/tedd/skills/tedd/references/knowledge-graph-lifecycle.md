@@ -31,7 +31,9 @@ within the same scope when that information matters.
 
 When the context pack carries a `current_state` section, read it before recent
 records. It shows which recorded values apply within the task's scope at
-read time. Keep disputes open. Check `time_basis` to distinguish a confirming
+read time. Keep disputes open. If `current_state.item_defaults` is present,
+use its `basis` and `time_basis` for each fact unless the fact supplies
+its own value for that field. Check `time_basis` to distinguish a confirming
 observation from the time of the assertion. Neither date establishes that a
 planned event happened. Follow the
 [current-claims reference](../../obsidian-knowledge-graph/references/recall.md#current-claims)

@@ -109,6 +109,14 @@ not which claim is more reliable.
 | `effective_conflict` | True for a conflict or multiple visible values applying to the same surface. Leave the choice open. |
 | `cited_observations` | How many observations the claim cites as [folded notes](#find-notes-to-fold) |
 
+In a short context, `current_state.item_defaults` can supply `basis` and
+`time_basis` once for the displayed items. Read each field on the item
+first. If absent, use that field from this sheet's defaults. For example,
+when the default is `observed_at`, a fact marked `asserted_at` uses the
+assertion time. Without either source, leave the date's origin unknown.
+The defaults apply only to this sheet. The full store read and older
+contexts keep those fields on each item when available.
+
 For recent records and search hits, `claim_period` describes the recorded
 interval as `effective`, `upcoming`, `historical`, or `unavailable`. Use the
 fact sheet for the current supported answer. A dated assertion alone leaves
@@ -120,7 +128,9 @@ It cannot freeze time.
 Tedd considers up to 12 eligible claims. The serialized, sanitized section,
 including IDs and dates, must fit within `min(2400, max_chars // 4)`. Even short
 claims can be omitted. This space is reserved before recent records. Tedd adds
-display names last, using space left after the other sections fit. A missing
+display names using space left after the other sections fit. It shares date
+metadata only if another whole claim fits without displacing those names
+or other evidence. A missing
 name tells you nothing about which person the ID represents.
 Read `truncated`, `omitted` and
 `reason: budget_exhausted` together: an omitted section is missing

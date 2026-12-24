@@ -9,6 +9,8 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Fit more complete facts in short task summaries by stating shared date
+  information once. Keep the dates and any exceptions beside each fact.
 - Use an exact name or nickname to find an authorized subject and their
   earlier facts in `search_memory`<!-- mcp:graph -->. Shared names need
   clarification. The stored index is unchanged.
