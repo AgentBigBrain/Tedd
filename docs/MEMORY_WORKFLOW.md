@@ -286,6 +286,11 @@ Check which setting applies before and after the change. You can also cancel
 a pending instruction. If the previous setting expired independently,
 Tedd leaves the gap open.
 
+If Tedd flags a pending change as conflicting, review the competing
+versions and their dates. Confirm which version should apply and when
+before requesting a correction. A refused preview leaves the saved
+versions in place.
+
 In a refreshed v4 Obsidian view, **Current** and **Upcoming** use the same
 effective dates as task context. The saved lifecycle still records which
 statement replaced another. Check the dashboard's next refresh date before

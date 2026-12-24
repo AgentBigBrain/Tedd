@@ -21,6 +21,8 @@ in the maintainers' private archive and are kept as historical references.
 - Preview, postpone, cancel, or undo one pending instruction or reported
   plan on a v4 graph. Keep earlier evidence, independent expiry dates,
   later scheduled changes, and the original revisions.
+- Ask for review when an authorized cancellation or postponement targets
+  a pending claim marked as conflicting. Keep the saved versions intact.
 
 - Show reported plans under **Awaiting confirmation** on v4 entity pages.
   Keep the proposed date separate from evidence of what happened.

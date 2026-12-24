@@ -471,8 +471,12 @@ The source must come directly from the user, with `role` set to `user`.
 An assistant's interpretation cannot authorize an edit. Check the actual
 user statement before assigning the role and tier. Tedd cannot verify
 the speaker of a supplied packet.
-An unavailable dependency, redirect, competing version, or unsupported
-history requires review. Leave archive-backed edits to the source workflow.
+If a pending claim is marked as conflicting, an authorized cancellation
+or postponement requires review. Check the competing versions and ask the
+user what should apply and when. The refusal creates no plan and grants
+no permission to replace a claim. Stop for review if a dependency is
+unavailable, a subject has been redirected or the history is unsupported.
+Leave archive-backed edits to the source workflow.
 After a lost response, retry the identical request under current access.
 A duplicate identifies the earlier outcome. Verify current facts separately.
 
