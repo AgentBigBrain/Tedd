@@ -11,7 +11,7 @@ from unittest import mock
 import knowledge_graph as graph
 import knowledge_graph_v4 as v4
 import knowledge_graph_v4_capture as capture
-from tedd_knowledge_graph import v4_claim_dates, v4_review
+from tedd_knowledge_graph import v4_claim_dates, v4_contracts, v4_review
 from tedd_knowledge_graph.v4_claim_dates import claim_period
 
 from tests.knowledge_graph.outcome_support import (
@@ -32,6 +32,17 @@ PREFERENCE = "Prefer: short lists. When: writing updates. Because: they scan qui
 
 
 class ClaimPeriodTests(unittest.TestCase):
+    def test_whole_seconds_skip_fraction_normalization(self) -> None:
+        start = "2026-01-01T00:00:00"
+        with mock.patch.object(v4_contracts, "re", wraps=v4_contracts.re) as regex:
+            whole = v4_contracts.parse_iso_datetime(start + "Z")
+            regex.sub.assert_not_called()
+
+        self.assertEqual(whole, dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))
+        for fraction, micros in ((",4", 400000), (".0000019", 1)):
+            parsed = v4_contracts.parse_iso_datetime(start + fraction + "+00:00")
+            self.assertEqual(parsed, whole.replace(microsecond=micros))
+
     def test_only_a_supported_interval_can_supply_a_value(self) -> None:
         at = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
         start = "2025-12-31T19:00:00-05:00"

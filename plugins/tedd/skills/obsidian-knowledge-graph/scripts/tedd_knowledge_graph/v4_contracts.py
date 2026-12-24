@@ -49,11 +49,14 @@ def parse_iso_datetime(value: str) -> datetime:
     Python 3.10 requires three or six fractional digits. Use microsecond
     precision for fractional seconds, matching newer datetime parsers.
     """
-    normalized = re.sub(
-        r"(?<=:[0-9]{2}:[0-9]{2})[.,]([0-9]+)",
-        lambda match: "." + match[1][:6].ljust(6, "0"),
-        value,
-    )
+    normalized = value
+    # Only plain strings without a separator can bypass the regex and its type checks.
+    if type(value) is not str or "." in value or "," in value:
+        normalized = re.sub(
+            r"(?<=:[0-9]{2}:[0-9]{2})[.,]([0-9]+)",
+            lambda match: "." + match[1][:6].ljust(6, "0"),
+            value,
+        )
     if normalized.endswith("Z"):
         normalized = normalized[:-1] + "+00:00"
     return datetime.fromisoformat(normalized)

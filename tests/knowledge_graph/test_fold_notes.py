@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest import mock
+
 import knowledge_graph as graph
 import knowledge_graph_v4 as v4
 import knowledge_graph_v4_integration as integration
@@ -87,6 +89,8 @@ class FoldedContextTests(FoldFixture):
         self.assertNotIn("shared_note", self.recent_notes())
         self.assertEqual(self.read("preferences", OTHER_SCOPE)["items"], [])
         self.assertIn("shared_note", self.recent_notes(OTHER_SCOPE))
+        self.assertEqual(self.read("review_queue", OTHER_SCOPE)["summary"]["notes"]["unfolded"], 2)
+        self.assertEqual(self.read("review_queue", SCOPE)["summary"]["notes"]["unfolded"], 3)
         with v4.open_store(self.store_path, readonly=True) as store:
             view, _ = integration._projection_graph(store)
         pages = graph.build_projection_notes(view, "review_safe", "Notes")
@@ -205,6 +209,57 @@ class FoldCandidateTests(FoldFixture):
 
 
 class FoldQueueTests(FoldFixture):
+    def test_queue_checks_each_citation_once_and_reads_the_clock_afresh(self) -> None:
+        self.fold("state_one", "shared_note")
+        with (
+            v4.open_store(self.store_path, readonly=True) as store,
+            mock.patch.object(v4, "utc_now", return_value=LATER) as clock,
+        ):
+            # SQLite can repeat a correlated subquery within a single statement.
+            period = mock.Mock(wraps=store._clock.period)
+            store.connection.create_function("tedd_claim_period", 5, period)
+            queue = store.review_queue(SCOPE)
+            self.assertEqual(queue["summary"]["notes"], {"unfolded": 2})
+            self.assertEqual(period.call_count, 2)
+            self.assertEqual(store.review_queue(OTHER_SCOPE)["summary"]["notes"], {"unfolded": 2})
+            clock.return_value = "2026-01-20T10:29:59.999999+01:00"
+            self.assertEqual(store.review_queue(SCOPE)["summary"]["notes"], {"unfolded": 4})
+            clock.return_value = LATER
+            self.assertEqual(store.review_queue(SCOPE), queue)
+
+    def test_total_counts_shared_notes_once_before_cutting_off_a_tie(self) -> None:
+        self.subscribe("entity_project", "entity_other", subscription_id="both")
+        self.fold("state_one", "state_two")
+        queue = self.read("review_queue", "both", limit=1)
+
+        self.assertEqual(queue["summary"], self.read("waiting_summary", "both"))
+        self.assertEqual(queue["summary"]["notes"], {"unfolded": 3})
+        self.assertEqual(
+            queue["notes"],
+            {"items": [{"subject_id": "entity_other", "unfolded": 2}], "truncated": True},
+        )
+        self.assertEqual(
+            self.read("review_queue", "both")["notes"]["items"][1],
+            {"subject_id": "entity_project", "unfolded": 2},
+        )
+
+    def test_total_keeps_notes_outside_the_named_groups(self) -> None:
+        with v4.open_store(self.store_path) as store:
+            for key, ids in (("unnamed", []), ("mixed", ["entity_other"])):
+                store.subscribe(
+                    "consumer_alpha",
+                    {"collections": ["observations"], "entity_ids": ids},
+                    subscription_id=key,
+                )
+        for key, expected in (
+            ("unnamed", []),
+            ("mixed", [{"subject_id": "entity_other", "unfolded": 2}]),
+        ):
+            queue = self.read("review_queue", key, limit=1)
+            self.assertEqual(queue["summary"], self.read("waiting_summary", key))
+            self.assertEqual(queue["summary"]["notes"], {"unfolded": 5})
+            self.assertEqual(queue["notes"], {"items": expected, "truncated": False})
+
     def test_the_queue_counts_unfolded_notes_for_the_named_subject(self) -> None:
         queue = self.read("review_queue", SCOPE)
 
