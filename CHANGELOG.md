@@ -9,6 +9,8 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Check which notes still need review once per queue. Shared notes count
+  once overall and once for each named subject they concern.
 - Keep edited Obsidian pages in place when they need updating or removal,
   refresh other pages and identify the held files in the private manifest.
   The standalone project command exits with code 1 while edits remain.

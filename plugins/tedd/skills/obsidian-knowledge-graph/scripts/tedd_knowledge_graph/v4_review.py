@@ -524,6 +524,30 @@ def waiting_summary(
     """
 
     age_days = _bounded(age_days, MAX_AGE_DAYS, "review age")
+    unfolded, _ = _note_counts(
+        connection,
+        predicate,
+        parameters,
+        fold_clause=fold_clause,
+        fold_parameters=fold_parameters,
+        subject_ids=(),
+        limit=0,
+    )
+    return _summary(
+        connection, predicate, parameters, now=now, age_days=age_days, unfolded=unfolded
+    )
+
+
+def _summary(
+    connection: sqlite3.Connection,
+    predicate: str,
+    parameters: Sequence[object],
+    *,
+    now: str,
+    age_days: int,
+    unfolded: int,
+) -> WaitingSummary:
+    """Complete the waiting counts using the note total from this same scoped read."""
     loops = connection.execute(
         f"""
         WITH scoped AS ({_unfinished_loops(predicate)})
@@ -544,14 +568,6 @@ def waiting_summary(
         """,
         [now, age_days, *parameters],
     ).fetchone()
-    notes = connection.execute(
-        f"""
-        SELECT COUNT(*) AS unfolded FROM records r {_CURRENT_JOIN}
-        WHERE ({predicate}) AND r.collection='observations' AND {_VISIBLE}
-          AND NOT {fold_clause}
-        """,
-        [*parameters, *fold_parameters],
-    ).fetchone()
     return {
         "commitments": {
             "unfinished": int(loops["unfinished"]),
@@ -565,7 +581,7 @@ def waiting_summary(
             "older_than_days": age_days,
             "older": int(proposals["older"]),
         },
-        "notes": {"unfolded": int(notes["unfolded"])},
+        "notes": {"unfolded": unfolded},
     }
 
 
@@ -679,7 +695,7 @@ def _proposals(
     return {"items": items, "truncated": len(rows) > limit}
 
 
-def _subject_notes(
+def _note_counts(
     connection: sqlite3.Connection,
     predicate: str,
     parameters: Sequence[object],
@@ -688,33 +704,49 @@ def _subject_notes(
     fold_parameters: Sequence[object],
     subject_ids: Sequence[str],
     limit: int,
-) -> SubjectNotesSection:
-    """Count unfolded observations for each subject that the subscription names.
+) -> tuple[int, SubjectNotesSection]:
+    """Count pending observations once overall and once per applicable named subject.
 
     A subject in ``subject_ids`` is listed when at least one visible, unfolded
     observation in scope refers to it with an ``entity`` reference. Subjects are
     ordered by count, largest first, and capped at ``limit``. An empty
     ``subject_ids`` yields an empty section that is not truncated.
     """
+    pending = f"""
+        FROM records r {_CURRENT_JOIN}
+        WHERE ({predicate}) AND r.collection='observations' AND {_VISIBLE}
+          AND NOT {fold_clause}
+    """
+    bindings = [*parameters, *fold_parameters]
     if not subject_ids:
-        return {"items": [], "truncated": False}
+        row = connection.execute(f"SELECT COUNT(*) AS unfolded {pending}", bindings).fetchone()
+        return int(row["unfolded"]), {"items": [], "truncated": False}
+
+    # Count before expanding shared notes. Referencing the same CTE twice can
+    # repeat the entire coverage check on SQLite 3.37, even with AS MATERIALIZED.
     placeholders = ",".join("?" for _ in subject_ids)
     rows = connection.execute(
         f"""
-        SELECT subj.target_record_id AS subject_id,COUNT(DISTINCT r.record_id) AS unfolded
-        FROM records r {_CURRENT_JOIN}
-        JOIN revision_refs subj
+        WITH pending AS (
+            SELECT r.record_id,r.current_revision,COUNT(*) OVER () AS total {pending}
+        )
+        SELECT MAX(r.total) AS total,subj.target_record_id AS subject_id,
+               COUNT(DISTINCT r.record_id) AS unfolded
+        FROM pending r
+        LEFT JOIN revision_refs subj
           ON subj.record_id=r.record_id AND subj.revision=r.current_revision
-         AND subj.ref_kind='entity'
-        WHERE ({predicate}) AND r.collection='observations' AND {_VISIBLE}
-          AND NOT {fold_clause} AND subj.target_record_id IN ({placeholders})
+         AND subj.ref_kind='entity' AND subj.target_record_id IN ({placeholders})
         GROUP BY subj.target_record_id
-        ORDER BY unfolded DESC,subject_id
+        ORDER BY subject_id IS NULL,unfolded DESC,subject_id
         LIMIT ?
         """,
-        [*parameters, *fold_parameters, *subject_ids, limit + 1],
+        [*bindings, *subject_ids, limit + 1],
     ).fetchall()
-    return {
+    total = int(rows[0]["total"]) if rows else 0
+    # The unmatched group carries the total even when no named subject qualifies.
+    if rows and rows[-1]["subject_id"] is None:
+        rows.pop()
+    return total, {
         "items": [
             {"subject_id": str(row["subject_id"]), "unfolded": int(row["unfolded"])}
             for row in rows[:limit]
@@ -751,30 +783,25 @@ def review_queue(
 
     limit = _bounded(limit, MAX_QUEUE_ITEMS, "queue limit")
     age_days = _bounded(age_days, MAX_AGE_DAYS, "review age")
+    unfolded, notes = _note_counts(
+        connection,
+        predicate,
+        parameters,
+        fold_clause=fold_clause,
+        fold_parameters=fold_parameters,
+        subject_ids=subject_ids,
+        limit=limit,
+    )
     return {
         "subscription_id": subscription_id,
-        "summary": waiting_summary(
-            connection,
-            predicate,
-            parameters,
-            fold_clause=fold_clause,
-            fold_parameters=fold_parameters,
-            now=now,
-            age_days=age_days,
+        "summary": _summary(
+            connection, predicate, parameters, now=now, age_days=age_days, unfolded=unfolded
         ),
         "commitments": _commitments(
             connection, predicate, parameters, now=now, age_days=age_days, limit=limit
         ),
         "proposals": _proposals(connection, predicate, parameters, now=now, limit=limit),
-        "notes": _subject_notes(
-            connection,
-            predicate,
-            parameters,
-            fold_clause=fold_clause,
-            fold_parameters=fold_parameters,
-            subject_ids=subject_ids,
-            limit=limit,
-        ),
+        "notes": notes,
     }
 
 
