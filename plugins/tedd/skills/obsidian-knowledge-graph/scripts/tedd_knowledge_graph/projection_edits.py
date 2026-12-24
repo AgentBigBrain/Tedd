@@ -12,6 +12,24 @@ from . import source_files
 # Generated subdirectories reject unexpected entries. The dashboard lives at
 # the root, where other, human-authored directories are allowed.
 PENDING = ".tedd-pending-page"
+INCOMPLETE = "projection_incomplete"
+
+
+def preserved_files(manifest: dict[str, object], hashes: dict[str, str], schema: str) -> list[str]:
+    """Validate the incomplete inventory before authenticating it or acting on it."""
+    if "preserved_edit_files" not in manifest and "status" not in manifest:
+        return []
+    names = manifest.get("preserved_edit_files")
+    if (
+        manifest.get("schema_version") != schema
+        or manifest.get("status") != INCOMPLETE
+        or not isinstance(names, list)
+        or not names
+        or not all(isinstance(name, str) and name in hashes for name in names)
+        or names != sorted(set(names))
+    ):
+        raise ValueError("Invalid incomplete projection manifest")
+    return names
 
 
 def path_hash(relative: str) -> str:

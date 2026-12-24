@@ -75,6 +75,7 @@ class _PriorProjection:
     generated_files: list[str]
     stale_result: JsonObject | None
     content_hashes: dict[str, str] = field(default_factory=dict)
+    mode: str | None = None
 
 
 @dataclass(frozen=True)
@@ -82,7 +83,6 @@ class _PublicationPlan:
     notes: dict[str, str]
     desired_contents: dict[str, str]
     desired_hashes: dict[str, str]
-    manifest_content: str
     binaries: dict[str, bytes]
 
 
@@ -115,9 +115,9 @@ class LegacyProjectionService:
         for candidate in (resolved, *resolved.parents):
             candidate_stat = candidate.stat()
             if not stat.S_ISDIR(candidate_stat.st_mode):
-                raise ValueError(f"{label} ancestry contains a non-directory: {candidate}")
+                raise ValueError(f"{label} ancestry contains a non-directory")
             if not self.dependencies.owner_is_current_user(candidate, allow_root=True):
-                raise ValueError(f"{label} ancestry is owned by another user: {candidate}")
+                raise ValueError(f"{label} ancestry is owned by another user")
             sticky_system_directory = bool(
                 self.dependencies.uses_posix_permissions()
                 and candidate_stat.st_uid == 0
@@ -129,7 +129,7 @@ class LegacyProjectionService:
                 and not sticky_system_directory
                 and not trusted_windows_root
             ):
-                raise ValueError(f"{label} or its ancestry is group/world writable: {candidate}")
+                raise ValueError(f"{label} or its ancestry is group/world writable")
 
     def ensure_projection_target(self, vault: Path, root_name: str) -> Path:
         """Return the resolved projection root ``vault/root_name`` after checking it.
@@ -154,20 +154,20 @@ class LegacyProjectionService:
             raise ValueError("Projection root name must be one safe directory name")
         vault = vault.expanduser().resolve()
         if not vault.exists() or not vault.is_dir():
-            raise ValueError(f"Obsidian vault directory does not exist: {vault}")
+            raise ValueError("Obsidian vault directory does not exist")
         if not self.dependencies.owner_is_current_user(vault):
-            raise ValueError(f"Obsidian vault is not owned by the current user: {vault}")
+            raise ValueError("Obsidian vault is not owned by the current user")
         self.dependencies.assert_trusted_directory_chain(vault, "Obsidian vault")
         lexical_root = vault / root_name
         if self.dependencies.is_link_or_reparse_point(lexical_root):
-            raise ValueError(f"Projection root cannot be a symlink: {lexical_root}")
+            raise ValueError("Projection root cannot be a symlink")
         root = lexical_root.resolve()
         if root == vault or vault not in root.parents:
             raise ValueError("Projection root must be a child of the configured vault")
         if root.exists() and not root.is_dir():
-            raise ValueError(f"Projection root exists but is not a directory: {root}")
+            raise ValueError("Projection root exists but is not a directory")
         if root.exists() and not self.dependencies.owner_is_current_user(root):
-            raise ValueError(f"Projection root is not owned by the current user: {root}")
+            raise ValueError("Projection root is not owned by the current user")
         return root
 
     def safe_projection_path(self, root: Path, relative: str) -> Path:
@@ -180,15 +180,15 @@ class LegacyProjectionService:
         """
         relative_path = Path(relative)
         if relative_path.is_absolute() or not relative_path.parts or ".." in relative_path.parts:
-            raise ValueError(f"Unsafe projection path: {relative}")
+            raise ValueError("Unsafe projection path")
         current = root
         for part in relative_path.parts:
             current = current / part
             if self.dependencies.is_link_or_reparse_point(current):
-                raise ValueError(f"Projection path contains a symlink: {relative}")
+                raise ValueError("Projection path contains a symlink")
         resolved = current.resolve()
         if root not in resolved.parents:
-            raise ValueError(f"Projection path escaped root: {relative}")
+            raise ValueError("Projection path escaped root")
         return resolved
 
     def generated_projection_path(self, relative: str) -> bool:
@@ -278,6 +278,7 @@ class LegacyProjectionService:
         content_hashes: dict[str, str] | None = None,
         canonical_store_schema_version: str | None = None,
         projection_payload_schema_version: str | None = None,
+        preserved_edit_files: list[str] | None = None,
     ) -> str:
         """Return the HMAC-SHA256 signature over a projection manifest's signed fields.
 
@@ -287,6 +288,8 @@ class LegacyProjectionService:
         and content hashes. For a version other than ``v2`` and ``v3`` it adds the
         canonical store and projection payload schema versions; each of them falls
         back to the service's graph schema version when not given.
+        An incomplete refresh also binds its status and the held paths, so older
+        publishers cannot authenticate it as a completed generation.
         """
         payload_data: JsonObject = {
             "schema_version": schema_version,
@@ -322,6 +325,9 @@ class LegacyProjectionService:
                         ),
                     }
                 )
+        if preserved_edit_files:
+            payload_data["status"] = projection_edits.INCOMPLETE
+            payload_data["preserved_edit_files"] = sorted(preserved_edit_files)
         payload = json.dumps(
             payload_data,
             sort_keys=True,
@@ -843,11 +849,17 @@ class LegacyProjectionService:
                 except BlockingIOError:
                     if time.monotonic() >= deadline:
                         raise TimeoutError(
-                            f"Timed out waiting for Obsidian projection lock after {timeout_seconds:g}s: {lock_path}"
+                            f"Timed out waiting for Obsidian projection lock after {timeout_seconds:g}s"
                         ) from None
                     time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
             try:
                 yield
+            except OSError as error:
+                if error.filename is None:
+                    raise
+                raise OSError(
+                    "Projection file access failed. Inspect the private root locally."
+                ) from None
             finally:
                 self.dependencies.unlock_file(handle)
 
@@ -999,6 +1011,9 @@ class LegacyProjectionService:
             raise ValueError(
                 "Projection manifest projection_payload_schema_version must be a string"
             )
+        held = projection_edits.preserved_files(
+            prior_manifest, typed_prior_content_hashes, self.dependencies.projection_format_version
+        )
         expected_signature = self.dependencies.projection_manifest_signature(
             manifest_key,
             context.root_id,
@@ -1010,6 +1025,7 @@ class LegacyProjectionService:
             content_hashes=typed_prior_content_hashes,
             canonical_store_schema_version=prior_store_schema,
             projection_payload_schema_version=prior_projection_schema,
+            preserved_edit_files=held,
         )
         if not isinstance(prior_signature, str) or not hmac.compare_digest(
             prior_signature, expected_signature
@@ -1023,6 +1039,22 @@ class LegacyProjectionService:
             prior_watermark, int
         ) and prior_watermark > self.dependencies.committed_watermark(graph):
             if not context.force_digest:
+                if held:
+                    return _PriorProjection(
+                        prior_files,
+                        {
+                            "status": "stale_projection_skipped",
+                            "prior_status": projection_edits.INCOMPLETE,
+                            "publication_complete": False,
+                            "attempted_watermark": prior_watermark,
+                            "written_files": 0,
+                            "deleted_files": 0,
+                            "recovery_hint": (
+                                "Older graph skipped. Use the latest graph and review "
+                                "preserved_edit_files in the private projection manifest."
+                            ),
+                        },
+                    )
                 return _PriorProjection(
                     prior_files,
                     {
@@ -1045,7 +1077,7 @@ class LegacyProjectionService:
         hashes = {} if prior_schema_version == "v2" else typed_prior_content_hashes
         if hashes and hashes.keys() != set(prior_files):
             raise ValueError("Projection manifest hashes do not match the generated paths")
-        return _PriorProjection(prior_files, None, hashes)
+        return _PriorProjection(prior_files, None, hashes, prior_mode)
 
     def _prepare_projection_notes(
         self,
@@ -1064,7 +1096,7 @@ class LegacyProjectionService:
         )
         self.dependencies.set_private_path_mode(root, 0o700)
         if self.dependencies.mode_has_any(root, 0o077):
-            raise ValueError(f"Projection root permissions are not private: {root}")
+            raise ValueError("Projection root permissions are not private")
         if len(notes) > self.dependencies.max_projection_files:
             raise ValueError("Projection exceeds the generated-file safety limit")
         return notes
@@ -1100,13 +1132,11 @@ class LegacyProjectionService:
         ]
         for scan_path in scan_paths:
             if self.dependencies.is_link_or_reparse_point(scan_path):
-                raise ValueError(f"Projection path contains a symlink: {scan_path}")
+                raise ValueError("Projection path contains a symlink")
             if scan_path.is_dir():
                 self.dependencies.set_private_path_mode(scan_path, 0o700)
                 if self.dependencies.mode_has_any(scan_path, 0o077):
-                    raise ValueError(
-                        f"Projection directory permissions are not private: {scan_path}"
-                    )
+                    raise ValueError("Projection directory permissions are not private")
             if (
                 scan_path == root / "00 Dashboard.md"
                 and scan_path.exists()
@@ -1120,18 +1150,14 @@ class LegacyProjectionService:
             )
             for entry_count, candidate in enumerate(candidates, start=1):
                 if entry_count > self.dependencies.max_projection_dir_entries:
-                    raise ValueError(f"Projection directory exceeds the entry limit: {scan_path}")
+                    raise ValueError("Projection directory exceeds the entry limit")
                 if self.dependencies.is_link_or_reparse_point(candidate):
-                    raise ValueError(f"Projection path contains a symlink: {candidate}")
+                    raise ValueError("Projection path contains a symlink")
                 if not candidate.is_file():
-                    raise ValueError(
-                        f"Managed projection directory contains an unowned entry: {candidate}"
-                    )
+                    raise ValueError("Managed projection directory contains an unowned entry")
                 relative = candidate.relative_to(root).as_posix()
                 if not self.dependencies.generated_projection_path(relative):
-                    raise ValueError(
-                        f"Managed projection directory contains an unexpected file: {relative}"
-                    )
+                    raise ValueError("Managed projection directory contains an unexpected file")
                 if not self.dependencies.projection_file_is_owned(
                     candidate, manifest_key, root_id, relative
                 ):
@@ -1142,7 +1168,7 @@ class LegacyProjectionService:
                 owned_files.add(relative)
         for relative in prior_files:
             if not self.dependencies.generated_projection_path(relative):
-                raise ValueError(f"Manifest contains a non-generated path: {relative}")
+                raise ValueError("Manifest contains a non-generated path")
             candidate = self.dependencies.safe_projection_path(root, str(relative))
             if candidate.is_file():
                 if not self.dependencies.projection_file_is_owned(
@@ -1157,25 +1183,12 @@ class LegacyProjectionService:
 
     def _build_publication_plan(
         self,
-        graph: JsonObject,
-        mode: str,
         manifest_key: str,
         context: _ProjectionContext,
         notes: dict[str, str],
         binaries: dict[str, bytes],
     ) -> _PublicationPlan:
-        """Build the marked file contents, their hashes and the signed manifest text.
-
-        Each note gets its ownership marker. The hashes are SHA-256 over the marked
-        text as UTF-8 and over each preview binary. The manifest lists the generated
-        files and hashes with the root ID, mode, schema versions, graph watermark and
-        graph digest, and is signed with ``manifest_key``. Nothing is written here.
-
-        Raises:
-            ValueError: When there are more generated files than
-                ``max_projection_files`` or the manifest text is larger than
-                ``max_manifest_bytes``.
-        """
+        """Mark the planned notes and hash the desired bytes before inspecting local edits."""
         desired_contents = {
             relative: self.dependencies.marked_projection_content(
                 manifest_key, context.root_id, relative, content
@@ -1192,7 +1205,19 @@ class LegacyProjectionService:
                 for relative, payload in binaries.items()
             }
         )
-        generated_files = sorted(desired_hashes)
+        return _PublicationPlan(notes, desired_contents, desired_hashes, binaries)
+
+    def _manifest_content(
+        self,
+        graph: JsonObject,
+        mode: str,
+        manifest_key: str,
+        context: _ProjectionContext,
+        hashes: dict[str, str],
+        held: list[str],
+    ) -> str:
+        """Sign and bound the final inventory before any replacement or deletion."""
+        generated_files = sorted(hashes)
         if len(generated_files) > self.dependencies.max_projection_files:
             raise ValueError("Projection exceeds the generated-file safety limit")
         manifest_watermark = self.dependencies.committed_watermark(graph)
@@ -1207,8 +1232,11 @@ class LegacyProjectionService:
             "graph_watermark": manifest_watermark,
             "graph_sha256": context.graph_digest,
             "generated_files": generated_files,
-            "content_hashes": desired_hashes,
+            "content_hashes": hashes,
         }
+        if held:
+            manifest["status"] = projection_edits.INCOMPLETE
+            manifest["preserved_edit_files"] = held
         manifest["signature"] = self.dependencies.projection_manifest_signature(
             manifest_key,
             context.root_id,
@@ -1217,16 +1245,17 @@ class LegacyProjectionService:
             schema_version=self.dependencies.projection_format_version,
             graph_watermark=manifest_watermark,
             graph_sha256=context.graph_digest,
-            content_hashes=desired_hashes,
+            content_hashes=hashes,
             canonical_store_schema_version=context.canonical_store_schema_version,
             projection_payload_schema_version=context.projection_payload_schema_version,
+            preserved_edit_files=held,
         )
         manifest_content = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
         if len(manifest_content.encode("utf-8")) > self.dependencies.max_manifest_bytes:
             raise ValueError(
                 f"Projection manifest would exceed the {self.dependencies.max_manifest_bytes}-byte safety limit"
             )
-        return _PublicationPlan(notes, desired_contents, desired_hashes, manifest_content, binaries)
+        return manifest_content
 
     def _verify_ordinary_pages(
         self,
@@ -1234,12 +1263,12 @@ class LegacyProjectionService:
         prior: _PriorProjection,
         owned: set[str],
         plan: _PublicationPlan,
+        mode: str,
     ) -> tuple[dict[str, CheckedPage], set[str]]:
-        """Keep unrelated edits, refusing disputed replacements before any publication.
+        """Hold local edits on authenticated paths in the same disclosure mode.
 
         A path marker proves ownership, not content. The prior signed output can
         be replaced. Exact new output can already exist after an interrupted run.
-        A local edit may stay only if the generator still expects the same bytes.
         """
         guarded = {}
         preserved = set()
@@ -1251,9 +1280,14 @@ class LegacyProjectionService:
             intended = plan.desired_hashes.get(name)
             if checked.digest in (previous, intended):
                 continue
-            if previous is None or previous != intended:
+            if previous is None:
                 raise ValueError(
-                    "Cannot replace or delete an owner edit or unverified page. "
+                    "Cannot replace or delete an unverified page. "
+                    f"Relative path SHA-256: {projection_edits.path_hash(name)}"
+                )
+            if prior.mode != mode:
+                raise ValueError(
+                    "Resolve local edits before changing projection mode. "
                     f"Relative path SHA-256: {projection_edits.path_hash(name)}"
                 )
             preserved.add(name)
@@ -1265,6 +1299,7 @@ class LegacyProjectionService:
         owned_files: set[str],
         plan: _PublicationPlan,
         manifest_key: str,
+        manifest_content: str,
         guarded_hashes: Mapping[str, CheckedPage],
         preserved: set[str] | None,
         recovery: PreviewRecovery | None = None,
@@ -1318,6 +1353,8 @@ class LegacyProjectionService:
 
         deleted_files = 0
         for relative in sorted(owned_files - set(plan.desired_hashes)):
+            if preserved and relative in preserved:
+                continue
             destination = self.dependencies.safe_projection_path(context.root, relative)
             payload = check_unchanged(destination, relative)
             if Path(relative).suffix == ".png" and not self._binary_is_owned(
@@ -1338,7 +1375,7 @@ class LegacyProjectionService:
             payload = check_unchanged(destination, relative)
             if destination.exists() and relative not in owned_files:
                 raise ValueError(
-                    f"Refusing to overwrite an unowned file in the generated projection area: {relative}"
+                    "Refusing to overwrite an unowned file in the generated projection area"
                 )
             if payload is not None:
                 checked = guarded_hashes[relative]
@@ -1354,7 +1391,7 @@ class LegacyProjectionService:
                 source_files.write_bytes(destination, desired_content.encode("utf-8"))
             written_files += 1
             if self.dependencies.mode_has_any(destination, 0o077):
-                raise ValueError(f"Projection file permissions are not private: {destination}")
+                raise ValueError("Projection file permissions are not private")
         for relative, payload in sorted(plan.binaries.items()):
             destination = self.dependencies.safe_projection_path(context.root, relative)
             if destination.exists():
@@ -1373,12 +1410,19 @@ class LegacyProjectionService:
             source_files.directory(guide_path.parent)
             source_files.write_bytes(guide_path, guide.encode("utf-8"))
         if self.dependencies.mode_has_any(guide_path, 0o077):
-            raise ValueError(f"Review guide permissions are not private: {guide_path}")
-        self.dependencies.atomic_write(context.manifest_path, plan.manifest_content, mode=0o600)
+            raise ValueError("Review guide permissions are not private")
+        for relative in preserved or ():
+            path = self.dependencies.safe_projection_path(context.root, relative)
+            if (
+                not self.dependencies.projection_file_is_owned(
+                    path, manifest_key, context.root_id, relative
+                )
+                or projection_edits.inspect_page(path) != guarded_hashes[relative]
+            ):
+                raise ValueError("A held page changed during publication. Recheck local edits.")
+        self.dependencies.atomic_write(context.manifest_path, manifest_content, mode=0o600)
         if self.dependencies.mode_has_any(context.manifest_path, 0o077):
-            raise ValueError(
-                f"Projection manifest permissions are not private: {context.manifest_path}"
-            )
+            raise ValueError("Projection manifest permissions are not private")
         return _PublicationCounts(written_files, unchanged_files, deleted_files)
 
     def _verify_source_publication(
@@ -1497,36 +1541,47 @@ class LegacyProjectionService:
             manifest_key,
             context.root_id,
         )
-        plan = self._build_publication_plan(graph, mode, manifest_key, context, notes, prepared)
+        plan = self._build_publication_plan(manifest_key, context, notes, prepared)
         guarded = self._verify_source_publication(context, prior, owned_files, plan, manifest_key)
         preserved = None
         if guarded is None:
-            guarded, preserved = self._verify_ordinary_pages(context, prior, owned_files, plan)
+            guarded, preserved = self._verify_ordinary_pages(
+                context, prior, owned_files, plan, mode
+            )
+        held = sorted(preserved or ())
+        # Even a page due for retirement needs its last generated baseline on retry.
+        hashes = plan.desired_hashes
+        if held:
+            hashes = hashes | {name: prior.content_hashes[name] for name in held}
+        manifest = self._manifest_content(graph, mode, manifest_key, context, hashes, held)
         self._check_claim_window(graph)
         counts = self._publish_projection(
-            context, owned_files, plan, manifest_key, guarded, preserved, recovery
+            context, owned_files, plan, manifest_key, manifest, guarded, preserved, recovery
         )
         result: JsonObject = {
             "root": str(context.root),
             "mode": mode,
             "status": "projected",
             "graph_watermark": self.dependencies.committed_watermark(graph),
-            "generated_files": len(plan.desired_hashes),
+            "generated_files": len(hashes),
             "written_files": counts.written,
             "unchanged_files": counts.unchanged,
             "deleted_files": counts.deleted,
             "canonical_store_schema_version": context.canonical_store_schema_version,
             "projection_payload_schema_version": context.projection_payload_schema_version,
         }
-        if preserved:
-            result["status"] = "projection_incomplete"
+        if held:
+            del result["root"]
+            result["status"] = projection_edits.INCOMPLETE
+            result["publication_complete"] = False
             result["preserved_edit_path_hashes"] = sorted(
-                projection_edits.path_hash(name) for name in preserved
+                projection_edits.path_hash(name) for name in held
             )
             result["recovery_hint"] = (
-                "Owner edits preserved. Compare the listed relative path SHA-256 values with "
-                "the local manifest. Its hashes describe generated content only. Review the "
-                "edits before restoring those files and refreshing again."
+                "Edited pages may still show old or private content. In the private projection "
+                f"root, inspect preserved_edit_files in {self.dependencies.projection_manifest}. "
+                "Save and move the edited files outside managed areas, then run project again. "
+                "Do not repeat a capture."
             )
         return result
 

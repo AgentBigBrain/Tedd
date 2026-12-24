@@ -95,7 +95,9 @@ def v4_project_response(
         timeout_seconds=args.lock_timeout,
         force_current_digest=args.force_current_digest,
     )
-    return CommandResponse(result, ensure_ascii=False)
+    return CommandResponse(
+        result, ensure_ascii=False, exit_code=int(result.get("publication_complete") is False)
+    )
 
 
 def project_response(
@@ -129,7 +131,7 @@ def project_response(
         args.lock_timeout,
         args.force_current_digest,
     )
-    return CommandResponse(result)
+    return CommandResponse(result, exit_code=int(result.get("publication_complete") is False))
 
 
 def migrate_response(

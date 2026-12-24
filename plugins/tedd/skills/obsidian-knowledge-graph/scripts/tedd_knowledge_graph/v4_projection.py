@@ -357,6 +357,10 @@ def project_v4(
         ),
         label="Projection result",
     )
+    if result.get("publication_complete") is False:
+        # The selection can be complete even when the files on disk are stale.
+        hot_set["selection_complete"] = hot_set.pop("complete")
+        hot_set["selected_record_count"] = hot_set.pop("projected_record_count")
     return {**result, "hot_set": hot_set, "projection_digest": digest}
 
 

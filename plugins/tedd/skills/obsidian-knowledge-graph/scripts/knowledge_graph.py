@@ -1710,6 +1710,7 @@ def projection_manifest_signature(
     content_hashes: dict[str, str] | None = None,
     canonical_store_schema_version: str | None = None,
     projection_payload_schema_version: str | None = None,
+    preserved_edit_files: list[str] | None = None,
 ) -> str:
     return _legacy_projection_service().projection_manifest_signature(
         manifest_key,
@@ -1722,6 +1723,7 @@ def projection_manifest_signature(
         content_hashes=content_hashes,
         canonical_store_schema_version=canonical_store_schema_version,
         projection_payload_schema_version=projection_payload_schema_version,
+        preserved_edit_files=preserved_edit_files,
     )
 
 
