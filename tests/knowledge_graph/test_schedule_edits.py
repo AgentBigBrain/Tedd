@@ -71,6 +71,55 @@ class ScheduleTests(OutcomeFixture):
             },
         }
 
+    def competing(self, family):
+        for start, value in (("2098-12-01T00:00:00Z", "bullets"), (JAN, "paragraphs")):
+            if family == "preference":
+                value = f"Prefer: {value}. When: replying. Because: clarity."
+            claim = self.claim(
+                "layout", value, family=family, valid_from=start, entity_refs=["entity_project"]
+            )
+            saved = self.save({**self.packet(tier=USER), "claims": [claim]}, ceiling=USER)
+        target = next(iter(saved["claim_outcomes"]))
+        self.assertEqual(self.payload(target)["lifecycle"], "conflicting")
+        return target
+
+    def test_visible_pending_conflict_requires_review_without_choosing_a_version(self):
+        for family in ("preference", "release"):
+            target = self.competing(family)
+            before = self.read("state")
+            for action in ("cancel", "reschedule"):
+                with self.subTest(family=family, action=action):
+                    with self.assertRaises(V4CLIError) as refusal:
+                        self.preview(self.edit(target, action), ceiling=USER)
+                    self.assertEqual(refusal.exception.code, "review_required")
+                    self.assertIn("conflict", str(refusal.exception))
+                    self.assertIn("confirm", str(refusal.exception))
+                    self.assertNotRegex(str(refusal.exception), "paragraphs|bullets|claim_|2099")
+            self.assertEqual(self.read("state"), before)
+        self.assertTrue(self.read("validate", full=True)["valid"])
+
+    def test_pending_conflict_guidance_requires_a_fresh_authorized_request(self):
+        target = self.competing("preference")
+        packet = self.edit(target)
+        change = packet["schedule_change"]
+        before = self.read("state")
+        for attempt in (
+            self.edit(target, at=JAN),
+            self.edit(target, at="2025-12-01T00:00:00Z"),
+            {**packet, "source": {**packet["source"], "role": "assistant"}},
+            {**packet, "schedule_change": {**change, "expected_revision": 2}},
+            {**packet, "schedule_change": {**change, "subscription_id": "scope_missing"}},
+            self.edit(target, "undo"),
+        ):
+            with self.assertRaises(V4CLIError) as denied:
+                self.preview(attempt, ceiling=USER)
+            self.assertNotIn("conflict", str(denied.exception))
+        self.clock.return_value = JAN
+        with self.assertRaises(V4CLIError) as started:
+            self.preview(packet, ceiling=USER)
+        self.assertNotIn("conflict", str(started.exception))
+        self.assertEqual(self.read("state"), before)
+
     def test_delay_is_explicit_and_cancel_restores_the_predecessor(self):
         initial = self.instruction("bullets", "2098-12-01T00:00:00Z")
         target = self.instruction("paragraphs", JAN)
@@ -587,6 +636,30 @@ with v4.open_store(Path(sys.argv[2]),readonly=True) as store:
 
 
 class ScheduleScopeTests(FoldFixture):
+    @patch.object(legacy, "utc_now", return_value=NOW)
+    def test_hidden_competitor_dependency_matches_a_missing_subscription(self, _now):
+        self.subscribe("entity_project", "entity_other", subscription_id="scope_both")
+        prior = self.claim("pipeline", "staged", observation_refs=[self.notes["shared_note"]])
+        pending = self.claim("pipeline", "published", valid_from=JAN)
+        for claim in (prior, pending):
+            saved = self.save({**self.packet(tier=USER), "claims": [claim]}, ceiling=USER)
+        target = next(iter(saved["claim_outcomes"]))
+        before = self.read("state")
+        errors = []
+        for scope in (SCOPE, "scope_missing", "scope_both"):
+            edit = dict(
+                subscription_id=scope, target_id=target, expected_revision=1, action="cancel"
+            )
+            packet = {**self.packet(observed_at=NOW, tier=USER), "schedule_change": edit}
+            with self.assertRaises(V4CLIError) as error:
+                self.preview(packet, ceiling=USER)
+            errors.append((error.exception.code, str(error.exception)))
+        self.assertEqual(errors[0], errors[1])
+        self.assertEqual(errors[0][0], "scope_denied")
+        self.assertEqual(errors[2][0], "review_required")
+        self.assertIn("conflict", errors[2][1])
+        self.assertEqual(self.read("state"), before)
+
     @patch.object(legacy, "utc_now", return_value=NOW)
     def test_a_shared_note_requires_both_subjects_even_for_a_duplicate(self, _now):
         self.subscribe("entity_project", "entity_other", subscription_id="scope_both")

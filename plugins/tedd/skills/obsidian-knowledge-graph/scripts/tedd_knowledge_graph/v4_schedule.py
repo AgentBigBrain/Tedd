@@ -14,7 +14,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from typing import cast
 
-from .v4_claim_dates import CONFIRMING_TIERS, instant
+from .v4_claim_dates import CONFIRMING_TIERS, claim_period, instant
 from .v4_cli_contracts import CaptureRequest, V4CLIError
 from .v4_contracts import time_value
 from .v4_coordination import current_record_predicate
@@ -428,6 +428,24 @@ def revise(
     if edit.action == "undo":
         deadline = _undo(connection, edit, records, revisions, now)
     elif target.get("surface_ref"):
+        if target.get("lifecycle") == "conflicting":
+            # This refusal exits before the normal post-edit time check.
+            require_eligible_time(source, None, now)
+            period = claim_period(
+                target["lifecycle"],
+                target.get("active"),
+                target.get("source_tier"),
+                target.get("valid_from"),
+                target.get("valid_to"),
+                time_value(now),
+            )
+            if period != "upcoming" or target.get("superseded_by"):
+                raise _denied()
+            raise V4CLIError(
+                "The pending change is marked as conflicting. "
+                "Review the versions and confirm what should apply and when.",
+                code="review_required",
+            )
         successor, deadline = _reschedule_claim(
             connection, edit, target, records, revisions, stable_id, now
         )
