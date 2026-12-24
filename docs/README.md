@@ -9,7 +9,7 @@ development guidance and historical evidence.
 
 | Document | Purpose |
 | --- | --- |
-| [Keep project memory current](MEMORY_WORKFLOW.md) | Saving choices, dated facts, subject names and nicknames, schedule changes and conflict review, visibility of shared links and notes, reminders for accepted work, reviewing suggestions, scoped preferences and conflict warnings, handoffs, receipts, searching for current and historical evidence, and recovery |
+| [Keep project memory current](MEMORY_WORKFLOW.md) | Saving choices, dated facts in short summaries, subject names and nicknames, schedule changes and conflict review, visibility of shared links and notes, reminders for accepted work, reviewing suggestions, scoped preferences and conflict warnings, handoffs, receipts, searching for current and historical evidence, and recovery |
 | [Follow saved connections in Obsidian](OBSIDIAN_CONNECTIONS.md) | Find people, projects, decisions, release notes and evidence, and resolve local edits during refresh |
 | [Source-backed memory](sources/README.md) | How preserved evidence relates to compact memories |
 | [Using saved sources](sources/usage.md) | Preserve and check documents or images, control access, and disconnect Google |

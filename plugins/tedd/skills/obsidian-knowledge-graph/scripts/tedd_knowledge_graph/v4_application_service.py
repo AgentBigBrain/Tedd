@@ -446,6 +446,75 @@ class GraphReadService:
             plain.append(item)
         return {**sheet, "items": plain}, labels
 
+    def _section_prefix(self, section: JsonObject, count: int) -> JsonObject:
+        items = self._json_list(section["items"])
+        return {
+            **section,
+            "items": items[:count],
+            "truncated": bool(section["truncated"]) or count < len(items),
+            "omitted": False,
+        }
+
+    def _fit_fact_details(
+        self,
+        sheet: JsonObject,
+        labels: dict[int, JsonValue],
+        selected: JsonObject,
+        safe: JsonObject,
+        try_sheet: Callable[[JsonObject], JsonObject | None],
+    ) -> tuple[JsonObject, JsonObject]:
+        """Keep the ordinary selection and add only what fits the filtered reply."""
+
+        def fit_names(section: JsonObject, reply: JsonObject) -> tuple[JsonObject, JsonObject]:
+            for index, names in labels.items():
+                items = list(self._json_list(section["items"]))
+                if index >= len(items):
+                    break
+                item = self._json_object(items[index])
+                if "subject_labels" in item:
+                    continue
+                items[index] = {**item, "subject_labels": names}
+                trial = {**section, "items": items}
+                candidate = try_sheet(trial)
+                if candidate is not None:
+                    section, reply = trial, candidate
+            return section, reply
+
+        selected, safe = fit_names(selected, safe)
+        trial = self._with_next_fact(sheet, selected)
+        if trial is not None:
+            candidate = try_sheet(trial)
+            if candidate is not None:
+                return fit_names(trial, candidate)
+        return selected, safe
+
+    def _with_next_fact(self, sheet: JsonObject, selected: JsonObject) -> JsonObject | None:
+        """Offer the next complete fact by sharing only known date metadata."""
+        shown = self._json_list(selected["items"])
+        claims = self._json_list(sheet["items"])
+        if not shown or len(shown) == len(claims):
+            return None
+        # Start from the displayed items so we retain their names.
+        rows = [self._json_object(item) for item in [*shown, claims[len(shown)]]]
+        if any(
+            row.get("basis") != "dated_assertion"
+            or row.get("time_basis") not in ("observed_at", "asserted_at")
+            for row in rows
+        ):
+            return None
+        # In a mixed sheet keep each assertion-time fallback explicit.
+        observed = any(row["time_basis"] == "observed_at" for row in rows)
+        default = "observed_at" if observed else "asserted_at"
+        for row in rows:
+            del row["basis"]
+            if row["time_basis"] == default:
+                del row["time_basis"]
+        return {
+            **self._section_prefix(sheet, len(rows)),
+            "item_defaults": {"basis": "dated_assertion", "time_basis": default},
+            "items": [*rows],
+        }
+
     def _context_read_set(self, sections: _ContextSections) -> list[str]:
         """Include each displayed item's own identity and any entities supplying names."""
         ids = [str(self._json_object(item)["record_id"]) for item in sections.records]
@@ -485,15 +554,6 @@ class GraphReadService:
         def withheld(section: JsonObject) -> JsonObject:
             # An empty section is a true "nothing here"; only withheld items are omissions.
             return {**section, "items": [], **exhausted} if section["items"] else section
-
-        def portion(section: JsonObject, count: int) -> JsonObject:
-            items = self._json_list(section["items"])
-            return {
-                **section,
-                "items": items[:count],
-                "truncated": bool(section["truncated"]) or count < len(items),
-                "omitted": False,
-            }
 
         filtered: list[JsonValue] | None = None
 
@@ -553,7 +613,7 @@ class GraphReadService:
 
             section = full.section(name)
             for count in range(1, len(self._json_list(section["items"])) + 1):
-                trial = chosen.with_section(name, portion(section, count))
+                trial = chosen.with_section(name, self._section_prefix(section, count))
                 candidate = disclose(trial)
                 if size(candidate[name]) > ceiling or size(candidate) > request.max_chars:
                     break
@@ -579,14 +639,35 @@ class GraphReadService:
             chosen, safe = counted, candidate
         chosen, safe = fill(chosen, safe, "current_state", sheet_budget)
         records = full.records
+
+        def try_sheet(section: JsonObject) -> JsonObject | None:
+            candidate = disclose(replace(chosen, current_state=section))
+            if (
+                size(candidate["current_state"]) <= sheet_budget
+                and size(candidate) <= request.max_chars
+            ):
+                return candidate
+            return None
+
+        # Try the next fact once with all the work and records. Only an
+        # independent filter can reuse that record page if the reply is too large.
+        independent = fingerprint is None and self._dependencies.independent_records
+        if independent and not labels and records:
+            expanded = self._with_next_fact(sheet, chosen.current_state)
+            if expanded is not None:
+                complete = disclose(replace(full, current_state=expanded))
+                if (
+                    size(complete["current_state"]) <= sheet_budget
+                    and size(complete["overdue"]) <= OVERDUE_CHARS
+                    and size(complete["preferences"]) <= PREFERENCE_CHARS
+                    and size(complete) <= request.max_chars
+                ):
+                    return complete
+                filtered = self._json_list(complete["records"])
+
         while records:
             candidate = disclose(replace(chosen, records=records))
-            if (
-                records is full.records
-                and labels
-                and fingerprint is None
-                and self._dependencies.independent_records
-            ):
+            if records is full.records and independent and labels:
                 filtered = self._json_list(candidate["records"])
             if size(candidate) <= request.max_chars:
                 chosen, safe = replace(chosen, records=records), candidate
@@ -597,19 +678,11 @@ class GraphReadService:
             records = records[:count]
         chosen, safe = fill(chosen, safe, "overdue", OVERDUE_CHARS)
         chosen, safe = fill(chosen, safe, "preferences", PREFERENCE_CHARS)
-        # Names are useful only if they do not evict a fact, reminder or instruction.
-        for index, names in labels.items():
-            items = list(self._json_list(chosen.current_state["items"]))
-            if index >= len(items):
-                break
-            items[index] = {**self._json_object(items[index]), "subject_labels": names}
-            trial = replace(chosen, current_state={**chosen.current_state, "items": items})
-            candidate = disclose(trial)
-            if (
-                size(candidate["current_state"]) <= sheet_budget
-                and size(candidate) <= request.max_chars
-            ):
-                chosen, safe = trial, candidate
+
+        selected, safe = self._fit_fact_details(
+            sheet, labels, chosen.current_state, safe, try_sheet
+        )
+        chosen = replace(chosen, current_state=selected)
         if filtered is not None and safe["records"] is not filtered:
             filtered = None
             complete = disclose(chosen)
