@@ -253,8 +253,9 @@ class ReadPublishedDependencies:
 
 @dataclass(frozen=True)
 class DetectStoreDependencies:
-    """Header bytes, schema version and URI builder that ``detect_store`` needs."""
+    """Read-only file opener and SQLite checks used during format detection."""
 
+    open_store_probe: Callable[[Path], int]
     sqlite_header: bytes
     schema_version: str
     sqlite_readonly_uri: Callable[[Path], str]
@@ -797,6 +798,15 @@ def sha256_verified_published_file(
         os.close(descriptor)
 
 
+def _regular_store_file(info: os.stat_result) -> bool:
+    if (
+        stat.S_ISLNK(info.st_mode)
+        or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        raise OSError("Store path cannot be a link or reparse point")
+    return stat.S_ISREG(info.st_mode)
+
+
 def detect_store(
     path: str | Path,
     *,
@@ -814,36 +824,45 @@ def detect_store(
         queried. ``json_v3`` for a file that contains a ``schema_version`` key
         with the value ``v3``, and ``json_other`` for one that contains the key
         with another value. ``unknown`` for anything else, including a directory.
+
+    Raises:
+        OSError: If inspection is denied, the file disappears after lookup,
+            or a link or non-regular file replaces it.
     """
     candidate = Path(path).expanduser()
-    if not candidate.exists():
-        return "missing"
-    if not candidate.is_file():
-        return "unknown"
-    with candidate.open("rb") as handle:
-        header = handle.read(16)
-    if header == dependencies.sqlite_header:
-        try:
-            connection = sqlite3.connect(dependencies.sqlite_readonly_uri(candidate), uri=True)
-            try:
-                row = connection.execute(
-                    "SELECT schema_version FROM graph_state WHERE singleton=1"
-                ).fetchone()
-            finally:
-                connection.close()
-            return "sqlite_v4" if row and row[0] == dependencies.schema_version else "sqlite_other"
-        except sqlite3.Error:
-            return "sqlite_other"
     try:
-        with candidate.open("rb") as handle:
-            with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as mapped:
+        info = candidate.lstat()
+    except FileNotFoundError:
+        return "missing"
+    if not _regular_store_file(info):
+        return "unknown"
+    descriptor = dependencies.open_store_probe(candidate)
+    try:
+        if not _regular_store_file(os.fstat(descriptor)):
+            raise OSError("Store changed to a non-regular file during detection")
+        header = os.read(descriptor, 16)
+        if not header:
+            return "unknown"
+        if header != dependencies.sqlite_header:
+            with mmap.mmap(descriptor, 0, access=mmap.ACCESS_READ) as mapped:
                 if re.search(rb'"schema_version"\s*:\s*"v3"', mapped):
                     return "json_v3"
                 if re.search(rb'"schema_version"\s*:', mapped):
                     return "json_other"
-    except (OSError, ValueError):
-        return "unknown"
-    return "unknown"
+                return "unknown"
+    finally:
+        os.close(descriptor)
+    try:
+        connection = sqlite3.connect(dependencies.sqlite_readonly_uri(candidate), uri=True)
+        try:
+            row = connection.execute(
+                "SELECT schema_version FROM graph_state WHERE singleton=1"
+            ).fetchone()
+        finally:
+            connection.close()
+        return "sqlite_v4" if row and row[0] == dependencies.schema_version else "sqlite_other"
+    except sqlite3.Error:
+        return "sqlite_other"
 
 
 def key_path(store_path: Path) -> Path:

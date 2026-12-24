@@ -79,6 +79,7 @@ from knowledge_graph_file_io import (
 from platform_support import (
     is_link_or_reparse_point,
     mode_has_any,
+    open_store_probe,
     owner_is_current_user,
     set_private_path_mode,
     uses_posix_permissions,
@@ -426,6 +427,7 @@ def detect_store(path: str | Path) -> str:
     return _v4_store.detect_store(
         path,
         dependencies=_v4_store.DetectStoreDependencies(
+            open_store_probe=open_store_probe,
             sqlite_header=SQLITE_HEADER,
             schema_version=SCHEMA_VERSION,
             sqlite_readonly_uri=_sqlite_readonly_uri,

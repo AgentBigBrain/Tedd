@@ -36,6 +36,13 @@ receive; a global search is not a replacement for an authorized scope.
 Ordinary updates preserve earlier revisions; privacy redaction can remove earlier
 payload bodies while retaining their audit history.
 
+Before dispatching a graph command, Tedd checks the file header and any
+legacy JSON marker through one read-only descriptor. On Windows a concurrent
+file replacement can briefly block the open. Only a sharing violation allows
+another attempt, with up to ten waits of 10 ms within a 150 ms window.
+Access denial stops the command. This check never repeats a save. SQLite
+schema detection still uses a separate read-only connection.
+
 The source archive stores originals and a metadata file, called a manifest, for
 each saved version. The manifest records its identity, access scope, file hashes
 and reading coverage: which parts were read and which were not. A source
