@@ -273,8 +273,16 @@ for that subject alone can give way. The six newest fitted records,
 the two newest successful checks and checks with shared or uncertain
 subjects stay in place. Tedd favors distinctive titles among up to 128
 eligible decisions and presents the selected records newest first. The
-exchange preserves the fitted sections. A signed plan covers the records
-actually shown and the supporting revisions for those sections.
+exchange preserves the fitted sections.
+
+If the count shows overdue work but neither history nor the reminder list
+identifies any, Tedd tries the first complete reminder in the existing order.
+It uses spare space first. In the single-subject case above, one unused
+check slot can make room, still within the total of three replacements.
+An overdue item already in history counts even if it falls outside the
+first five reminders. A suggestion or a future checkpoint does not count.
+If the first reminder cannot fit safely, the omission stays visible.
+A signed plan covers the final records and supporting revisions.
 
 Any additional selector keeps the ordinary order. For example, the
 manual subscription below also selects a loop, so it keeps that order.

@@ -96,8 +96,8 @@ TOOLS: tuple[JsonObject, ...] = (
             "Read the approved subscription's facts dated by evidence or assertion, preferences, "
             "waiting counts for accepted work, proposals and unfolded notes, overdue details "
             "and recent records. In a crowded single-subject view up to three successful "
-            "checks can give way to earlier accepted decisions. Look up specific receipts "
-            "separately. Omitted details may still exist. Read-only."
+            "checks can give way to earlier accepted decisions and at most one overdue "
+            "reminder. Look up specific receipts separately. Omitted details may still exist. Read-only."
         ),
         "inputSchema": _schema(
             {

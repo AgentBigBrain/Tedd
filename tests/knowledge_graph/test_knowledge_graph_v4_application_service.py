@@ -822,7 +822,7 @@ class GraphReadServiceTests(V4TestCase):
         self.assertNotIn("agent_beta", str(raised.exception))
 
     def _busy_context(
-        self, *, with_repeats: bool = False, shared_checks: bool = False
+        self, *, with_repeats: bool = False, shared_checks: bool = False, due: bool = False
     ) -> RecallContextRequest:
         refs = [{"target_id": "studio", "kind": "entity"}]
         with self.create_store() as store:
@@ -855,6 +855,8 @@ class GraphReadServiceTests(V4TestCase):
                     del item["payload"]["lifecycle"]
                 choices.append(item)
             applied(store, choices, fingerprint="choices")
+            if due:
+                applied(store, [self._loop(f"work_{i}") for i in range(6)], fingerprint="tasks")
             receipts = [
                 change(f"check_{i:02}", collection="receipts", refs=refs) for i in range(15)
             ]
@@ -936,6 +938,198 @@ class GraphReadServiceTests(V4TestCase):
         ids = [row["record_id"] for row in cast(list[JsonObject], view["records"])]
         checks = [f"check_{i:02}" for i in range(12)]
         self.assertEqual([*checks[:6], *checks[7:], "choice"], ids)
+        self._assert_signed_ids(view, ids)
+
+    @staticmethod
+    def _loop(key: str, *, accepted: bool = True, future: bool = False) -> dict[str, object]:
+        item = change(
+            key, collection="open_loops", refs=[{"target_id": "studio", "kind": "entity"}]
+        )
+        item["payload"].update(
+            authority_state="accepted" if accepted else "candidate",
+            status="open",
+            source_tier="explicit_user_statement" if accepted else "assistant_inference",
+            checkpoint_at="2030-01-01T12:00:00Z" if future else "2026-01-01T12:00:00Z",
+            next_action="Review the workshop door",
+        )
+        return item
+
+    def _tight_reminder(
+        self, request: RecallContextRequest, *, sanitizer: ResultSanitizer | None = None
+    ) -> JsonObject:
+        """Allow exactly enough for the fitted records with the reminder withheld."""
+        with mock.patch.object(v4, "utc_now", return_value="2026-09-07T12:00:00Z"):
+            service = self._service()
+            full = service.recall_context(replace(request, max_chars=50_000)).payload
+            rows = cast(list[JsonObject], full["records"])
+            ids = [str(row["record_id"]) for row in rows]
+            without = dict(full)
+            without["overdue"] = dict(
+                items=[], truncated=True, omitted=True, reason="budget_exhausted"
+            )
+            if request.plan_fingerprint:
+                with v4.open_store(self.store_path, readonly=True, plan_hmac_key=PLAN_KEY) as store:
+                    without["plan_token"] = store.create_plan_token(
+                        ids, fingerprint=request.plan_fingerprint
+                    )
+            limit = len(json.dumps(without, ensure_ascii=False))
+            view = (
+                self._service(sanitizer=sanitizer)
+                .recall_context(replace(request, max_chars=limit))
+                .payload
+            )
+            self.assertLessEqual(len(json.dumps(view, ensure_ascii=False)), limit)
+            return view
+
+    def test_overdue_reminder_keeps_earlier_choice_and_signs_the_final_evidence(self) -> None:
+        request = self._busy_context(due=True)
+        view = self._tight_reminder(request)
+        reminder = cast(JsonObject, view["overdue"])
+        items = cast(list[JsonObject], reminder["items"])
+        self.assertEqual([item["id"] for item in items], ["work_0"])
+        self.assertTrue(reminder["truncated"])
+        self.assertFalse(reminder["omitted"])
+        self.assertEqual(items[0]["owner_refs"], [])
+        self.assertEqual(items[0]["checkpoint_at"], "2026-01-01T12:00:00Z")
+        ids = [row["record_id"] for row in cast(list[JsonObject], view["records"])]
+        self.assertEqual([f"check_{i:02}" for i in range(9)] + ["check_11", "choice"], ids)
+        self._assert_signed_ids(view, [*ids, "work_0"])
+
+    def test_recent_overdue_item_beyond_the_first_five_already_identifies_work(self) -> None:
+        request = self._busy_context(due=True)
+        with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
+            applied(store, [self._loop("work_6")], fingerprint="recent")
+            due = store.review_loops("subscription_alpha", accepted_only=True, limit=5)
+            self.assertNotIn("work_6", str(due["items"]))
+        view = self._tight_reminder(request)
+        ids = [row["record_id"] for row in cast(list[JsonObject], view["records"])]
+        self.assertEqual(["work_6", *[f"check_{i:02}" for i in range(10)], "choice"], ids)
+        self.assertTrue(cast(JsonObject, view["overdue"])["omitted"])
+        self._assert_signed_ids(view, ids)
+
+    def test_later_checkpoint_and_suggestion_do_not_stand_in_for_overdue_work(self) -> None:
+        request = self._busy_context(due=True)
+        with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
+            recent = [self._loop("future", future=True), self._loop("idea", accepted=False)]
+            applied(store, recent, fingerprint="other-loops")
+        view = self._tight_reminder(replace(request, plan_fingerprint=None))
+        records = cast(list[JsonObject], view["records"])
+        ids = [row["record_id"] for row in records]
+        self.assertEqual(["future", "idea", *[f"check_{i:02}" for i in range(8)], "choice"], ids)
+        items = cast(list[JsonObject], cast(JsonObject, view["overdue"])["items"])
+        self.assertEqual([item["id"] for item in items], ["work_0"])
+        self.assertNotIn("plan_token", view)
+
+    def test_no_fourth_exchange_or_replacement_of_selected_history(self) -> None:
+        request = self._busy_context(with_repeats=True, due=True)
+        with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
+            store.subscribe(
+                "consumer_alpha",
+                {"entity_ids": ["studio"], "record_ids": ["check_10"]},
+                subscription_id="explicit",
+            )
+        for scope in ("subscription_alpha", "explicit"):
+            with self.subTest(scope=scope):
+                view = self._tight_reminder(
+                    replace(
+                        request,
+                        max_items=12,
+                        scope=GraphReadScope(ReadScopeKind.SUBSCRIPTION, scope),
+                    )
+                )
+                rows = cast(list[JsonObject], view["records"])
+                self.assertEqual(len(rows), 12)
+                self.assertEqual(
+                    sum(row["collection"] == "decisions" for row in rows),
+                    3 if scope == "subscription_alpha" else 0,
+                )
+                self.assertTrue(cast(JsonObject, view["overdue"])["omitted"])
+                self._assert_signed_ids(view, [row["record_id"] for row in rows])
+
+    def test_overdue_reminder_never_displaces_an_uncertain_or_shared_verification(self) -> None:
+        request = self._busy_context(due=True, shared_checks=True)
+        view = self._tight_reminder(request)
+        ids = [row["record_id"] for row in cast(list[JsonObject], view["records"])]
+        checks = [f"check_{i:02}" for i in range(12)]
+        self.assertEqual([*checks[:6], *checks[7:], "choice"], ids)
+        self.assertTrue(cast(JsonObject, view["overdue"])["omitted"])
+        self._assert_signed_ids(view, ids)
+
+    def test_partial_or_coupled_disclosure_keeps_the_check_and_reports_the_omission(self) -> None:
+        request = self._busy_context(due=True)
+
+        def limited(value: JsonObject) -> JsonObject:
+            rows = cast(list[JsonObject], value["records"])
+            section = cast(JsonObject, value["overdue"])
+            if section["items"] and any(r["record_id"] == "choice" for r in rows):
+                return {**value, "overdue": {**section, "items": [{"id": "work_0"}]}}
+            return value
+
+        view = self._tight_reminder(request, sanitizer=limited)
+        self.assertTrue(cast(JsonObject, view["overdue"])["omitted"])
+        ids = [row["record_id"] for row in cast(list[JsonObject], view["records"])]
+        self.assertEqual([f"check_{i:02}" for i in range(10)] + ["check_11", "choice"], ids)
+        self._assert_signed_ids(view, ids)
+
+    def _reports(self, large: int, action: str) -> None:
+        task = self._loop("estimate")
+        cast(JsonObject, task["payload"])["next_action"] = action
+        receipts = []
+        for i in range(12):
+            item = change(
+                f"report_{i:02}",
+                collection="receipts",
+                refs=[{"target_id": "studio", "kind": "entity"}],
+            )
+            item["payload"].update(kind="verification", verified=True)
+            if i == large:
+                item["payload"]["summary"] = "All door clearances passed. " * 32
+            receipts.append(item)
+        with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
+            applied(store, [task], fingerprint="estimate")
+            applied(store, receipts, fingerprint="additional-checks")
+
+    def test_first_reminder_can_replace_one_larger_check_without_losing_the_smaller(self) -> None:
+        request = self._busy_context()
+        action = "Check invoices " + " ".join(f"INV-{n}" for n in range(100))
+        self._reports(9, action)
+        view = self._tight_reminder(request)
+        ids = [row["record_id"] for row in cast(list[JsonObject], view["records"])]
+        self.assertEqual([f"report_{i:02}" for i in range(9)] + ["report_10", "choice"], ids)
+        self._assert_signed_ids(view, [*ids, "estimate"])
+        reminders = cast(list[JsonObject], cast(JsonObject, view["overdue"])["items"])
+        self.assertEqual(reminders[0]["next_action"], action)
+
+    def test_use_space_freed_by_a_decision_before_giving_up_another_check(self) -> None:
+        request = self._busy_context()
+        self._reports(11, "Check invoices")
+        with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
+            store.subscribe(
+                "consumer_alpha",
+                {"entity_ids": ["studio"], "record_ids": ["report_11"]},
+                subscription_id="named_report",
+            )
+        # First fit the twelve checks with the long report explicitly selected.
+        mixed = self._tight_reminder(
+            replace(request, scope=GraphReadScope(ReadScopeKind.SUBSCRIPTION, "named_report"))
+        )
+        self.assertTrue(cast(JsonObject, mixed["overdue"])["omitted"])
+        self.assertEqual(mixed["item_count"], 12)
+        limit = len(json.dumps(mixed, ensure_ascii=False))
+        with mock.patch.object(v4, "utc_now", return_value="2026-09-07T12:00:00Z"):
+            view = self._service().recall_context(replace(request, max_chars=limit)).payload
+        ids = [row["record_id"] for row in cast(list[JsonObject], view["records"])]
+        self.assertEqual([f"report_{i:02}" for i in range(11)] + ["choice"], ids)
+        self._assert_signed_ids(view, [*ids, "estimate"])
+        self.assertLessEqual(len(json.dumps(view, ensure_ascii=False)), limit)
+
+    def test_oversize_first_reminder_leaves_all_fitted_checks_in_place(self) -> None:
+        request = self._busy_context()
+        self._reports(9, "Review the complete invoice register. " * 50)
+        view = self._tight_reminder(request)
+        ids = [row["record_id"] for row in cast(list[JsonObject], view["records"])]
+        self.assertEqual([f"report_{i:02}" for i in range(11)] + ["choice"], ids)
+        self.assertTrue(cast(JsonObject, view["overdue"])["omitted"])
         self._assert_signed_ids(view, ids)
 
     def test_context_counts_distinct_current_decisions_before_the_limit(self) -> None:

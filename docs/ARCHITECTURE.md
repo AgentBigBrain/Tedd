@@ -171,11 +171,15 @@ Names for the fitted facts take priority over adding another fact. A
 positive count can coexist with no room for the details.
 
 In a truncated context for one subject, alone or with its own record ID,
-up to three successful checks specific to that subject can give way to
-earlier accepted decisions with reasons. The first six fitted records,
-the first two successful checks and the fitted sections stay. The result
-is still sorted newest first. A signed read set covers the delivered
-records and supporting revisions. Search separately for a particular receipt.
+up to three successful checks specific to that subject can give way in
+total. Earlier accepted decisions with reasons get first use of those slots.
+If the count shows overdue work but neither history nor reminders identify
+any, try the first complete reminder in spare space, then in place of one
+remaining eligible check. History is checked against the same scope and
+clock, including work beyond the first five reminders. The first six fitted
+records, first two successful checks and fitted sections stay. History stays
+newest first. The signed read set covers the final records and supporting
+revisions. Search separately for a particular receipt.
 
 Outcomes reuse the existing capture path instead of adding a write route. A
 reviewed answers file expands into one ordinary capture packet whose source is

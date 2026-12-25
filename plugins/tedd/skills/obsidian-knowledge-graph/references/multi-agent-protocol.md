@@ -132,7 +132,8 @@ python3 -B scripts/knowledge_graph.py context \
 The `records` list is ordered by newest watermark first, with record ID
 breaking ties. Check `truncated` before relying on it for recent activity.
 For one subject, alone or with only its own record ID, up to three successful
-checks can give way to [earlier decisions](recall.md#read-the-context-summary).
+checks can give way to [earlier decisions and a first overdue reminder](recall.md#read-the-context-summary).
+The reminder can use at most one of those slots, after the decisions.
 The response can also show [preferences, claims, waiting counts and overdue
 items](recall.md#stated-preferences). Review the inbox separately for changes
 since the last acknowledgement.
