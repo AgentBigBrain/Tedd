@@ -1323,11 +1323,15 @@ class KnowledgeGraphV4:
         age_days: int = 30,
         limit: int = 20,
         accepted_only: bool = False,
+        record_ids: Sequence[str] | None = None,
     ) -> dict[str, object]:
-        """Read overdue loops in scope. Limit automatic prompts to accepted commitments."""
+        """Read overdue loops in scope, optionally restricted to delivered history IDs."""
 
         with self.read_snapshot():
             _, predicate, parameters = self._current_scope(subscription_id)
+            if record_ids is not None:
+                predicate = f"({predicate}) AND r.record_id IN (SELECT value FROM json_each(?))"
+                parameters = [*parameters, json.dumps(list(record_ids))]
             return _v4_queries.review_loops(
                 self.connection,
                 subscription_id,

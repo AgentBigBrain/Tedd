@@ -405,9 +405,13 @@ selects one subject, alone or with that subject's own record ID. Any
 other selector, including a named task, keeps the usual order. Always
 use the approved selection unchanged.
 
-Tedd keeps the first six records that fit, the first two successful
-checks that fit, shared checks and the other summary sections. Search
-for a specific check or a decision you still need.
+If the count shows overdue work and neither reminders nor history identify
+any of it, Tedd tries to show the first complete reminder. It uses spare
+space first. One of the three checks above can give way if a decision has
+not already used that space. The first six fitted records, first two
+successful checks, shared checks and other summary sections stay.
+If no reminder fits, use [focused review](../plugins/tedd/skills/obsidian-knowledge-graph/references/recall.md#review-what-is-waiting).
+Search for a specific check or a decision you still need.
 
 For a specific question about project history, ask
 "Find the recorded logo approval for this project." Tedd can

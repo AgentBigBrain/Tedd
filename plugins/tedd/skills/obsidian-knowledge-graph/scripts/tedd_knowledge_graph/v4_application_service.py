@@ -112,6 +112,7 @@ class GraphReadStore(Protocol):
         age_days: int = 30,
         limit: int = 20,
         accepted_only: bool = False,
+        record_ids: Sequence[str] | None = None,
     ) -> Mapping[str, object]: ...
 
     def preferences(self, subscription_id: str) -> Mapping[str, object]: ...
@@ -358,6 +359,7 @@ class GraphReadService:
         with its ``preferences``, ``current_state``, ``waiting`` counts and up to five
         ``overdue`` loops, fitted to ``max_chars``. ``max_items`` bounds the records,
         including older decisions that replace routine checks in crowded contexts.
+        One such check can also give way to a first overdue reminder.
         A ``plan_token`` is added when ``plan_fingerprint`` is given. The search
         fields of the request are not used in this scope.
 
@@ -589,8 +591,8 @@ class GraphReadService:
 
         Reserve waiting counts and a bounded fact sheet, then fit recent records,
         overdue details and preferences. Try names before an extra fact. In a
-        crowded single-subject view earlier decisions can replace up to three
-        successful checks without displacing those sections.
+        crowded single-subject view earlier decisions and a first overdue
+        reminder can replace up to three successful checks in total.
         """
 
         fingerprint = request.plan_fingerprint
@@ -720,9 +722,11 @@ class GraphReadService:
                     and size(complete["preferences"]) <= PREFERENCE_CHARS
                     and size(complete) <= request.max_chars
                 ):
-                    return self._fit_decisions(
+                    # The entire reminder section already fits on this path.
+                    _, complete, _ = self._fit_decisions(
                         store, request, expanded_sections, complete, disclose, decision_ids
                     )
+                    return complete
                 filtered = self._json_list(complete["records"])
 
         while records:
@@ -755,7 +759,10 @@ class GraphReadService:
                     "Context redaction changed during fitting",
                 )
             safe = complete
-        return self._fit_decisions(store, request, chosen, safe, disclose, decision_ids)
+        chosen, safe, slots = self._fit_decisions(
+            store, request, chosen, safe, disclose, decision_ids
+        )
+        return self._fit_first_reminder(store, request, chosen, safe, disclose, full.overdue, slots)
 
     def _fit_decisions(
         self,
@@ -765,17 +772,17 @@ class GraphReadService:
         safe: JsonObject,
         disclose: Callable[[_ContextSections], JsonObject],
         decision_ids: tuple[str, ...] | None,
-    ) -> JsonObject:
-        """Use only the room left by successful checks, preserving all fitted sections."""
+    ) -> tuple[_ContextSections, JsonObject, list[str]]:
+        """Return the selected records, disclosure and any unused authorized check slots."""
         if safe.get("truncated") is not True:
-            return safe
+            return chosen, safe, []
         records = chosen.records
         checks = _replaceable_checks(records)
         if not checks:
-            return safe
+            return chosen, safe, []
         before = self._json_object(records[-1]).get("watermark")
         if type(before) is not int:
-            return safe
+            return chosen, safe, []
         subscription_id = self._require_subscription(request.session, request.scope)
         slots, decisions = store.context_decisions(
             subscription_id,
@@ -788,17 +795,20 @@ class GraphReadService:
         for row in older:
             row.pop("payload_available", None)
         if not older:
-            return safe
+            return chosen, safe, slots
 
-        def attempt(group: list[JsonObject]) -> JsonObject | None:
+        def attempt(
+            group: list[JsonObject],
+        ) -> tuple[_ContextSections, JsonObject, list[str]] | None:
             dropped = slots[-len(group) :]
             trial = [row for row in records if self._json_object(row)["record_id"] not in dropped]
             ordered = sorted(group, key=itemgetter("record_id"))
             ordered.sort(key=itemgetter("watermark"), reverse=True)
             trial.extend(ordered)
-            candidate = disclose(replace(chosen, records=trial))
+            selected = replace(chosen, records=trial)
+            candidate = disclose(selected)
             if len(json.dumps(candidate, ensure_ascii=False)) <= request.max_chars:
-                return candidate
+                return selected, candidate, slots[: -len(group)]
             return None
 
         # Try the whole group once. A shorter decision may still fit even
@@ -807,13 +817,78 @@ class GraphReadService:
         if complete is not None:
             return complete
         fitted: list[JsonObject] = []
+        result = chosen, safe, slots
         for decision in older:
             if len(fitted) + 1 == len(older):
                 break  # This would repeat the failed full group.
             group = [*fitted, decision]
             partial = attempt(group)
             if partial is not None:
-                fitted, safe = group, partial
+                fitted, result = group, partial
+        return result
+
+    def _fit_first_reminder(
+        self,
+        store: GraphReadStore,
+        request: RecallContextRequest,
+        selected: _ContextSections,
+        safe: JsonObject,
+        disclose: Callable[[_ContextSections], JsonObject],
+        overdue: JsonObject,
+        slots: list[str],
+    ) -> JsonObject:
+        """Use spare room or one more successful check only when no due work is visible."""
+        if not overdue["items"] or selected.overdue["items"]:
+            return safe
+        waiting = self._json_object(safe["waiting"])
+        counts = self._json_object(waiting.get("commitments", {}))
+        count = counts.get("overdue")
+        if type(count) is not int or count < 1:
+            return safe
+        reminder = self._section_prefix(overdue, 1)
+        if len(json.dumps(reminder, ensure_ascii=False)) > OVERDUE_CHARS:
+            return safe
+        # A sixth or later commitment can be present even though the reminder
+        # query stopped at five. Use its exact scope, clock and acceptance rules.
+        visible = self._json_list(safe["records"])
+        loops = [
+            str(row["record_id"])
+            for row in visible
+            if isinstance(row, dict) and row.get("collection") == "open_loops"
+        ]
+        if (
+            loops
+            and store.review_loops(
+                self._require_subscription(request.session, request.scope),
+                limit=1,
+                accepted_only=True,
+                record_ids=loops,
+            )["items"]
+        ):
+            return safe
+
+        # Try spare space first, then one slot at a time, oldest first. Each
+        # offer starts from the same fitted page, even when a check is tiny.
+        for drop in (None, *reversed(slots)):
+            records = selected.records
+            if drop is not None:
+                records = [row for row in records if self._json_object(row)["record_id"] != drop]
+            trial = disclose(replace(selected, records=records, overdue=reminder))
+            if trial["overdue"] != reminder or (
+                request.plan_fingerprint and not trial.get("plan_token")
+            ):
+                return safe
+            if len(json.dumps(trial, ensure_ascii=False)) > request.max_chars:
+                continue
+            # A custom policy can couple fields. Never trade away other
+            # evidence because disclosing a reminder changed its visibility.
+            retained = [row for row in visible if self._json_object(row)["record_id"] != drop]
+            mutable = {"records", "item_count", "char_count", "plan_token", "overdue"}
+            if trial["records"] != retained or any(
+                trial.get(key) != value for key, value in safe.items() if key not in mutable
+            ):
+                return safe
+            return trial
         return safe
 
     def review_queue(self, request: ReviewQueueRequest) -> GraphReadResult:

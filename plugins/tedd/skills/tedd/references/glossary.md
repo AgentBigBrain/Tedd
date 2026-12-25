@@ -267,7 +267,7 @@ A record that something happened. Tedd uses the word for five things:
 ### Recall
 
 - **In plain words:** looking up what Tedd already knows for the current task.
-- **Exactly:** use `recall_context`<!-- mcp:graph --> or the `context` command with the task's exact [subscription](#subscription). The [fact sheet](#fact-sheet) and [waiting summary](#waiting-summary) get space before recent records. A truncated view of one subject can show earlier accepted decisions in place of up to three successful checks. The CLI `recall` command searches globally and requires separate authority.
+- **Exactly:** use `recall_context`<!-- mcp:graph --> or the `context` command with the task's exact [subscription](#subscription). The [fact sheet](#fact-sheet) and [waiting summary](#waiting-summary) get space before recent records. In a truncated view of one subject, up to three successful checks can give way to earlier accepted decisions and at most one overdue reminder. The CLI `recall` command searches globally and requires separate authority.
 - **Also called:** context, recent context, context pack.
 - **Not the same as:** [search](#search), which finds older records by their words.
 - **More:** [recall workflow](../../obsidian-knowledge-graph/references/recall.md#recall-workflow).
