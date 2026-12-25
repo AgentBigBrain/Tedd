@@ -94,6 +94,9 @@ does not establish a settled default.
 For a direct request to postpone, cancel, or undo a pending instruction
 or plan, review [that schedule change](../obsidian-knowledge-graph/references/capture-schema.md#change-one-pending-schedule)
 separately. Repeating a preference cannot establish a new start date.
+After a dispute, verify the actual start and earlier cutoffs. Ask what
+should apply during the wait. Only keep disputed cutoffs and leave gaps
+unset on explicit instruction. Review overlaps before applying or undoing.
 
 ## Adaptive routing preflight
 

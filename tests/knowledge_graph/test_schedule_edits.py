@@ -120,6 +120,159 @@ class ScheduleTests(OutcomeFixture):
         self.assertNotIn("conflict", str(started.exception))
         self.assertEqual(self.read("state"), before)
 
+    def resolved(self, when=JAN):
+        target = self.competing("preference")
+        self.assertEqual(target, self.instruction("paragraphs", when))
+        self.assertEqual(self.payload(target)["valid_from"], JAN)
+        return target
+
+    def keep_ends(self, target, action="reschedule", start=FEB):
+        packet = self.edit(target, action, start)
+        packet["schedule_change"]["gap_policy"] = "keep_prior_ends"
+        return packet
+
+    def test_resolved_dispute_requires_explicit_review_of_the_gap(self):
+        target = self.resolved()
+        before = self.read("state")
+        for action in ("cancel", "reschedule"):
+            with self.assertRaises(V4CLIError) as refused:
+                self.preview(self.edit(target, action), ceiling=USER)
+            self.assertEqual(refused.exception.code, "review_required")
+            self.assertIn("keep_prior_ends", str(refused.exception))
+            self.assertNotRegex(str(refused.exception), "paragraphs|bullets|claim_|2099")
+        self.assertEqual(self.read("state"), before)
+        packet = self.keep_ends(target)
+        preview = self.preview(packet, ceiling=USER)
+        gap = preview["schedule_change"]["gap"]
+        self.assertEqual(gap["policy"], "keep_prior_ends")
+        self.assertEqual((gap["from"], gap["until"], gap["unset_from"]), (JAN, FEB, JAN))
+        self.assertEqual(list(gap["prior_ends"].values()), [JAN])
+        self.assertTrue(gap["prior_ends"].keys() <= preview["expected_revisions"].keys())
+        edit = self.save(packet, ceiling=USER)["schedule_change"]
+        self.assertEqual(edit, preview["schedule_change"])
+        self.assertEqual(set(edit["intervals"]), {target, edit["successor"]})
+        late = ("Prefer: paragraphs",)
+        self.assertEqual(self.styles(), [("Prefer: bullets",), (), late, late])
+        self.assertTrue(self.read("validate", full=True)["valid"])
+
+    def test_cancel_after_two_competing_predecessors_does_not_choose_one(self):
+        self.competing("preference")
+        target = self.instruction("columns", FEB)
+        before = self.styles()
+        self.assertEqual(len(before[1]), 2)
+        with self.assertRaisesRegex(V4CLIError, "keep_prior_ends"):
+            self.preview(self.edit(target, "cancel"), ceiling=USER)
+        saved = self.save(self.keep_ends(target, "cancel"), ceiling=USER)["schedule_change"]
+        self.assertEqual(len(saved["gap"]["prior_ends"]), 2)
+        self.assertIsNone(saved["gap"]["until"])
+        self.assertEqual(self.styles(), [*before[:2], (), ()])
+        self.clock.return_value = "2098-12-21T10:00:00Z"
+        self.save(self.edit(target, "undo", at=self.clock.return_value), ceiling=USER)
+        self.assertEqual(self.styles(), before)
+
+    def test_same_value_later_confirmation_is_not_a_postponement(self):
+        target = self.resolved(FEB)
+        before = self.styles()
+        self.assertEqual(len(before[1]), 2)
+        with self.assertRaisesRegex(V4CLIError, "overlap"):
+            self.preview(self.edit(target), ceiling=USER)
+        with self.assertRaisesRegex(V4CLIError, "overlap"):
+            self.preview(self.keep_ends(target, start="2099-01-10T00:00:00Z"), ceiling=USER)
+        self.assertEqual(self.styles(), before)
+        edit = self.save(self.keep_ends(target), ceiling=USER)["schedule_change"]
+        self.assertEqual(list(edit["gap"]["prior_ends"].values()), [FEB])
+        self.assertIsNone(edit["gap"]["unset_from"])
+        self.assertEqual(self.styles(), [before[0], before[0], before[2], before[3]])
+        self.clock.return_value = "2098-12-21T10:00:00Z"
+        undo = self.edit(target, "undo", at=self.clock.return_value)
+        preview = self.preview(undo, ceiling=USER)
+        self.assertEqual(preview["schedule_change"]["restored_overlaps"], edit["gap"]["prior_ends"])
+        self.save(undo, ceiling=USER)
+        self.assertEqual(self.styles(), before)
+
+    def test_cancel_keeps_the_reviewed_interim_value_only_to_its_existing_end(self):
+        target = self.resolved(FEB)
+        before = self.styles()
+        gap = self.save(self.keep_ends(target, "cancel"), ceiling=USER)["schedule_change"]["gap"]
+        self.assertEqual(gap["unset_from"], FEB)
+        self.assertIsNone(gap["until"])
+        self.assertEqual(self.styles(), [before[0], before[0], (), ()])
+
+    def test_gap_policy_does_not_override_a_live_conflict_or_an_ordinary_edit(self):
+        target = self.competing("preference")
+        with self.assertRaisesRegex(V4CLIError, "conflicting"):
+            self.preview(self.keep_ends(target), ceiling=USER)
+        target = self.instruction("columns", FEB)
+        later = self.instruction("pictures", MAR, reported="2098-12-02T00:00:00Z")
+        with self.assertRaises(V4CLIError) as ordinary:
+            self.preview(self.keep_ends(later, "cancel"), ceiling=USER)
+        self.assertEqual(ordinary.exception.code, "invalid_request")
+        change = self.save(self.keep_ends(target, "cancel"), ceiling=USER)["schedule_change"]
+        self.assertEqual(change["gap"]["until"], MAR)
+        self.assertEqual(self.styles()[2:], [(), ("Prefer: pictures",)])
+
+    def test_review_binds_gap_choice_and_checks_the_owner_again_on_replay(self):
+        target = self.resolved()
+        packet = self.keep_ends(target)
+        with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
+            plan = self.reviewed(store, packet)
+            watermark = store.watermark
+            for data in (
+                self.edit(target),
+                self.keep_ends(target, "cancel"),
+                self.keep_ends(target, "undo"),
+                self.keep_ends(target, start=MAR),
+            ):
+                with self.assertRaises((v4.PlanTokenError, V4CLIError)):
+                    capture.execute_capture(
+                        store,
+                        dataclasses.replace(
+                            plan, input_bytes=self._request(data, USER).input_bytes
+                        ),
+                    )
+            self.assertEqual(store.watermark, watermark)
+            applied = capture.execute_capture(store, plan)
+            self.clock.return_value = JAN
+            repeat = capture.execute_capture(store, plan)
+            self.assertEqual(repeat["status"], "duplicate")
+            self.assertEqual(repeat["mutation_id"], applied["mutation_id"])
+            self.assertEqual(store.watermark, applied["watermark"])
+        self.redirect(target)
+        with self.assertRaises(V4CLIError) as denied:
+            self.preview(packet, ceiling=USER)
+        self.assertEqual(denied.exception.code, "scope_denied")
+
+    def test_gap_guidance_requires_a_fresh_pending_target_and_evidence(self):
+        target = self.resolved()
+        packet = self.edit(target)
+        before = self.read("state")
+        for invalid in (
+            self.edit(target, at=JAN),
+            self.edit(target, at="2098-11-10T00:00:00Z"),
+            {**packet, "source": {**packet["source"], "role": "assistant"}},
+            {**packet, "schedule_change": {**packet["schedule_change"], "expected_revision": 1}},
+        ):
+            with self.assertRaises(V4CLIError) as denied:
+                self.preview(invalid, ceiling=USER)
+            self.assertNotIn("keep_prior_ends", str(denied.exception))
+        self.clock.return_value = JAN
+        with self.assertRaisesRegex(V4CLIError, "no longer pending"):
+            self.preview(packet, ceiling=USER)
+        self.assertEqual(self.read("state"), before)
+
+    def test_gap_cannot_be_applied_after_an_independent_cutoff_changes(self):
+        target = self.resolved()
+        change = self.keep_ends(target)
+        preview = self.preview(change, ceiling=USER)
+        (prior,) = preview["schedule_change"]["gap"]["prior_ends"]
+        with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
+            approved = self.reviewed(store, change)
+            self.expire(prior)
+            before = store.state()
+            with self.assertRaises(v4.ConcurrencyConflict):
+                capture.execute_capture(store, approved)
+            self.assertEqual(store.state(), before)
+
     def test_delay_is_explicit_and_cancel_restores_the_predecessor(self):
         initial = self.instruction("bullets", "2098-12-01T00:00:00Z")
         target = self.instruction("paragraphs", JAN)
@@ -434,8 +587,7 @@ class ScheduleTests(OutcomeFixture):
             self.assertTrue(store.validate(full=True)["valid"])
         self.assertEqual(self.styles(), before)
 
-    def test_explicit_expiry_survives_a_delayed_replacement(self):
-        key = self.instruction("bullets", "2098-12-01T00:00:00Z")
+    def expire(self, key, expiry="2098-12-25T00:00:00Z"):
         with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
             prior = store.get_record(key)
             store.apply_changes(
@@ -444,11 +596,15 @@ class ScheduleTests(OutcomeFixture):
                         "record_id": key,
                         "collection": "claims",
                         "expected_revision": prior["revision"],
-                        "payload": {**prior["payload"], "valid_to": "2098-12-25T00:00:00Z"},
+                        "payload": {**prior["payload"], "valid_to": expiry},
                     }
                 ],
-                fingerprint="independent-expiry",
+                fingerprint=f"independent-expiry-{key}",
             )
+
+    def test_explicit_expiry_survives_a_delayed_replacement(self):
+        key = self.instruction("bullets", "2098-12-01T00:00:00Z")
+        self.expire(key)
         target = self.instruction("paragraphs", JAN)
         saved = self.save(self.edit(target), ceiling=USER)
         self.assertEqual(
@@ -461,6 +617,43 @@ class ScheduleTests(OutcomeFixture):
         delayed = saved["schedule_change"]["successor"]
         self.save(self.edit(delayed, "cancel", at=self.clock.return_value), ceiling=USER)
         self.assertEqual(self.styles(), [("Prefer: bullets",), (), (), ()])
+
+    def test_undo_of_a_disputed_edit_does_not_restore_an_overwritten_expiry(self):
+        first = self.instruction("bullets", "2098-12-01T00:00:00Z")
+        self.expire(first)
+        target = self.resolved()
+        saved = self.save(self.keep_ends(target), ceiling=USER)
+        self.assertEqual(saved["schedule_change"]["gap"]["unset_from"], "2098-12-25T00:00:00Z")
+        self.assertEqual(
+            saved["schedule_change"]["gap"]["prior_ends"][first], "2098-12-25T00:00:00Z"
+        )
+        self.clock.return_value = "2098-12-22T00:00:00Z"
+        self.save(self.edit(target, "undo", at=self.clock.return_value), ceiling=USER)
+        self.assertEqual(self.payload(first)["valid_to"], "2098-12-25T00:00:00Z")
+        self.assertEqual(self.read("preferences", SCOPE, now="2098-12-26T00:00:00Z")["items"], [])
+        self.assertEqual(self.styles()[1], ("Prefer: paragraphs",))
+        self.assertTrue(self.read("validate", full=True)["valid"])
+
+    def test_no_gap_edit_larger_than_the_undo_limit(self):
+        first = self.instruction("bullets", "2098-12-01T00:00:00Z")
+        second = self.competing("preference")
+        self.expire(first, "2099-01-18T00:00:00Z")
+        self.expire(second, "2099-01-21T00:00:00Z")
+        target = self.instruction("columns", FEB, reported="2098-12-02T00:00:00Z")
+        before = self.read("state")
+        with self.assertRaisesRegex(V4CLIError, "expiries"):
+            self.preview(self.keep_ends(target, start=MAR), ceiling=USER)
+        self.assertEqual(self.read("state"), before)
+        # A cancellation can still fit the target and both earlier cutoffs.
+        saved = self.save(self.keep_ends(target, "cancel"), ceiling=USER)
+        self.assertEqual(len(saved["schedule_change"]["intervals"]), 3)
+        self.assertEqual(saved["schedule_change"]["gap"]["unset_from"], "2099-01-21T00:00:00Z")
+        self.clock.return_value = "2098-12-22T00:00:00Z"
+        self.save(self.edit(target, "undo", at=self.clock.return_value), ceiling=USER)
+        self.assertEqual(self.payload(first)["valid_to"], "2099-01-18T00:00:00Z")
+        self.assertEqual(self.payload(second)["valid_to"], "2099-01-21T00:00:00Z")
+        self.assertEqual(self.styles()[2], ("Prefer: columns",))
+        self.assertTrue(self.read("validate", full=True)["valid"])
 
     def test_undo_keeps_the_later_change_editable(self):
         first = self.instruction("bullets", JAN)
@@ -636,6 +829,40 @@ with v4.open_store(Path(sys.argv[2]),readonly=True) as store:
 
 
 class ScheduleScopeTests(FoldFixture):
+    @patch.object(legacy, "utc_now", return_value=NOW)
+    def test_reconciled_predecessor_requires_all_subjects_for_gap_review_and_retry(self, _now):
+        self.subscribe("entity_project", "entity_other", subscription_id="scope_both")
+        prior = self.claim("pipeline", "staged", observation_refs=[self.notes["shared_note"]])
+        pending = self.claim("pipeline", "published", valid_from=JAN)
+        for claim in (prior, pending, {**pending, "conflict_policy": "replace"}):
+            saved = self.save({**self.packet(tier=USER), "claims": [claim]}, ceiling=USER)
+        target = next(iter(saved["claim_outcomes"]))
+        edit = dict(
+            subscription_id="scope_both",
+            target_id=target,
+            expected_revision=self.read("get_record", target)["revision"],
+            action="cancel",
+            gap_policy="keep_prior_ends",
+        )
+        packet = {**self.packet(observed_at=NOW, tier=USER), "schedule_change": edit}
+        errors = []
+        for scope in (SCOPE, "scope_missing"):
+            denied = {**packet, "schedule_change": {**edit, "subscription_id": scope}}
+            with self.assertRaises(V4CLIError) as error:
+                self.preview(denied, ceiling=USER)
+            errors.append((error.exception.code, str(error.exception)))
+        self.assertEqual(errors[0], errors[1])
+        self.assertEqual(errors[0][0], "scope_denied")
+        self.save(packet, ceiling=USER)
+        with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
+            store.connection.execute(
+                "UPDATE subscriptions SET active=0 WHERE subscription_id='scope_both'"
+            )
+            store.connection.commit()
+        with self.assertRaises(V4CLIError) as lost:
+            self.preview(packet, ceiling=USER)
+        self.assertEqual((lost.exception.code, str(lost.exception)), errors[0])
+
     @patch.object(legacy, "utc_now", return_value=NOW)
     def test_hidden_competitor_dependency_matches_a_missing_subscription(self, _now):
         self.subscribe("entity_project", "entity_other", subscription_id="scope_both")
