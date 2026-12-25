@@ -25,6 +25,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import cast
 
+from .capture_slice import CaptureSlice
 from .legacy_mutation_contracts import (
     CaptureDependencies,
     JsonObject,
@@ -1332,6 +1333,31 @@ class LegacyCaptureService:
                     "accept that proposal first or in the same capture"
                 )
 
+    def _input_basis(
+        self, request: _CaptureRequest, record_ids_by_path: Mapping[str, list[str]]
+    ) -> dict[str, str]:
+        """Remember how this packet supported an item before citations are merged.
+
+        Record only the classification of the normalized input. A new packet
+        can repeat a previous citation without changing the list of note IDs.
+        """
+        basis: dict[str, str] = {}
+        minimum = self.dependencies.source_tiers["validated_structured_candidate"]
+        for collection in ("claims", "open_loops"):
+            for index, row in enumerate(request.records[collection]):
+                [identifier] = record_ids_by_path[f"{collection}[{index}]"]
+                tier = _string(row.get("source_tier", request.source_raw["source_tier"]))
+                if self.dependencies.source_tiers[tier] < minimum:
+                    kind = "unconfirmed"
+                elif collection == "claims" and row.get("observation_refs"):
+                    kind = "folded"
+                else:
+                    kind = "direct"
+                if identifier in basis and basis[identifier] != kind:
+                    kind = "mixed"
+                basis[identifier] = kind
+        return basis
+
     def _append_capture_journal(
         self,
         graph: JsonObject,
@@ -1499,6 +1525,8 @@ class LegacyCaptureService:
         watermark = self._append_capture_journal(
             graph, request, fingerprint, source, changed_ids, coverage
         )
+        if isinstance(graph, CaptureSlice):
+            graph.input_basis = self._input_basis(request, record_ids_by_path)
         return {
             "status": "captured",
             "fingerprint": fingerprint.value,

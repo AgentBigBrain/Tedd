@@ -323,3 +323,21 @@ On v4, both maintenance mutations require agent, task, run, and based-on-waterma
 `40 Review Actions/` is a human scratch lane. Read it when the user asks, but never execute its contents automatically.
 
 The `redact` command replaces user-controlled text in the target and affected graph lineage with tombstones. An indirectly shared `tedd-source` record can be retained; the selected redacted memory cannot use its old evidence path. Stable IDs, timestamps, references, and journal fingerprints remain so the graph stays internally consistent and auditable. This is operational redaction, not cryptographic erasure of independently saved originals or backups.
+
+On v4, withdrawing a note also redacts a saved summary that relies solely
+on it. Repeating a citation, adding an inference or rescheduling the
+summary supplies no new confirmation. A separate direct confirmation
+of the same fact can keep it supported across a date change. In older
+graphs the first revision can establish support before the note was cited.
+
+Check the returned IDs before reporting what changed. `cascaded_ids` lists
+redactions. `withheld_claim_ids` lists summaries whose remaining support is
+unclear, for example when a summary combined several notes.
+`withheld_candidate_ids` lists pending suggestions from the affected source
+for the same subjects without a separate confirmation. This precaution can
+also hide an unrelated suggestion saved alongside the summary. It leaves
+accepted work alone. Withheld items keep earlier revisions. Do not reuse
+their old wording. A graph redaction leaves existing files readable.
+Refresh the managed projection separately if authorized and verify the result.
+An edited page held during refresh can still contain the withdrawn text.
+Report that limitation and follow the [local edit procedure](projection.md#local-edits).

@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Protocol, TypedDict, cast
 
 from tedd_knowledge_graph import v4_schedule
+from tedd_knowledge_graph.capture_slice import CaptureSlice
 from tedd_knowledge_graph.entity_identity import derived_entity_id, identity_key_signature
 from tedd_knowledge_graph.handoff_receipts import validate_prompt_id
 from tedd_knowledge_graph.preferences import is_preference_scope, validate_preference_record
@@ -634,7 +635,7 @@ def _close_slice(store: CaptureStore, selected: set[str]) -> None:
 
 def _slice_graph(
     store: CaptureStore, selected: set[str]
-) -> tuple[dict[str, object], dict[str, PriorRecord]]:
+) -> tuple[CaptureSlice, dict[str, PriorRecord]]:
     """Load the selected records, closed over forward references, as a legacy graph.
 
     ``selected`` is extended in place with every record that the selection
@@ -653,7 +654,7 @@ def _slice_graph(
             or when a record belongs to ``journal`` or to an unknown collection.
     """
     _close_slice(store, selected)
-    graph = _object_dict(_legacy().blank_graph(), label="Legacy graph")
+    graph = CaptureSlice(_object_dict(_legacy().blank_graph(), label="Legacy graph"))
     state = store.state()
     watermark_value = state.get("watermark")
     if not isinstance(watermark_value, (str, bytes, bytearray, int, float)):
@@ -881,7 +882,7 @@ def _add_generic_candidates(
 def _build_capture_slice(
     store: CaptureStore,
     packet: Mapping[str, object],
-) -> tuple[dict[str, object], dict[str, PriorRecord], dict[tuple[str, str], str]]:
+) -> tuple[CaptureSlice, dict[str, PriorRecord], dict[tuple[str, str], str]]:
     """Load the bounded part of the store that one packet can affect.
 
     The packet is scrubbed first. Selected are the record IDs the packet names,
@@ -1205,7 +1206,7 @@ def _schedule_plan(
 
 def _editable_snapshot(
     store: CaptureStore, edit: v4_schedule.ScheduleChange, consumer: str
-) -> tuple[set[str], dict[str, object], dict[str, PriorRecord]]:
+) -> tuple[set[str], CaptureSlice, dict[str, PriorRecord]]:
     """Follow the signed read dependencies without returning inaccessible IDs."""
     members, subjects = v4_schedule.scope(store.connection, edit, consumer)
     selected = set(members)
@@ -1424,6 +1425,7 @@ def _execute_capture(
     )
     mutation_details: dict[str, object] = {
         "claim_outcomes": result.get("claim_outcomes", {}),
+        "input_basis": graph.input_basis,
         "policy_adjustments": result.get("policy_adjustments", []),
         "consumer_id": request.consumer_id,
     }

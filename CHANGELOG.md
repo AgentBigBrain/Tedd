@@ -9,6 +9,9 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Withdraw saved summaries that relied on a redacted note. Keep separately
+  confirmed facts and accepted work. Withhold uncertain summaries and related
+  unconfirmed suggestions from current use while preserving their history.
 - Check which notes still need review once per queue. Shared notes count
   once overall and once for each named subject they concern.
 - Keep edited Obsidian pages in place when they need updating or removal,
