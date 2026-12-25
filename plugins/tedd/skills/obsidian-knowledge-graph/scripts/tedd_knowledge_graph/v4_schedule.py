@@ -21,6 +21,7 @@ from .v4_coordination import current_record_predicate
 from .v4_feed import Selector
 
 MAX_MEMBERS = 128
+MAX_EDITED_INTERVALS = 3
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -32,10 +33,15 @@ class ScheduleChange:
     expected_revision: int
     action: str
     new_start: str | None
+    gap_policy: str | None = None
 
     def fingerprint(self, source: str, consumer: str, digest: Callable[[object], str]) -> str:
         """Bind all edit fields without changing ordinary capture fingerprints."""
-        return digest({"source": source, "consumer": consumer, "schedule_change": asdict(self)})
+        change = asdict(self)
+        if self.gap_policy is None:
+            # Previously reviewed packets must still identify the same receipt.
+            del change["gap_policy"]
+        return digest({"source": source, "consumer": consumer, "schedule_change": change})
 
 
 def _identifier(value: object, pattern: re.Pattern[str]) -> str:
@@ -75,6 +81,9 @@ def decode(
     action = change.get("action")
     revision = change.get("expected_revision")
     fields = {"subscription_id", "target_id", "expected_revision", "action"}
+    policy = change.get("gap_policy")
+    if policy == "keep_prior_ends" and action in ("cancel", "reschedule"):
+        fields.add("gap_policy")
     new_start = None
     if action == "reschedule":
         fields.add("new_start")
@@ -96,6 +105,7 @@ def decode(
         expected_revision=revision,
         action=action,
         new_start=new_start,
+        gap_policy=policy,
     )
 
 
@@ -197,14 +207,15 @@ def _previous(connection: sqlite3.Connection, key: str, revision: int) -> dict[s
     return cast(dict[str, object], payload)
 
 
-def _original_end(
+def _original_interval(
     connection: sqlite3.Connection,
     key: str,
     revision: int,
     start: object,
     records: Mapping[str, dict[str, object]],
-) -> str | None:
-    """Recover independent expiry before a replacement shortened the earlier interval."""
+) -> tuple[bool, str | None]:
+    """Recover the prior dispute status and independent expiry, never a new assertion."""
+    predecessor = key
     for _ in range(64):
         if revision == 1:
             # A middle occurrence can have been created already superseded.
@@ -229,10 +240,25 @@ def _original_end(
         revision -= 1
         if prior.get("valid_from") != start:
             break
-        if prior.get("active") is True and prior.get("lifecycle") == "current":
+        if prior.get("active") is True and prior.get("lifecycle") in ("current", "conflicting"):
+            disputed = prior["lifecycle"] == "conflicting"
+            if disputed:
+                # Only a retained version of this very claim is evidence of its
+                # dispute. Never transfer it from another scheduled occurrence.
+                if key != predecessor or any(
+                    prior.get(field) != records[key].get(field)
+                    for field in (
+                        "surface_ref",
+                        "value",
+                        "source_tier",
+                        "entity_refs",
+                        "evidence_refs",
+                    )
+                ):
+                    break
             end = prior.get("valid_to")
             if end is None or isinstance(end, str) and instant(end):
-                return end
+                return disputed, end
             break
         if prior.get("lifecycle") == "canceled":
             # A restored interval can cross a cancellation only when its next
@@ -262,6 +288,62 @@ def _window(item: Mapping[str, object]) -> dict[str, object]:
 Record = dict[str, object]
 
 
+def _review_gap(
+    edit: ScheduleChange,
+    start: str,
+    until: str | None,
+    records: dict[str, Record],
+    previous: dict[str, tuple[bool, str | None]],
+) -> Record:
+    """Keep disputed intervals bounded. A later confirmation need not move the target."""
+    ends = {}
+    for key, (disputed, expiry) in previous.items():
+        old = records[key]
+        end = str(old["valid_to"])
+        first = instant(old.get("valid_from"))
+        if (
+            not disputed
+            or not instant(end)
+            or first is None
+            or first > time_value(start)
+            or time_value(end) < first
+        ):
+            raise _denied()
+        if expiry and time_value(expiry) < time_value(end):
+            # Older replacement captures wrote the successor's date even
+            # when this statement had its own earlier, independent expiry.
+            if time_value(expiry) <= first:
+                raise _denied()
+            end = expiry
+            old["valid_to"] = expiry
+        ends[key] = end
+    latest = max(ends.values(), key=time_value)
+    overlaps = time_value(latest) > time_value(start)
+    if overlaps and (
+        not edit.gap_policy or len(ends) > 1 or (until and time_value(latest) > time_value(until))
+    ):
+        raise V4CLIError(
+            "The earlier and pending intervals overlap. Confirmation did not move the start. "
+            "Review both dates. Only use gap_policy keep_prior_ends to retain one earlier "
+            "interval and leave no overlap with the new start.",
+            code="review_required",
+        )
+    if not edit.gap_policy:
+        raise V4CLIError(
+            "An earlier value was disputed. Review the dates. Use gap_policy keep_prior_ends "
+            "only to keep earlier cutoffs and leave any uncovered time unset.",
+            code="review_required",
+        )
+    fully_covered = until and time_value(latest) == time_value(until)
+    return {
+        "policy": edit.gap_policy,
+        "from": start,
+        "until": until,
+        "prior_ends": ends,
+        "unset_from": None if fully_covered else latest,
+    }
+
+
 def _reschedule_claim(
     connection: sqlite3.Connection,
     edit: ScheduleChange,
@@ -269,8 +351,9 @@ def _reschedule_claim(
     records: dict[str, Record],
     revisions: Mapping[str, int],
     stable_id: Callable[[str, object], str],
+    source: Record,
     now: str,
-) -> tuple[str | None, str]:
+) -> tuple[str | None, str, Record | None]:
     """Close an unstarted occurrence at zero width. Preserve any later replacement."""
     start = target.get("valid_from")
     end = target.get("valid_to")
@@ -299,22 +382,30 @@ def _reschedule_claim(
         and time_value(edit.new_start) >= time_value(end)
     ):
         raise V4CLIError("Postpone within the pending interval", code="invalid_request")
-    previous = []
+    previous = {}
     for key, item in records.items():
         if key == edit.target_id or key == later or item.get("lifecycle") == "canceled":
             continue
         if item.get("active") or item.get("lifecycle") != "superseded":
             raise _denied()
         if item.get("superseded_by") == edit.target_id:
-            if item.get("valid_to") != start:
+            if item.get("active") is not False or not instant(item.get("valid_to")):
                 raise _denied()
-            previous.append(key)
+            previous[key] = _original_interval(
+                connection, key, revisions[key], item.get("valid_from"), records
+            )
         elif not instant(item.get("valid_to")) or time_value(str(item["valid_to"])) > time_value(
             start
         ):
             raise _denied()
-    if len(previous) > 1:
+    gap = None
+    if any(disputed for disputed, _ in previous.values()):
+        require_eligible_time(source, start, now)
+        gap = _review_gap(edit, start, edit.new_start or end, records, previous)
+    elif len(previous) > 1:
         raise _denied()
+    elif edit.gap_policy:
+        raise V4CLIError("No disputed predecessor to retain", code="invalid_request")
     successor = None
     if edit.new_start:
         if len(records) >= MAX_MEMBERS:
@@ -328,11 +419,12 @@ def _reschedule_claim(
             raise V4CLIError("The new start already has a history", code="review_required")
         replacement["id"] = successor
         records[successor] = replacement
-    if previous:
-        key = previous[0]
+    if previous and not gap:
+        key, (_, original) = next(iter(previous.items()))
         old = records[key]
+        if old.get("valid_to") != start:
+            raise _denied()
         until = edit.new_start or end
-        original = _original_end(connection, key, revisions[key], old.get("valid_from"), records)
         next_id = successor or later
         if original and (not until or time_value(original) < time_value(str(until))):
             until = original
@@ -346,7 +438,7 @@ def _reschedule_claim(
     target.update(
         active=False, lifecycle="canceled", valid_to=start, ended_at=now, superseded_by=successor
     )
-    return successor, start
+    return successor, start, gap
 
 
 def _undo(
@@ -363,10 +455,10 @@ def _undo(
         FROM mutation_changes t JOIN mutation_changes c ON c.watermark=t.watermark
         JOIN mutations m ON m.watermark=t.watermark
         WHERE t.record_id=? AND t.revision=? AND c.collection IN ('events','claims')
-        LIMIT 4""",
-        (edit.target_id, edit.expected_revision),
+        LIMIT ?""",
+        (edit.target_id, edit.expected_revision, MAX_EDITED_INTERVALS + 1),
     ).fetchall()
-    if not changes or len(changes) > 3:
+    if not changes or len(changes) > MAX_EDITED_INTERVALS:
         raise _denied()
     marks = ",".join("?" for _ in records)
     if connection.execute(
@@ -396,7 +488,19 @@ def _undo(
                 ended_at=now,
             )
         else:
-            records[key] = _previous(connection, key, revision)
+            old = _previous(connection, key, revision)
+            # A replacement may already have overwritten the earlier claim's
+            # own expiry. Undo the edit without reviving that expired period.
+            expiry = instant(records[key].get("valid_to"))
+            original = instant(old.get("valid_to"))
+            if (
+                old.get("superseded_by") == edit.target_id
+                and expiry is not None
+                and original is not None
+                and expiry < original
+            ):
+                old["valid_to"] = records[key]["valid_to"]
+            records[key] = old
         if key == edit.target_id and "valid_from" in records[key]:
             deadline = str(records[key]["valid_from"])
     return deadline
@@ -425,11 +529,22 @@ def revise(
         raise _denied()
     successor = None
     deadline = None
+    gap = None
+    overlaps = {}
     if edit.action == "undo":
         deadline = _undo(connection, edit, records, revisions, now)
+        if deadline:
+            # Undo may put an explicitly reviewed overlap back in view.
+            for key, row in records.items():
+                end = instant(row.get("valid_to"))
+                if (
+                    row.get("superseded_by") == edit.target_id
+                    and end
+                    and end > time_value(deadline)
+                ):
+                    overlaps[key] = row["valid_to"]
     elif target.get("surface_ref"):
         if target.get("lifecycle") == "conflicting":
-            # This refusal exits before the normal post-edit time check.
             require_eligible_time(source, None, now)
             period = claim_period(
                 target["lifecycle"],
@@ -446,12 +561,13 @@ def revise(
                 "Review the versions and confirm what should apply and when.",
                 code="review_required",
             )
-        successor, deadline = _reschedule_claim(
-            connection, edit, target, records, revisions, stable_id, now
+        successor, deadline, gap = _reschedule_claim(
+            connection, edit, target, records, revisions, stable_id, source, now
         )
     else:
         if (
-            target.get("kind") != "intention"
+            edit.gap_policy
+            or target.get("kind") != "intention"
             or target.get("status") != "planned"
             or time_value(observed)
             <= time_value(str(target.get("last_observed_at") or target["occurred_at"]))
@@ -488,9 +604,14 @@ def revise(
             items.append(row)
         else:
             prior.update(row)
+    if len(intervals) > MAX_EDITED_INTERVALS:
+        # Do not approve a larger edit than _undo can compensate.
+        raise V4CLIError("Review the earlier expiries separately", code="review_required")
     return {
         "action": edit.action,
         "target_id": edit.target_id,
         "successor": successor,
         "intervals": intervals,
+        **({"gap": gap} if gap else {}),
+        **({"restored_overlaps": overlaps} if overlaps else {}),
     }, deadline

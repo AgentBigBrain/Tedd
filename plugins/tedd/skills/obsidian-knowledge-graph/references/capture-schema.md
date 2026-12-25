@@ -471,7 +471,8 @@ The source must come directly from the user, with `role` set to `user`.
 An assistant's interpretation cannot authorize an edit. Check the actual
 user statement before assigning the role and tier. Tedd cannot verify
 the speaker of a supplied packet.
-If a pending claim is marked as conflicting, an authorized cancellation
+
+If a pending claim is still marked as conflicting, an authorized cancellation
 or postponement requires review. Check the competing versions and ask the
 user what should apply and when. The refusal creates no plan and grants
 no permission to replace a claim. Stop for review if a dependency is
@@ -479,6 +480,57 @@ unavailable, a subject has been redirected or the history is unsupported.
 Leave archive-backed edits to the source workflow.
 After a lost response, retry the identical request under current access.
 A duplicate identifies the earlier outcome. Verify current facts separately.
+
+#### Editing a confirmed change after a dispute
+
+Check the saved start even after an approved replacement reports
+`reconciled`. Confirming the same value with a later date can leave its
+original start in place. Review all earlier cutoffs and ask what should
+apply in the meantime. If the user explicitly wants to keep those cutoffs
+and leave uncovered time unset, add `"gap_policy": "keep_prior_ends"` to
+the new cancellation or postponement. Use fresh direct evidence. For
+example, after confirming a disputed March change, the user might say
+“Move letters to April 1, 2099 at midnight UTC. End cards on March 1,
+2099 at midnight UTC. Leave March unset.”
+
+```json
+{
+  "source": {
+    "kind": "chat",
+    "role": "user",
+    "title": "Move letters to April 1, 2099 at midnight UTC. End cards on March 1, 2099 at midnight UTC. Leave March unset.",
+    "observed_at": "2099-02-06T00:00:00Z",
+    "source_tier": "explicit_user_statement"
+  },
+  "schedule_change": {
+    "subscription_id": "scope_alpha",
+    "target_id": "claim_letters",
+    "expected_revision": 2,
+    "action": "reschedule",
+    "new_start": "2099-04-01T00:00:00Z",
+    "gap_policy": "keep_prior_ends"
+  }
+}
+```
+
+Substitute the actual IDs and revision. Review `schedule_change.gap` and
+`intervals` together before applying the signed plan.
+
+- `from` is the pending start on file. `until` is the proposed start or the
+  canceled interval's end, if any. `prior_ends` shows the exclusive cutoffs
+  by earlier claim ID. An independent expiry can make `unset_from` earlier
+  than the pending start. A null `unset_from` means the earlier interval
+  covers the whole wait.
+- If cards already run until April and letters still start in March, the
+  two overlap. Only keep the existing April cutoff if the user wants
+  cards throughout March. Move letters to April or later, subject to any
+  next change. Stop if multiple earlier values would still overlap the
+  wait. A different interim instruction needs separate direct evidence.
+- Omit the policy for ordinary edits, plans and undo. An undo preview
+  lists any `restored_overlaps` by ID and end. Check with the user before
+  restoring a conflict. Undo respects independent expiry. A preview that
+  would change more than three intervals stops for review so every
+  supported edit stays within the undo limit.
 
 ### Settle or replace a decision
 

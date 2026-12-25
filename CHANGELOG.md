@@ -39,6 +39,9 @@ in the maintainers' private archive and are kept as historical references.
   later scheduled changes, and the original revisions.
 - Ask for review when an authorized cancellation or postponement targets
   a pending claim marked as conflicting. Keep the saved versions intact.
+- After a dispute is settled, preview which earlier settings would end
+  and when. Cancel or postpone the confirmed change with explicit approval
+  to keep earlier cutoffs. Show gaps and any overlap an undo would restore.
 
 - Show reported plans under **Awaiting confirmation** on v4 entity pages.
   Keep the proposed date separate from evidence of what happened.

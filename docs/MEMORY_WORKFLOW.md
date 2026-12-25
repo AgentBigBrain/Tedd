@@ -297,6 +297,16 @@ versions and their dates. Confirm which version should apply and when
 before requesting a correction. A refused preview leaves the saved
 versions in place.
 
+After you settle a dispute, check the actual start. Repeating a setting
+with a later date can leave both versions in effect for part of the wait.
+Suppose cards were due to give way to letters in March. You could say,
+“Move letters to April 1, 2099 at midnight UTC. End cards on March 1,
+2099 at midnight UTC. Leave March unset.”
+Check the [preview of earlier cutoffs](../plugins/tedd/skills/obsidian-knowledge-graph/references/capture-schema.md#editing-a-confirmed-change-after-a-dispute).
+If the preview still shows cards in March, stop and clarify the cutoff
+before applying. If cards expire before March, the gap starts at expiry.
+Review any overlap that undo would bring back.
+
 In a refreshed v4 Obsidian view, **Current** and **Upcoming** use the same
 effective dates as task context. The saved lifecycle still records which
 statement replaced another. Check the dashboard's next refresh date before
