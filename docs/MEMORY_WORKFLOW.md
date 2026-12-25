@@ -131,8 +131,9 @@ The new provider appears at the start of the contract, even without another save
 When two people come up in the same conversation, look for a name next to
 each fact. Maya's usual drink might be iced chai and Kim's lemonade.
 Each name stays paired with its subject ID, even if two people share a
-name. Names use only space left after facts, recent records, overdue work
-and preferences. A name can be absent when space is tight, the name is over
+name. Tedd fits names after the initial facts, recent records, overdue
+details and preferences. It keeps those names when trying to fit another
+fact. A name can be absent when space is tight, the name is over
 128 characters or the task cannot verify it. To look up a later nickname
 on a supported connection, use [subject search](../plugins/tedd/skills/obsidian-knowledge-graph/references/recall.md#on-demand-mcp-search)
 in the same scope. Ask for clarification when identity is uncertain.
@@ -220,13 +221,15 @@ lists the exact answers and limits.
 ## Fold old notes into current facts
 
 A long-running project collects many dated notes. Ask: "Fold this project's
-notes into current facts." Tedd lists the notes that no fact cites yet, grouped
-by topic. It drafts a small set of facts, each citing the notes it rests on,
+notes into current facts." Tedd lists unfolded notes by topic. It drafts
+a small set of facts, each citing the notes it rests on,
 and shows you one batch at a time.
 
-After you approve a batch, those facts appear on the fact sheet. The cited
-notes leave the recent-records list for tasks that can read the facts. The
-notes themselves are unchanged and still appear in search.
+After you approve a batch, the saved facts can appear on the fact sheet
+when they apply and there is room. A cited note leaves the recent-records
+list only while the task can read an effective fact that cites it. A future
+fact leaves the note available until its start. A preference also needs an
+approved subject. The notes stay unchanged and searchable in scope.
 
 A summary can drop a condition. Check that each drafted fact keeps words such
 as "not" and "only when" from its notes. When notes disagree, Tedd records the
@@ -395,7 +398,18 @@ it is not a filesystem restriction on the host or other tools.
 Use the optional graph connection for memory search. Check that the connected
 server advertises `search_memory`<!-- mcp:graph --> before following this procedure.
 
-Recent context is a starting point, not a complete project history. Ask:
+A long stream of successful checks can hide earlier decisions. If the
+summary is cut short, Tedd can replace up to three checks with accepted
+decisions and their recorded reasons. This applies when the subscription
+selects one subject, alone or with that subject's own record ID. Any
+other selector, including a named task, keeps the usual order. Always
+use the approved selection unchanged.
+
+Tedd keeps the first six records that fit, the first two successful
+checks that fit, shared checks and the other summary sections. Search
+for a specific check or a decision you still need.
+
+For a specific question about project history, ask
 "Find the recorded logo approval for this project." Tedd can
 search for `logo approved` within the task's existing subscription, which selects
 the records that task may read. Search does not expand that selection; a

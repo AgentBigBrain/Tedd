@@ -93,10 +93,11 @@ TOOLS: tuple[JsonObject, ...] = (
     {
         "name": "recall_context",
         "description": (
-            "Read the existing exact subscription context without creating state: stated "
-            "preferences, current claims dated by confirming evidence or assertion, counts of "
-            "waiting commitments, proposals and unfolded notes, recent records and overdue "
-            "items. A section marked omitted is missing information, not an empty result. Read-only."
+            "Read the approved subscription's facts dated by evidence or assertion, preferences, "
+            "waiting counts for accepted work, proposals and unfolded notes, overdue details "
+            "and recent records. In a crowded single-subject view up to three successful "
+            "checks can give way to earlier accepted decisions. Look up specific receipts "
+            "separately. Omitted details may still exist. Read-only."
         ),
         "inputSchema": _schema(
             {

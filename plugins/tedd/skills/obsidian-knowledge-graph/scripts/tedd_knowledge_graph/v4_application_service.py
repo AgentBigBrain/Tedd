@@ -8,10 +8,11 @@ CLI, MCP, configured graph path, or compatibility facade.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from enum import Enum
+from operator import itemgetter
 from pathlib import Path
 from typing import Literal, NoReturn, Protocol, cast
 
@@ -93,6 +94,16 @@ class GraphReadStore(Protocol):
         self, subscription_id: str, *, max_items: int = 100, max_chars: int = 50_000
     ) -> Mapping[str, object]: ...
 
+    def context_decisions(
+        self,
+        subscription_id: str,
+        *,
+        before: int,
+        checks: Sequence[str],
+        max_chars: int,
+        decision_ids: tuple[str, ...] | None = None,
+    ) -> tuple[list[str], Sequence[Mapping[str, object]]]: ...
+
     def review_loops(
         self,
         subscription_id: str,
@@ -107,7 +118,9 @@ class GraphReadStore(Protocol):
 
     def current_state(self, subscription_id: str) -> Mapping[str, object]: ...
 
-    def waiting_summary(self, subscription_id: str) -> Mapping[str, object]: ...
+    def context_waiting(
+        self, subscription_id: str, *, oldest: int | None, packed_items: int, max_chars: int
+    ) -> tuple[Mapping[str, object], tuple[str, ...] | None]: ...
 
     def review_queue(self, subscription_id: str, *, limit: int = 20) -> Mapping[str, object]: ...
 
@@ -292,6 +305,23 @@ def _record_ceiling(disclosed: JsonObject, budget: int) -> int:
     return len(rows)
 
 
+def _replaceable_checks(records: list[JsonValue]) -> list[str]:
+    """Protect the six newest records and at least two successful checks."""
+    slots = []
+    for index, row in enumerate(records):
+        if not isinstance(row, dict) or row.get("collection") != "receipts":
+            continue
+        receipt = row.get("payload")
+        if (
+            isinstance(receipt, dict)
+            and receipt.get("kind") == "verification"
+            and receipt.get("verified") is True
+            and receipt.get("status") == "recorded"
+        ):
+            slots.append((index, str(row["record_id"])))
+    return [key for index, key in slots[2:] if index >= 6]
+
+
 class GraphReadService:
     """Execute scope-safe graph reads without persisting any state."""
 
@@ -327,7 +357,8 @@ class GraphReadService:
         In subscription scope the result is the subscription's context pack together
         with its ``preferences``, ``current_state``, ``waiting`` counts and up to five
         ``overdue`` loops, fitted to ``max_chars``. ``max_items`` bounds the records,
-        and a ``plan_token`` is added when ``plan_fingerprint`` is given. The search
+        including older decisions that replace routine checks in crowded contexts.
+        A ``plan_token`` is added when ``plan_fingerprint`` is given. The search
         fields of the request are not used in this scope.
 
         In global scope the result is a search for ``query`` narrowed by
@@ -348,7 +379,13 @@ class GraphReadService:
         if request.scope.kind is ReadScopeKind.SUBSCRIPTION:
             subscription_id = self._require_subscription(request.session, request.scope)
 
+            # Only these two callbacks share the snapshot. Keep possible IDs
+            # out of the payload, including the sanitizer and signed read set.
+            decision_ids: tuple[str, ...] | None = None
+
             def subscription_operation(store: GraphReadStore, _path: Path) -> JsonObject:
+                """Read the authorized sections and reserve decision IDs for fitting only."""
+                nonlocal decision_ids
                 self._validate_subscription_owner(store, subscription_id, request.session)
                 payload = self._json_object(
                     store.context_pack(
@@ -365,10 +402,24 @@ class GraphReadService:
                     "truncated": overdue["truncated"],
                     "omitted": False,
                 }
+                preferences = self._json_object(store.preferences(subscription_id))
+                current_state = self._json_object(store.current_state(subscription_id))
+                records = self._json_list(payload.get("records"))
+                oldest = (
+                    self._json_object(records[-1]).get("watermark")
+                    if _replaceable_checks(records)
+                    else None
+                )
+                waiting, decision_ids = store.context_waiting(
+                    subscription_id,
+                    oldest=oldest if type(oldest) is int else None,
+                    packed_items=len(records),
+                    max_chars=request.max_chars,
+                )
                 return {
-                    "preferences": self._json_object(store.preferences(subscription_id)),
-                    "current_state": self._json_object(store.current_state(subscription_id)),
-                    "waiting": self._json_object(store.waiting_summary(subscription_id)),
+                    "preferences": preferences,
+                    "current_state": current_state,
+                    "waiting": self._json_object(waiting),
                     **payload,
                 }
 
@@ -376,7 +427,7 @@ class GraphReadService:
                 "recall_context",
                 subscription_operation,
                 disclose=lambda store, payload: self._subscription_context_disclosure(
-                    store, payload, request
+                    store, payload, request, decision_ids
                 ),
             )
 
@@ -528,12 +579,18 @@ class GraphReadService:
         return ids
 
     def _subscription_context_disclosure(
-        self, store: GraphReadStore, payload: JsonObject, request: RecallContextRequest
+        self,
+        store: GraphReadStore,
+        payload: JsonObject,
+        request: RecallContextRequest,
+        decision_ids: tuple[str, ...] | None,
     ) -> JsonObject:
-        """Fit one context inside the caller's budget, most durable sections first.
+        """Fit one context inside the caller's budget.
 
-        The waiting counts and a bounded current-state sheet are reserved before
-        recent records.  Overdue details, preferences and then optional names use what remains.
+        Reserve waiting counts and a bounded fact sheet, then fit recent records,
+        overdue details and preferences. Try names before an extra fact. In a
+        crowded single-subject view earlier decisions can replace up to three
+        successful checks without displacing those sections.
         """
 
         fingerprint = request.plan_fingerprint
@@ -560,7 +617,7 @@ class GraphReadService:
         def disclose(sections: _ContextSections) -> JsonObject:
             """Return the sanitized context payload for one choice of sections.
 
-            When fewer records are included than were read, ``item_count``,
+            When the chosen records differ from the initial list, ``item_count``,
             ``char_count`` and ``truncated`` are rewritten to describe the included
             records. When the request carries a plan fingerprint, ``plan_token`` is
             signed over the included records and the included items of the
@@ -575,7 +632,7 @@ class GraphReadService:
                 "overdue": sections.overdue,
                 "preferences": sections.preferences,
             }
-            if len(sections.records) < len(full.records):
+            if sections.records != full.records:
                 candidate["item_count"] = len(sections.records)
                 candidate["char_count"] = sum(
                     len(
@@ -655,14 +712,17 @@ class GraphReadService:
         if independent and not labels and records:
             expanded = self._with_next_fact(sheet, chosen.current_state)
             if expanded is not None:
-                complete = disclose(replace(full, current_state=expanded))
+                expanded_sections = replace(full, current_state=expanded)
+                complete = disclose(expanded_sections)
                 if (
                     size(complete["current_state"]) <= sheet_budget
                     and size(complete["overdue"]) <= OVERDUE_CHARS
                     and size(complete["preferences"]) <= PREFERENCE_CHARS
                     and size(complete) <= request.max_chars
                 ):
-                    return complete
+                    return self._fit_decisions(
+                        store, request, expanded_sections, complete, disclose, decision_ids
+                    )
                 filtered = self._json_list(complete["records"])
 
         while records:
@@ -683,15 +743,77 @@ class GraphReadService:
             sheet, labels, chosen.current_state, safe, try_sheet
         )
         chosen = replace(chosen, current_state=selected)
-        if filtered is not None and safe["records"] is not filtered:
-            filtered = None
+        # The entire original list may still fit even if its labels do not.
+        # End prefix reuse here in either case, before exchanging any records.
+        used_prefix = filtered is not None and safe["records"] is not filtered
+        filtered = None
+        if used_prefix:
             complete = disclose(chosen)
             if complete != safe or size(complete) > request.max_chars:
                 self._raise(
                     GraphReadErrorCategory.INTERNAL_ERROR,
                     "Context redaction changed during fitting",
                 )
+            safe = complete
+        return self._fit_decisions(store, request, chosen, safe, disclose, decision_ids)
+
+    def _fit_decisions(
+        self,
+        store: GraphReadStore,
+        request: RecallContextRequest,
+        chosen: _ContextSections,
+        safe: JsonObject,
+        disclose: Callable[[_ContextSections], JsonObject],
+        decision_ids: tuple[str, ...] | None,
+    ) -> JsonObject:
+        """Use only the room left by successful checks, preserving all fitted sections."""
+        if safe.get("truncated") is not True:
+            return safe
+        records = chosen.records
+        checks = _replaceable_checks(records)
+        if not checks:
+            return safe
+        before = self._json_object(records[-1]).get("watermark")
+        if type(before) is not int:
+            return safe
+        subscription_id = self._require_subscription(request.session, request.scope)
+        slots, decisions = store.context_decisions(
+            subscription_id,
+            before=before,
+            checks=checks,
+            max_chars=request.max_chars,
+            decision_ids=decision_ids,
+        )
+        older = [self._json_object(row) for row in decisions]
+        for row in older:
+            row.pop("payload_available", None)
+        if not older:
+            return safe
+
+        def attempt(group: list[JsonObject]) -> JsonObject | None:
+            dropped = slots[-len(group) :]
+            trial = [row for row in records if self._json_object(row)["record_id"] not in dropped]
+            ordered = sorted(group, key=itemgetter("record_id"))
+            ordered.sort(key=itemgetter("watermark"), reverse=True)
+            trial.extend(ordered)
+            candidate = disclose(replace(chosen, records=trial))
+            if len(json.dumps(candidate, ensure_ascii=False)) <= request.max_chars:
+                return candidate
+            return None
+
+        # Try the whole group once. A shorter decision may still fit even
+        # when the first choice cannot.
+        complete = attempt(older)
+        if complete is not None:
             return complete
+        fitted: list[JsonObject] = []
+        for decision in older:
+            if len(fitted) + 1 == len(older):
+                break  # This would repeat the failed full group.
+            group = [*fitted, decision]
+            partial = attempt(group)
+            if partial is not None:
+                fitted, safe = group, partial
         return safe
 
     def review_queue(self, request: ReviewQueueRequest) -> GraphReadResult:

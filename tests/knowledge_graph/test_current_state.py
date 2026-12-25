@@ -125,6 +125,93 @@ class CurrentStateFixture(OutcomeFixture):
         return next(item for item in self.sheet()["items"] if item["key"] == "provider")
 
 
+class DecisionContextTests(OutcomeFixture):
+    subject = "entity_studio"
+
+    def setUp(self) -> None:
+        super().setUp()
+        subject = self.subject
+        self.save(
+            {
+                **self.packet(tier=USER),
+                "entities": [
+                    {"id": subject, "namespace": "owner", "type": "project", "name": "Studio"}
+                ],
+                "claims": [self.claim("stage", "Design", subject_refs=[subject])],
+                "decisions": [
+                    self.decision(
+                        "decision_studio",
+                        title="Keep the skylight",
+                        rationale="See /Users/example/private/lighting.md",
+                        entity_refs=[subject],
+                    )
+                ],
+            },
+            ceiling=USER,
+        )
+        self.save(
+            {
+                **self.packet(observed_at=LATER),
+                "receipts": [
+                    {
+                        "id": f"receipt_step_{i:02}",
+                        "kind": "verification",
+                        "title": f"Lighting check {i}",
+                        "summary": "The lamp works. " * 20,
+                        "entity_refs": [subject],
+                        "verified": True,
+                        "verified_at": LATER,
+                    }
+                    for i in range(16)
+                ],
+            }
+        )
+        self.subscribe(subject)
+
+    def test_older_choice_replaces_a_check_without_reusing_the_labeled_prefix(self) -> None:
+        reply = self.context(max_items=8, max_chars=12_000)
+        [claim] = reply["current_state"]["items"]
+        self.assertEqual([{"id": self.subject, "name": "Studio"}], claim["subject_labels"])
+        self.assertEqual("Design", claim["value"])
+        self.assertTrue(reply["truncated"])
+        expected = [f"receipt_step_{i:02}" for i in range(7)] + ["decision_studio"]
+        self.assertEqual(expected, [row["record_id"] for row in reply["records"]])
+        self.assertNotIn("/Users/example", str(reply))
+        self.assertIn("[redacted local path]", reply["records"][-1]["payload"]["rationale"])
+        self.assertLessEqual(len(json.dumps(reply, ensure_ascii=False)), 12_000)
+
+        planned = self.run_cli(
+            "context",
+            "--subscription-id",
+            SCOPE,
+            "--max-items",
+            "8",
+            "--plan",
+            "--fingerprint",
+            "lighting",
+            "--mode",
+            "operator_full",
+        )
+        self.assertEqual(expected, [row["record_id"] for row in planned["records"]])
+        token = v4.verify_plan_token(planned["plan_token"], PLAN_KEY)
+        self.assertEqual(
+            {*expected, claim["id"], self.subject}, {row["record_id"] for row in token["read_set"]}
+        )
+
+    def test_exchange_also_filters_the_new_record_when_the_label_does_not_fit(self) -> None:
+        # Measure just below the cost of showing the original records and the name.
+        with mock.patch.object(v4.KnowledgeGraphV4, "context_decisions", return_value=([], [])):
+            checks = self.context(max_items=8)
+        budget = len(json.dumps(checks, ensure_ascii=False)) - 1
+        result = self.context(max_items=8, max_chars=budget)
+        self.assertEqual(8, result["item_count"])
+        [claim] = result["current_state"]["items"]
+        self.assertNotIn("subject_labels", claim)
+        self.assertEqual("decision_studio", result["records"][-1]["record_id"])
+        self.assertNotIn("/Users/example", str(result))
+        self.assertLessEqual(len(json.dumps(result, ensure_ascii=False)), budget)
+
+
 class DisplayNameAuthorityTests(OutcomeFixture):
     def test_stronger_old_statement_does_not_confirm_the_current_inferred_name(self) -> None:
         person = {"id": "entity_guest", "namespace": "owner", "type": "person", "name": "Maya"}
@@ -778,6 +865,44 @@ class ShortFactSheetTests(OutcomeFixture):
         self.assertEqual(
             [{**sheet["item_defaults"], **row} for row in sheet["items"]], full["items"][:5]
         )
+
+    def test_fifth_fact_still_allows_a_decision_to_replace_a_check(self) -> None:
+        self.save(
+            {
+                **self.packet(tier=USER),
+                "decisions": [
+                    self.decision(
+                        "decision_cabinet", title="Choose oak", rationale="Show the grain"
+                    )
+                ],
+            },
+            ceiling=USER,
+        )
+        self.save(
+            {
+                **self.packet(observed_at=LATER),
+                "receipts": [
+                    {
+                        "id": f"receipt_oak_{i:02}",
+                        "kind": "verification",
+                        "title": f"Cabinet check {i}",
+                        "summary": "The latch works.",
+                        "entity_refs": ["entity_project"],
+                        "verified": True,
+                        "verified_at": LATER,
+                    }
+                    for i in range(16)
+                ],
+            }
+        )
+
+        result = self.context(max_items=12, max_chars=12_000)
+        sheet = result["current_state"]
+        self.assertEqual(len(sheet["items"]), 5)
+        self.assertTrue(sheet["truncated"])
+        expected = [f"receipt_oak_{i:02}" for i in range(11)] + ["decision_cabinet"]
+        self.assertEqual(expected, [row["record_id"] for row in result["records"]])
+        self.assertLessEqual(len(json.dumps(result, ensure_ascii=False)), 12_000)
 
     def test_fitting_one_more_fact_filters_the_full_recent_page_once(self) -> None:
         import knowledge_graph_v4_cli as cli

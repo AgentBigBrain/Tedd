@@ -38,6 +38,12 @@ MAX_PROJECTION_ROOT_RECORDS = 1_500
 MAX_PROJECTION_RECORDS = 7_500
 
 
+class _ReviewScrubber(Protocol):
+    def recall_record(self, record: dict[str, object]) -> dict[str, object]: ...
+
+    def scrub_value(self, value: object) -> tuple[object, int]: ...
+
+
 class _LegacyPolicy(Protocol):
     COLLECTIONS: tuple[str, ...]
     CONFIG_SCHEMA_VERSION: str
@@ -75,19 +81,7 @@ class _LegacyPolicy(Protocol):
         """Return the UTC timestamp used in persisted migration and projection metadata."""
         ...
 
-    def recall_record(self, record: dict[str, object], mode: str) -> dict[str, object]:
-        """Return the record as it may appear in the selected recall visibility mode."""
-        ...
-
-    def scrub_value(
-        self,
-        value: object,
-        *,
-        redact_paths: bool = True,
-        depth: int = 0,
-    ) -> tuple[object, int]:
-        """Return the scrubbed value and its redaction count for review-safe output."""
-        ...
+    ReviewScrubber: Callable[[], _ReviewScrubber]
 
     def normalize_space(self, value: object) -> str:
         """Collapse whitespace and trim text using the legacy comparison rules."""
@@ -429,7 +423,6 @@ def migration_recovery_source(
 def sanitize_review_safe_value(value: object) -> object:
     """Apply established review-safe policy to any JSON-shaped v4 result."""
 
-    legacy = _legacy_module()
     hash_fields = {
         "entry_hash",
         "previous_entry_hash",
@@ -440,12 +433,12 @@ def sanitize_review_safe_value(value: object) -> object:
         "state_root",
     }
 
-    def walk(item: object) -> object:
+    def walk(item: object, scrubber: _ReviewScrubber) -> object:
         if isinstance(item, Mapping):
             current = _object_dict(item, label="Review-safe value")
             if isinstance(current.get("id"), str):
                 current = _object_dict(
-                    legacy.recall_record(current, "review_safe"),
+                    scrubber.recall_record(current),
                     label="Review-safe record",
                 )
             cleaned: dict[str, object] = {}
@@ -457,17 +450,18 @@ def sanitize_review_safe_value(value: object) -> object:
                 elif key in {"source_ref", "redirect_source_ref"} and child:
                     cleaned[key] = "[withheld in review_safe mode]"
                 else:
-                    cleaned[key] = walk(child)
+                    cleaned[key] = walk(child, scrubber)
             return cleaned
         if isinstance(item, list):
-            return [walk(child) for child in item]
+            return [walk(child, scrubber) for child in item]
         if isinstance(item, tuple):
-            return [walk(child) for child in item]
+            return [walk(child, scrubber) for child in item]
         if item is None or isinstance(item, (str, int, float, bool)):
             return item
         raise TypeError(f"Review-safe sanitizer received {type(item).__name__}")
 
-    scrubbed, _ = legacy.scrub_value(walk(value), redact_paths=True)
+    scrubber = _legacy_module().ReviewScrubber()
+    scrubbed, _ = scrubber.scrub_value(walk(value, scrubber))
     return scrubbed
 
 

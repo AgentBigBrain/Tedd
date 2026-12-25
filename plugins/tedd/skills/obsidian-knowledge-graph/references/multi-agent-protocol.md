@@ -129,9 +129,17 @@ python3 -B scripts/knowledge_graph.py context \
   --max-chars 12000
 ```
 
-The `records` list shows matching current records, newest watermark first, with record ID breaking ties. Check `truncated` to see whether the item or character limit shortened the list. The same response can also show [stated preferences, current claims, waiting counts, and overdue items](recall.md#stated-preferences) within the subscription. Review the inbox separately for changes since the last acknowledgement.
+The `records` list is ordered by newest watermark first, with record ID
+breaking ties. Check `truncated` before relying on it for recent activity.
+For one subject, alone or with only its own record ID, up to three successful
+checks can give way to [earlier decisions](recall.md#read-the-context-summary).
+The response can also show [preferences, claims, waiting counts and overdue
+items](recall.md#stated-preferences). Review the inbox separately for changes
+since the last acknowledgement.
 
-Current evidence payloads are included when they match the selector. Historical revisions require `history --id <record-id>`. If a context pack is truncated, narrow or version the subscription and retrieve materially relevant exact records by stable ID. Follow at most one relationship hop unless the task requires more.
+Look up a specific receipt by stable ID within the approved scope. Use
+`history --id <record-id>` for historical revisions. Keep the binding
+unchanged. Follow at most one relationship hop unless the task requires more.
 
 ## Inbox delivery and acknowledgement
 

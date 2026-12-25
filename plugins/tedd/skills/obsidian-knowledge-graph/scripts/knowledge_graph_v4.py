@@ -1279,6 +1279,42 @@ class KnowledgeGraphV4:
                 all_subjects=selector["all"],
             )
 
+    def context_decisions(
+        self,
+        subscription_id: str,
+        *,
+        before: int,
+        checks: Sequence[str],
+        max_chars: int,
+        decision_ids: tuple[str, ...] | None = None,
+    ) -> tuple[list[str], list[_v4_queries.RecordSnapshot]]:
+        """Return replaceable checks and earlier decisions for the same single subject."""
+        with self.read_snapshot():
+            selector, predicate, parameters = self._current_scope(subscription_id)
+            subjects = selector["entity_ids"]
+            if (
+                len(subjects) != 1
+                or selector["all"]
+                or (selector["record_ids"] and selector["record_ids"] != subjects)
+                or selector["collections"]
+                or selector["discovery_kinds"]
+            ):
+                return [], []
+            slots = _v4_queries.context_check_slots(self.connection, checks, subjects[0])
+            if not slots:
+                return [], []
+            return slots, _v4_queries.context_decisions(
+                self.connection,
+                predicate,
+                parameters,
+                subject=subjects[0],
+                before=before,
+                limit=len(slots),
+                max_chars=max_chars,
+                records_loader=self.get_records,
+                decision_ids=decision_ids,
+            )
+
     def review_loops(
         self,
         subscription_id: str,
@@ -1333,17 +1369,41 @@ class KnowledgeGraphV4:
 
     def waiting_summary(self, subscription_id: str) -> _v4_review.WaitingSummary:
         """Count unfinished commitments, undecided proposals, and unfolded notes."""
+        return self.context_waiting(subscription_id, oldest=None, packed_items=0, max_chars=0)[0]
 
+    def context_waiting(
+        self, subscription_id: str, *, oldest: int | None, packed_items: int, max_chars: int
+    ) -> tuple[_v4_review.WaitingSummary, tuple[str, ...] | None]:
+        """Count waiting work and, for a dense subject, reuse the scoped decision scan."""
         with self.read_snapshot():
             scope = self._review_scope(subscription_id)
-            return _v4_review.waiting_summary(
+            proposals = decision_ids = None
+            if (
+                oldest is not None
+                and not scope.all_subjects
+                and len(scope.subject_ids) == 1
+                and _v4_queries.dense_subject(self.connection, scope.subject_ids[0])
+            ):
+                proposals, decision_ids = _v4_review.context_proposals(
+                    self.connection,
+                    scope.predicate,
+                    scope.parameters,
+                    now=self._clock.now,
+                    subject=scope.subject_ids[0],
+                    oldest=oldest,
+                    packed_items=packed_items,
+                    max_chars=max_chars,
+                )
+            summary = _v4_review.waiting_summary(
                 self.connection,
                 scope.predicate,
                 scope.parameters,
                 fold_clause=scope.fold_clause,
                 fold_parameters=scope.fold_parameters,
                 now=self._clock.now,
+                proposals=proposals,
             )
+            return summary, decision_ids
 
     def review_queue(self, subscription_id: str, *, limit: int = 20) -> _v4_review.ReviewQueue:
         """List what waits on a person within one existing subscription."""

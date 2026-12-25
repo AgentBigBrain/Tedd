@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from typing import TypeAlias, TypedDict, cast
 
 from .v4_claim_dates import CONFIRMING_TIERS, instant
-from .v4_queries import ACCEPTED_COMMITMENT, DISPLAY_NAME_TIER
+from .v4_queries import ACCEPTED_COMMITMENT, CONTEXT_DECISION, DECISION_HORIZON, DISPLAY_NAME_TIER
 from .v4_review_answers import StoredRecord
 
 JsonScalar: TypeAlias = None | bool | int | float | str
@@ -501,6 +501,62 @@ def current_state(
     }
 
 
+def context_proposals(
+    connection: sqlite3.Connection,
+    predicate: str,
+    parameters: Sequence[object],
+    *,
+    now: str,
+    subject: str,
+    oldest: int,
+    packed_items: int,
+    max_chars: int,
+) -> tuple[sqlite3.Row, tuple[str, ...]]:
+    """Count all proposals while finding a bounded superset for the fitted context.
+
+    Fitting can only shorten the pack, so its oldest watermark can only rise.
+    Keep a horizon strictly below the initial cutoff. In the other partition
+    at most packed_items decisions are newer than the cutoff (they are all
+    in the pack), plus at most one horizon of ties can ever matter. Neither
+    limit applies to proposals, which are disjoint from confirmed decisions.
+    """
+    row = connection.execute(
+        f"""
+        WITH relevant AS (
+            SELECT r.record_id, r.last_watermark, ({_PROPOSED}) AS proposed,
+                   {_PROPOSAL_AGE}>? AS older, r.last_watermark < ? AS earlier
+            FROM records r {_CURRENT_JOIN}
+            WHERE ({predicate}) AND r.collection='decisions' AND {_VISIBLE}
+              AND ({_PROPOSED} OR ({CONTEXT_DECISION}))
+        ), ranked AS (
+            SELECT record_id, proposed, older, earlier,
+                   row_number() OVER (
+                       PARTITION BY proposed, earlier ORDER BY last_watermark DESC, record_id
+                   ) AS position
+            FROM relevant
+        )
+        SELECT COUNT(*) FILTER (WHERE proposed) AS undecided,
+               COALESCE(SUM(older) FILTER (WHERE proposed),0) AS older,
+               json_group_array(record_id) FILTER (
+                   WHERE NOT proposed
+                     AND position <= {DECISION_HORIZON} + CASE WHEN earlier THEN 0 ELSE ? END
+               ) AS ids
+        FROM ranked
+        """,
+        [
+            now,
+            DEFAULT_AGE_DAYS,
+            oldest,
+            *parameters,
+            *CONFIRMING_TIERS,
+            max_chars,
+            subject,
+            packed_items,
+        ],
+    ).fetchone()
+    return row, tuple(json.loads(row["ids"]))
+
+
 def waiting_summary(
     connection: sqlite3.Connection,
     predicate: str,
@@ -510,14 +566,16 @@ def waiting_summary(
     fold_parameters: Sequence[object],
     now: str,
     age_days: int = DEFAULT_AGE_DAYS,
+    proposals: sqlite3.Row | None = None,
 ) -> WaitingSummary:
     """Count what waits in scope: commitments, undecided proposals, unfolded notes.
 
     Count only accepted open work. The explicit review queue also shows
     candidates awaiting a decision. A commitment is overdue when its
     checkpoint has passed, or when it has no checkpoint and was first observed
-    more than ``age_days`` ago.  ``fold_clause`` must be true for an observation
-    that a visible claim already cites.
+    more than ``age_days`` ago. A note is folded only when a visible claim
+    citing it is effective at this read. Context may supply proposal counts
+    from the same snapshot, scope, clock and age threshold.
 
     Raises:
         ValueError: If ``age_days`` is not an integer from 1 to ``MAX_AGE_DAYS``.
@@ -534,7 +592,13 @@ def waiting_summary(
         limit=0,
     )
     return _summary(
-        connection, predicate, parameters, now=now, age_days=age_days, unfolded=unfolded
+        connection,
+        predicate,
+        parameters,
+        now=now,
+        age_days=age_days,
+        unfolded=unfolded,
+        proposals=proposals,
     )
 
 
@@ -546,6 +610,7 @@ def _summary(
     now: str,
     age_days: int,
     unfolded: int,
+    proposals: sqlite3.Row | None = None,
 ) -> WaitingSummary:
     """Complete the waiting counts using the note total from this same scoped read."""
     loops = connection.execute(
@@ -560,14 +625,15 @@ def _summary(
         """,
         [now, *parameters, age_days],
     ).fetchone()
-    proposals = connection.execute(
-        f"""
-        SELECT COUNT(*) AS undecided,COALESCE(SUM({_PROPOSAL_AGE}>?),0) AS older
-        FROM records r {_CURRENT_JOIN}
-        WHERE ({predicate}) AND r.collection='decisions' AND {_VISIBLE} AND {_PROPOSED}
-        """,
-        [now, age_days, *parameters],
-    ).fetchone()
+    if proposals is None:
+        proposals = connection.execute(
+            f"""
+            SELECT COUNT(*) AS undecided,COALESCE(SUM({_PROPOSAL_AGE}>?),0) AS older
+            FROM records r {_CURRENT_JOIN}
+            WHERE ({predicate}) AND r.collection='decisions' AND {_VISIBLE} AND {_PROPOSED}
+            """,
+            [now, age_days, *parameters],
+        ).fetchone()
     return {
         "commitments": {
             "unfinished": int(loops["unfinished"]),

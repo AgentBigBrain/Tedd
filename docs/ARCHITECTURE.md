@@ -156,25 +156,38 @@ the same eligibility rules before ranking and paging. Output is sanitized before
 result-list character limit is applied. Global CLI search retains BM25 ranking
 and checks indexed text and collection against the record before applying its limit.
 
-Subscription context carries standing state ahead of recent records. A
-current-claims sheet lists the active claims in scope, each with the latest
-observation time among its validated evidence. A waiting summary gives exact
-counts of unfinished loops, undecided decisions and observations that no
-visible claim cites. Both are read in the same snapshot under the
-subscription's selection rules, with sensitive and redacted records excluded
-before any limit. Both are budgeted before recent records, and the sheet takes
-at most a quarter of the request. The `review-queue` and `fold-candidates`
-commands list the records behind those counts and only read.
+Subscription context reserves room for waiting counts and a bounded fact
+sheet before recent records. Both use the same snapshot, clock and approved
+scope. Sensitive and redacted records are excluded before limits. The sheet
+shows effective claims with their dates and any conflict. It uses the most
+recent validated evidence time when available and otherwise the assertion
+time. It takes at most 2,400 characters or a quarter of the response budget,
+whichever is smaller. Preferences have a separate section.
+
+Waiting counts cover accepted open commitments, undecided proposals and
+unfolded observations. The read-only `review-queue` also lists suggestions.
+Overdue details and preferences use the space left after fitting records.
+Names for the fitted facts take priority over adding another fact. A
+positive count can coexist with no room for the details.
+
+In a truncated context for one subject, alone or with its own record ID,
+up to three successful checks specific to that subject can give way to
+earlier accepted decisions with reasons. The first six fitted records,
+the first two successful checks and the fitted sections stay. The result
+is still sorted newest first. A signed read set covers the delivered
+records and supporting revisions. Search separately for a particular receipt.
 
 Outcomes reuse the existing capture path instead of adding a write route. A
 reviewed answers file expands into one ordinary capture packet whose source is
 the operator's statement. Authority ceilings, fingerprints, signed plans and
 per-record revisions therefore apply unchanged, and the expansion step writes
 only a private local file. A decision can link to the decision that replaced
-it. A claim can cite the observations it summarizes; a cited observation leaves
-recent context only for a subscription that can read the citing claim, and
-stays searchable. Dry-run suggestions are computed after the plan from records
-about the same entities, and never enter the fingerprint or the saved change.
+it. A cited observation leaves recent context only while the subscription
+can read an effective claim that summarizes it. A preference must also
+apply to an approved subject. The observation stays searchable. The read-only
+`fold-candidates` command lists unfolded notes. Dry-run suggestions draw
+on records about the same entities after planning. They never enter the
+fingerprint or the saved change.
 
 Source publication rechecks current scope, local permission, workflow state and
 integrity. Provider-checked Google sources also require current provider access.
