@@ -2199,7 +2199,7 @@ def _load_cli_v4_bindings() -> _V4Bindings:
         capture=graph_v4_capture.execute_capture,
         sanitize_review_safe=graph_v4_integration.sanitize_review_safe_value,
         project=graph_v4_integration.project_v4,
-        redact=graph_v4_integration.redact_v4,
+        redact=graph_v4_integration.redact_command_v4,
         resolve_loop=graph_v4_integration.resolve_loop_v4,
         open_store=graph_v4.open_store,
     )

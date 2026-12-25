@@ -9,6 +9,9 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- With explicit Obsidian permission, v4 `redact --project` retires affected
+  generated pages before committing a withdrawal. An affected owner edit
+  stops the withdrawal. Unrelated edits stay in place during refresh.
 - Withdraw saved summaries that relied on a redacted note. Keep separately
   confirmed facts and accepted work. Withhold uncertain summaries and related
   unconfirmed suggestions from current use while preserving their history.

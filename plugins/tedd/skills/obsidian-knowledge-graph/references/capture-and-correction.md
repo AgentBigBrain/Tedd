@@ -337,7 +337,8 @@ unclear, for example when a summary combined several notes.
 for the same subjects without a separate confirmation. This precaution can
 also hide an unrelated suggestion saved alongside the summary. It leaves
 accepted work alone. Withheld items keep earlier revisions. Do not reuse
-their old wording. A graph redaction leaves existing files readable.
-Refresh the managed projection separately if authorized and verify the result.
-An edited page held during refresh can still contain the withdrawn text.
-Report that limitation and follow the [local edit procedure](projection.md#local-edits).
+their old wording. A graph-only redaction leaves existing files readable.
+For an ordinary signed v4 projection, use `redact --project --mode review_safe`
+only with permission for both the graph withdrawal and the configured vault.
+Follow the [withdrawal and recovery procedure](projection.md#withdrawal)
+and check the actual files. An edited page can still contain old text.

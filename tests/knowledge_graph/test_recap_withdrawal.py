@@ -27,7 +27,7 @@ OFFER = "Should I skip the milk jug?"
 LATER_REPORT = "2026-02-12T12:00:00Z"
 
 
-class RecapWithdrawalTests(OutcomeFixture):
+class RecapFixture(OutcomeFixture):
     def setUp(self) -> None:
         super().setUp()
         self.subscribe()
@@ -83,6 +83,8 @@ class RecapWithdrawalTests(OutcomeFixture):
             ceiling=tier,
         )
 
+
+class RecapWithdrawalTests(RecapFixture):
     def test_withdrawal_removes_the_saved_recap_but_keeps_unrelated_work_and_facts(self) -> None:
         packet = self.packet(observed_at=NOW)
         packet["claims"] = [

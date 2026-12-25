@@ -16,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol, cast
 
+from .projection_edits import WITHDRAWING, LockedStore, PreparedWithdrawal
 from .v4_claim_dates import VISIBLE_PREFERENCE_SUBJECT, instant
 
 
@@ -48,11 +49,11 @@ class ProjectGraph(Protocol):
         manifest_key: str,
         root_id: str | None,
         digest: str,
-        timeout_seconds: float,
         force_current_digest: str | None,
         *,
         canonical_store_schema_version: str,
         projection_payload_schema_version: str,
+        locked_store: LockedStore,
     ) -> object: ...
 
 
@@ -155,6 +156,11 @@ def records_graph(
         graph_records(graph, collection).sort(key=lambda item: str(item.get("id", "")))
     if projection_metadata:
         graph["projection_hot_set"] = dict(projection_metadata)
+    _validate_projection(graph, dependencies)
+    return graph
+
+
+def _validate_projection(graph: dict[str, object], dependencies: ProjectionDependencies) -> None:
     validation = object_dict(
         dependencies.validate_graph(graph), label="Projection graph validation"
     )
@@ -164,7 +170,6 @@ def records_graph(
             raise ValueError("Projection validation errors must be a list")
         errors = [str(item) for item in cast(list[object], errors_value)]
         raise ValueError("Generated bounded v4 graph is invalid: " + "; ".join(errors))
-    return graph
 
 
 # The same authorized dates feed root selection and the labels on the selected notes.
@@ -323,7 +328,7 @@ def mask_source_uris(graph: dict[str, object]) -> None:
             source["uri"] = "[withheld in review_safe mode]"
 
 
-def project_v4(
+def project_locked(
     store: ProjectionStore,
     *,
     vault: Path,
@@ -331,16 +336,25 @@ def project_v4(
     mode: str,
     manifest_key: str,
     root_id: str | None,
-    timeout_seconds: float,
     force_current_digest: str | None,
     dependencies: ProjectionDependencies,
+    withdrawal: PreparedWithdrawal | None = None,
 ) -> dict[str, object]:
-    """Project one already-open snapshot using injected legacy policy."""
+    """Select after taking the vault lock. A pending withdrawal can only retire files."""
 
-    graph, hot_set = projection_graph(store, dependencies=dependencies)
+    with store.read_snapshot():
+        state = store.state()
+        graph, hot_set = _selected_graph(store, dependencies)
+        locked_store = LockedStore(
+            str(state["store_id"]),
+            int(cast(int, state["generation"])),
+            int(cast(int, state["watermark"])) - int(withdrawal is not None),
+            withdrawal,
+        )
     digest = dependencies.stable_hash(graph, 64)
     if mode == "review_safe":
         mask_source_uris(graph)
+        _validate_projection(graph, dependencies)
     result = object_dict(
         dependencies.project_graph(
             graph,
@@ -350,13 +364,27 @@ def project_v4(
             manifest_key,
             root_id,
             digest,
-            timeout_seconds,
             force_current_digest,
             canonical_store_schema_version=dependencies.canonical_schema_version,
             projection_payload_schema_version=dependencies.projection_schema_version,
+            locked_store=locked_store,
         ),
         label="Projection result",
     )
+    if withdrawal is not None:
+        publish = withdrawal.publish
+        if result.get("status") != WITHDRAWING or publish is None:
+            raise ValueError("Retirement did not finish")
+        withdrawal.state = dict(state)
+        withdrawal.publish = lambda: _report(publish(), hot_set, digest)
+        return result
+    return _report(result, hot_set, digest)
+
+
+def _report(
+    result: dict[str, object], hot_set: dict[str, object], digest: str
+) -> dict[str, object]:
+    """Attach selection details only after publication has a real outcome."""
     if result.get("publication_complete") is False:
         # The selection can be complete even when the files on disk are stale.
         hot_set["selection_complete"] = hot_set.pop("complete")
@@ -370,7 +398,7 @@ __all__ = [
     "forward_closure",
     "graph_records",
     "object_dict",
-    "project_v4",
+    "project_locked",
     "projection_graph",
     "records_graph",
 ]

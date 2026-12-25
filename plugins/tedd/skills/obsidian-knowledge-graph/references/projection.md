@@ -132,6 +132,39 @@ If a `.tedd-pending-page` folder remains after interruption, preserve it and
 compare its copy with the destination before resolving the interruption.
 Source previews retain their separate protection and recovery rules.
 
+## Withdrawal
+
+On a v4 graph, `redact` alone has no permission to touch the vault. Old pages
+and filenames remain readable. When the owner also authorizes updating the
+configured ordinary projection, add `--project --mode review_safe` to the
+[redaction command](capture-and-correction.md). Check the signed inventory
+and close editors first. Use the separate procedure for saved source previews.
+
+The combined operation checks the proposed pages under the vault lock. It
+retires changed or obsolete generated files and replaces the old inventory
+before the graph commits. Replacement pages are written only after commit.
+A signed `withdrawal_pending` inventory records intended hashes for recovery.
+It certifies neither the graph outcome nor a complete vault.
+
+- **Redaction not committed.** The graph still contains the old information.
+  An edited page due for a change requires a local decision. Match its reported
+  path hash against the private inventory, save the edit privately and move the
+  page outside the managed folders, or restore its verified original. Check
+  ownership, permissions and any interrupted writes before retrying the
+  authorized withdrawal. A refresh before withdrawal can restore old text.
+- **Committed or already applied.** If the refresh failed, run
+  `project --mode review_safe` again on the current store with the same
+  configuration. Do not repeat the graph change. Unrelated edits can leave
+  the refresh incomplete with exit code 1. Follow [Local edits](#local-edits).
+- **Uncertain outcome.** Check the current graph, history and actual files
+  before acting. Use a current writer. A pending inventory requires a fresh
+  selection from that store. Never clear it to bypass a refusal.
+
+Verify the resulting graph and the signed files, including filenames.
+Independent facts can remain. Human files, separately saved copies, open
+documents, backups and other vaults are outside this cleanup. A warning
+alone cannot protect someone reading an old copy.
+
 ## Optional local reading style
 
 Generated Markdown notes carry the constant `tedd-reading` class. Content remains
