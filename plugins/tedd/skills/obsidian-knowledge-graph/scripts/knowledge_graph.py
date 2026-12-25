@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 from contextlib import AbstractContextManager
+from dataclasses import replace
 from pathlib import Path
 from typing import IO, Iterable, Iterator, NoReturn, cast
 
@@ -260,6 +261,47 @@ def scrub_value(
         redact_paths=redact_paths,
         depth=depth,
     )
+
+
+class ReviewScrubber:
+    """Share repeated text checks only within a single review-safe reply."""
+
+    def __init__(self) -> None:
+        policy = _legacy_privacy_dependencies()
+        unchanged: set[tuple[str, bool, int]] = set()
+
+        def text(
+            value: str, *, redact_paths: bool = True, max_length: int = 4000
+        ) -> tuple[str, int]:
+            key = value, redact_paths, max_length
+            if key in unchanged:
+                return value, 0
+            result = _legacy_privacy.redact_text(
+                value, policy, redact_paths=redact_paths, max_length=max_length
+            )
+            # Repeated field names dominate a long feed. Never reuse replacements
+            # or skip the per-field checks for sensitive names, paths and routes.
+            if result == (value, 0) and len(value) <= 128 and len(unchanged) < 512:
+                unchanged.add(key)
+            return result
+
+        self._policy = (
+            policy
+            if policy.redact_text_override is not None
+            else replace(policy, redact_text_override=text)
+        )
+
+    def scrub_value(
+        self, value: object, *, redact_paths: bool = True, depth: int = 0
+    ) -> tuple[object, int]:
+        """Scrub each field and count every replacement, including repeated values."""
+        return _legacy_privacy.scrub_value(
+            value, self._policy, redact_paths=redact_paths, depth=depth
+        )
+
+    def recall_record(self, record: dict[str, object]) -> dict[str, object]:
+        """Apply the normal review-safe record policy with this reply's text checks."""
+        return _legacy_query.recall_record(record, "review_safe", scrub_value=self.scrub_value)
 
 
 def secret_hits(value: object) -> list[str]:

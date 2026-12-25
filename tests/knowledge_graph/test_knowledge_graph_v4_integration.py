@@ -2946,6 +2946,30 @@ class ProjectionIntegrationTests(TemporaryIntegrationCase):
             ["[withheld in review_safe mode]"],
         )
 
+    def test_review_text_reuse_respects_each_field_and_ends_with_the_reply(self) -> None:
+        """An unchanged string can need different treatment in the next field or reply."""
+        route = "/guides/colour"
+        repeated = "dialogue_check"
+        wide = "x" * 110
+        raw = {
+            "route": route,
+            "summary": route,
+            "values": [repeated] * 10 + [wide],
+            wide: repeated,
+            "path": repeated,
+        }
+        expected, _ = v3.scrub_value(raw)
+        assert isinstance(expected, dict)
+        self.assertEqual(route, expected["route"])
+        self.assertEqual("[redacted local path]", expected["summary"])
+        self.assertNotIn(wide, expected)
+        with mock.patch.object(v3, "redact_uri", wraps=v3.redact_uri) as redact:
+            self.assertEqual(expected, integration.sanitize_review_safe_value(raw))
+            self.assertLess(redact.call_args_list.count(mock.call(repeated)), 10)
+
+        with mock.patch.object(v3, "redact_uri", return_value="withheld"):
+            self.assertEqual("withheld", integration.sanitize_review_safe_value(repeated))
+
     def test_review_safe_keeps_existing_id_bearing_record_policy(self) -> None:
         record = {
             "id": "event_review_safe_control",

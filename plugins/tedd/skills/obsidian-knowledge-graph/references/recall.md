@@ -24,6 +24,12 @@ Use recall before working on an established client, site, repository, incident, 
 4. State conflicts or gaps. Do not force an answer from weak evidence.
 5. Reverify current production state when it may have changed.
 
+For a task, use `recall_context`<!-- mcp:graph --> or
+[`context` with the exact approved subscription](multi-agent-protocol.md#start-work-with-a-bounded-inbox-and-context-pack).
+Use [scoped search](#on-demand-mcp-search) to find a specific record.
+The following CLI examples require separate permission for their scope.
+In particular, `recall` searches globally.
+
 ```bash
 python3 -B scripts/knowledge_graph.py recall "Test Client Alpha hosting incident" --limit 10
 python3 -B scripts/knowledge_graph.py changes --since-watermark 42 --limit 100
@@ -154,7 +160,7 @@ lists are shortened.
 | `commitments.named_owner` | Unfinished loops with any other owner |
 | `proposals.undecided` | Decisions that are proposed or still candidates |
 | `proposals.older`, `proposals.older_than_days` | Undecided proposals older than the stated number of days |
-| `notes.unfolded` | Observations that no visible claim cites |
+| `notes.unfolded` | Observations with no [effective citation in scope](#find-notes-to-fold) |
 
 Sensitive, redacted and out-of-scope records are not counted. When the budget
 cannot fit the counts, the section is
@@ -182,9 +188,9 @@ not recognize `review-queue`, the loaded build lacks this command.
 | Section | Contents and order |
 | --- | --- |
 | `summary` | The [waiting counts](#waiting-work) |
-| `commitments` | Unfinished loops: overdue first by days overdue, then by nearest checkpoint, undated last |
+| `commitments` | Open work and candidates for review, overdue first by days overdue, then by nearest checkpoint, undated last. Only accepted open work counts toward `summary.commitments`. |
 | `proposals` | Undecided decisions, oldest first |
-| `notes` | For each entity the subscription names, how many of its observations no visible claim cites |
+| `notes` | Count of unfolded observations for each named subject with at least one. A shared note can count for several subjects but counts once in the summary. |
 
 Each commitment carries `id`, `title`, `status`, `source_tier`,
 `authority_state`, `owner_refs`, `owner_kind`, `next_action`, `checkpoint_at`,
@@ -208,9 +214,10 @@ and only the operator's answer settles it. To save those answers, follow
 
 ## Find notes to fold
 
-An observation is folded when a claim cites it in `observation_refs`. A folded
-observation leaves the `records` list of a task context when that task can read
-the citing claim and the claim applies at the read time. A preference must
+An observation is folded for a task when a claim cites it in `observation_refs`,
+the task can read the claim and the claim applies at the read time. It then
+leaves the task's `records` list. A future citation alone leaves the observation
+available until the start of the claim. A preference must
 also apply to an approved subject. Other tasks keep seeing their original
 observation. Folded observations stay in search results, exact `get`
 lookups and history.
@@ -253,10 +260,26 @@ The section holds at most five items and 1,500 characters. The caller's
 `max_chars`<!-- mcp:graph.recall_context --> covers the complete disclosed context, including metadata and any
 requested plan token. The [waiting counts](#waiting-work) and the bounded
 [current claims](#current-claims) are reserved first. Fitting recent records
-and their plan read set come next; overdue details use what remains, and
-stated preferences follow. Oversized records can themselves
-be omitted with `truncated: true`. A budget too small for required metadata
+and their plan read set come next. Overdue details use what remains, and
+stated preferences follow. A positive count can coexist with no overdue
+detail rows. Check the history separately for a particular loop. Oversized
+records can be omitted with `truncated: true`. A budget too small for required metadata
 returns `invalid_request`.
+
+When a subscription selects one subject, alone or with that subject's
+own record ID, a truncated context can show earlier accepted decisions
+with recorded reasons. Up to three successful verification receipts
+for that subject alone can give way. The six newest fitted records,
+the two newest successful checks and checks with shared or uncertain
+subjects stay in place. Tedd favors distinctive titles among up to 128
+eligible decisions and presents the selected records newest first. The
+exchange preserves the fitted sections. A signed plan covers the records
+actually shown and the supporting revisions for those sections.
+
+Any additional selector keeps the ordinary order. For example, the
+manual subscription below also selects a loop, so it keeps that order.
+Use the approved binding unchanged. The summary has no access to the
+question. Search for a specific check or a missing part of the history.
 
 Read `items`, `truncated`, and `omitted` together. `reason: budget_exhausted`
 means details did not fit. A shortened list is not a total, and an empty list

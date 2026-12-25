@@ -8,10 +8,11 @@ transactions, and never imports the facade back into itself.
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 import unicodedata
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import AbstractSet, Protocol, TypeAlias, TypedDict, cast
@@ -1599,6 +1600,129 @@ ACCEPTED_COMMITMENT = (
     "json_extract(p.payload_json,'$.status')='open' "
     "AND json_extract(p.payload_json,'$.authority_state')='accepted'"
 )
+
+
+def context_check_slots(
+    connection: sqlite3.Connection, checks: Sequence[str], subject: str
+) -> list[str]:
+    """Keep shared or uncertain checks in place, even in a single-subject scope.
+
+    The caller supplies only fitted, successful checks. A revision can carry
+    explicit links separately from the payload. Require a direct entity link
+    and reject competing links. Source and evidence links describe provenance.
+    """
+    placeholders = ",".join("?" for _ in checks)
+    rows = connection.execute(
+        f"""
+        SELECT r.record_id FROM records r
+        JOIN revision_refs rr ON rr.record_id=r.record_id AND rr.revision=r.current_revision
+        JOIN records e ON e.record_id=rr.target_record_id AND e.collection='entities'
+        JOIN record_revision_payloads p ON p.record_id=r.record_id AND p.revision=r.current_revision
+        WHERE r.record_id IN ({placeholders}) AND r.collection='receipts'
+          AND rr.ref_kind='entity' AND rr.target_record_id=?
+          AND r.sensitive=0 AND (r.lifecycle IS NULL OR r.lifecycle='active')
+          AND (json_type(p.payload_json,'$.entity_refs') IS NULL OR (
+              json_array_length(p.payload_json,'$.entity_refs')=1
+              AND json_extract(p.payload_json,'$.entity_refs[0]')=rr.target_record_id))
+          AND NOT EXISTS (
+              SELECT 1 FROM revision_refs other
+              WHERE other.record_id=r.record_id AND other.revision=r.current_revision
+                AND other.target_record_id<>rr.target_record_id
+                AND other.ref_kind NOT IN ('evidence','source'))
+        """,
+        (*checks, subject),
+    )
+    allowed = {row["record_id"] for row in rows}
+    return [key for key in checks if key in allowed][-3:]
+
+
+DECISION_HORIZON = 128
+# Bind the two confirming tiers, the caller's character budget, then the subject.
+CONTEXT_DECISION = """
+    (r.lifecycle IS NULL OR r.lifecycle='active') AND r.sensitive=0
+    AND r.source_tier IN (?,?)
+    AND json_extract(p.payload_json,'$.authority_state')='accepted'
+    AND json_extract(p.payload_json,'$.status')='accepted'
+    AND length(p.payload_json)<=?
+    AND json_array_length(p.payload_json,'$.entity_refs')=1
+    AND json_extract(p.payload_json,'$.entity_refs[0]')=?
+    AND json_type(p.payload_json,'$.rationale')='text'
+    AND trim(json_extract(p.payload_json,'$.rationale'))<>''
+    AND json_type(p.payload_json,'$.title')='text'
+    AND length(json_extract(p.payload_json,'$.title')) BETWEEN 1 AND 512
+"""
+
+
+def dense_subject(connection: sqlite3.Connection, subject: str) -> bool:
+    """Check whether a distinct reverse lookup could process over 4,096 links."""
+    return (
+        connection.execute(
+            "SELECT 1 FROM revision_refs WHERE target_record_id=? LIMIT 1 OFFSET 4096", (subject,)
+        ).fetchone()
+        is not None
+    )
+
+
+def context_decisions(
+    connection: sqlite3.Connection,
+    predicate: str,
+    parameters: Sequence[object],
+    *,
+    subject: str,
+    before: int,
+    limit: int,
+    max_chars: int,
+    records_loader: RecordsLoader,
+    decision_ids: tuple[str, ...] | None = None,
+) -> list[RecordSnapshot]:
+    """Find distinctive earlier decisions for a crowded single-subject context.
+
+    Rank only current, confirmed decisions with a reason. Repeated vocabulary
+    in this subscription counts less. Ties retain recency and ID order.
+    """
+    # For a small scope, start with its indexed references instead of probing
+    # membership for every decision in the store. A single revision can link
+    # to the subject in several ways. Count it only once before the LIMIT.
+    source = "records r"
+    if decision_ids is not None:
+        # A complete superset from the same snapshot, never a partial page.
+        # Still enforce scope, eligibility and the actual fitted cutoff below.
+        source = "json_each(?) d CROSS JOIN records r ON r.record_id=d.value"
+        parameters = [json.dumps(decision_ids), *parameters]
+    elif not dense_subject(connection, subject):
+        # CROSS JOIN keeps SQLite on the bounded side first. Dense scopes use
+        # the collection index, with the same eligibility and depth.
+        source = """
+            (SELECT DISTINCT record_id,revision FROM revision_refs WHERE target_record_id=?) member
+            CROSS JOIN records r ON r.record_id=member.record_id AND r.current_revision=member.revision
+        """
+        parameters = [subject, *parameters]
+    rows = connection.execute(
+        f"""
+        SELECT r.record_id, json_extract(p.payload_json, '$.title') AS title
+        FROM {source}
+        JOIN record_revision_headers h ON h.record_id=r.record_id AND h.revision=r.current_revision
+        JOIN record_revision_payloads p ON p.record_id=r.record_id AND p.revision=r.current_revision
+        WHERE ({predicate}) AND r.collection='decisions'
+          AND r.last_watermark < ? AND {CONTEXT_DECISION}
+        ORDER BY r.last_watermark DESC,r.record_id LIMIT {DECISION_HORIZON}
+        """,
+        (*parameters, before, *CONFIRMING_TIERS, max_chars, subject),
+    )
+    titles = {
+        row["record_id"]: set(
+            re.findall(r"\w+", unicodedata.normalize("NFC", row["title"]).casefold())
+        )
+        for row in rows
+    }
+    frequency = Counter(term for words in titles.values() for term in words)
+
+    def distinctiveness(key: str) -> float:
+        words = titles[key]
+        return math.fsum(1 / frequency[word] for word in words) / len(words) if words else 0.0
+
+    selected = sorted(titles, key=distinctiveness, reverse=True)[:limit]
+    return records_loader(selected) if selected else []
 
 
 def review_loops(

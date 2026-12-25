@@ -7,7 +7,8 @@ import contextlib
 import json
 import os
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import NoReturn, cast
 from unittest import mock
@@ -144,6 +145,18 @@ class _WriteFailingReadStore:
         self.read_calls.append("context_pack")
         return {"subscription_id": subscription_id, "records": []}
 
+    def context_decisions(
+        self,
+        subscription_id: str,
+        *,
+        before: int,
+        checks: Sequence[str],
+        max_chars: int,
+        decision_ids: tuple[str, ...] | None = None,
+    ) -> tuple[list[str], list[Mapping[str, object]]]:
+        self.read_calls.append("context_decisions")
+        return [], []
+
     def search_subscription(
         self,
         subscription_id: str,
@@ -180,7 +193,9 @@ class _WriteFailingReadStore:
             "omitted": False,
         }
 
-    def waiting_summary(self, subscription_id: str) -> Mapping[str, object]:
+    def context_waiting(
+        self, subscription_id: str, *, oldest: int | None, packed_items: int, max_chars: int
+    ) -> tuple[Mapping[str, object], tuple[str, ...] | None]:
         self.read_calls.append("waiting_summary")
         return {
             "commitments": {
@@ -192,7 +207,7 @@ class _WriteFailingReadStore:
             },
             "proposals": {"undecided": 0, "older_than_days": 30, "older": 0},
             "notes": {"unfolded": 0},
-        }
+        }, None
 
     def review_queue(self, subscription_id: str, *, limit: int = 20) -> Mapping[str, object]:
         self.read_calls.append("review_queue")
@@ -805,6 +820,303 @@ class GraphReadServiceTests(V4TestCase):
             service.recall_context(RecallContextRequest(session=mismatch, scope=scope))
         self.assertEqual(raised.exception.category, GraphReadErrorCategory.AUTHORITY_DENIED)
         self.assertNotIn("agent_beta", str(raised.exception))
+
+    def _busy_context(
+        self, *, with_repeats: bool = False, shared_checks: bool = False
+    ) -> RecallContextRequest:
+        refs = [{"target_id": "studio", "kind": "entity"}]
+        with self.create_store() as store:
+            applied(store, [change("studio"), change("other")], fingerprint="projects")
+            fields_by_id = [
+                ("choice", {}),
+                ("stale", {"status": "superseded"}),
+                ("tentative", {"authority_state": "candidate"}),
+                ("inferred", {"source_tier": "assistant_inference"}),
+                ("private", {"sensitive": True}),
+                ("no_reason", {"rationale": "  "}),
+                ("shared", {"entity_refs": ["studio", "other"]}),
+            ]
+            if with_repeats:
+                fields_by_id.extend((f"batch_{i}", {"title": f"Paint batch {i}"}) for i in range(5))
+            choices = []
+            for key, fields in fields_by_id:
+                item = change(key, collection="decisions", refs=refs)
+                item["payload"].update(
+                    title="Sliding doors",
+                    rationale="Leave room for wheelchairs",
+                    entity_refs=["studio"],
+                    status="accepted",
+                    authority_state="accepted",
+                    source_tier="explicit_user_statement",
+                )
+                item["payload"].update(fields)
+                if key == "choice" and not with_repeats:
+                    # Normal capture can omit lifecycle even on an accepted decision.
+                    del item["payload"]["lifecycle"]
+                choices.append(item)
+            applied(store, choices, fingerprint="choices")
+            receipts = [
+                change(f"check_{i:02}", collection="receipts", refs=refs) for i in range(15)
+            ]
+            for receipt in receipts:
+                receipt["payload"].update(kind="verification", verified=True)
+                del receipt["payload"]["lifecycle"]
+            receipts[11]["payload"]["verified"] = False
+            if shared_checks:
+                # A receipt may have references in its payload, separately, or both.
+                receipts[7]["payload"]["entity_refs"] = ["other"]
+                receipts[8]["refs"] = [*refs, {"target_id": "other", "kind": "entity"}]
+                receipts[9]["refs"] = [{"target_id": "studio", "kind": "related"}]
+                receipts[10]["payload"]["entity_refs"] = ["studio", "other"]
+            applied(store, receipts, fingerprint="checks")
+            store.register_consumer("consumer_alpha", agent_id="agent_alpha", task_id="task_alpha")
+            store.subscribe(
+                "consumer_alpha", {"entity_ids": ["studio"]}, subscription_id="subscription_alpha"
+            )
+        return RecallContextRequest(
+            self._subscription_session(),
+            GraphReadScope(ReadScopeKind.SUBSCRIPTION, "subscription_alpha"),
+            max_items=7 if with_repeats else 12,
+            max_chars=12_000,
+            plan_fingerprint="doors",
+        )
+
+    def _assert_signed_ids(self, view: JsonObject, ids: Sequence[object]) -> None:
+        token = v4.verify_plan_token(str(view["plan_token"]), PLAN_KEY)
+        read_set = token["read_set"]
+        assert isinstance(read_set, list)
+        self.assertCountEqual(ids, [row["record_id"] for row in read_set])
+
+    def test_busy_context_keeps_recent_work_and_signs_the_older_choice(self) -> None:
+        """Only confirmed, single-subject decisions can replace a successful check."""
+        request = self._busy_context()
+        with mock.patch.object(v4, "utc_now", return_value="2026-09-07T12:00:00+00:00"):
+            reply = self._service().recall_context(request).payload
+            rows = cast(list[dict[str, object]], reply["records"])
+            ids = [str(row["record_id"]) for row in rows]
+            self.assertEqual([f"check_{i:02}" for i in range(10)] + ["check_11", "choice"], ids)
+            self.assertTrue(reply["truncated"])
+            self.assertLessEqual(len(json.dumps(reply)), request.max_chars)
+            self.assertEqual(
+                sum(len(json.dumps(row["payload"], separators=(",", ":"))) for row in rows),
+                reply["char_count"],
+            )
+            with v4.open_store(self.store_path, readonly=True, plan_hmac_key=PLAN_KEY) as store:
+                self.assertEqual(
+                    store.create_plan_token(ids, fingerprint="doors"), reply["plan_token"]
+                )
+
+    def test_subject_and_its_own_id_keep_the_same_choice_without_widening_scope(self) -> None:
+        request = self._busy_context()
+        scopes = {
+            "own": {"entity_ids": ["studio"], "record_ids": ["studio"]},
+            "named": {"entity_ids": ["studio"], "record_ids": ["studio", "check_10"]},
+            "additional": {"entity_ids": ["studio"], "record_ids": ["other"]},
+            "both": {"entity_ids": ["studio", "other"]},
+        }
+        with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
+            for name, selector in scopes.items():
+                store.subscribe("consumer_alpha", selector, subscription_id=name)
+        checks = [f"check_{i:02}" for i in range(12)]
+        for name, selector in scopes.items():
+            with self.subTest(name=name):
+                scope = GraphReadScope(ReadScopeKind.SUBSCRIPTION, name)
+                view = self._service().recall_context(replace(request, scope=scope)).payload
+                saved = cast(JsonObject, view["selector"])
+                for field, values in selector.items():
+                    self.assertEqual(sorted(values), saved[field])
+                ids = [row["record_id"] for row in cast(list[JsonObject], view["records"])]
+                expected = [*checks[:10], "check_11", "choice"] if name == "own" else checks
+                self.assertEqual(expected, ids)
+                self._assert_signed_ids(view, ids)
+
+    def test_shared_or_uncertain_checks_stay_in_the_signed_context(self) -> None:
+        request = self._busy_context(shared_checks=True)
+        view = self._service().recall_context(request).payload
+        ids = [row["record_id"] for row in cast(list[JsonObject], view["records"])]
+        checks = [f"check_{i:02}" for i in range(12)]
+        self.assertEqual([*checks[:6], *checks[7:], "choice"], ids)
+        self._assert_signed_ids(view, ids)
+
+    def test_context_counts_distinct_current_decisions_before_the_limit(self) -> None:
+        """A second link must not crowd the 128th eligible decision out of the ranking."""
+        link = {"kind": "related", "target_id": "studio"}
+        entity = {"kind": "entity", "target_id": "studio"}
+        with self.create_store() as store:
+            applied(store, [change("studio"), change("other")], fingerprint="projects")
+            moved = change("moved", collection="decisions", refs=[link])
+            moved["payload"]["entity_refs"] = ["studio"]
+            applied(store, [moved], fingerprint="initial")
+            choices = []
+            for i in range(129):
+                key = f"choice_{i:03}"
+                item = change(key, collection="decisions", refs=[link] if i == 0 else None)
+                item["payload"].update(
+                    title="Routine" if i < 127 else key,
+                    rationale="Approved by the owner",
+                    entity_refs=["studio"],
+                    status="accepted",
+                    authority_state="accepted",
+                    source_tier="explicit_user_statement",
+                )
+                choices.append(item)
+            moved = change("moved", collection="decisions", expected_revision=1)
+            moved["payload"].update(
+                choices[-1]["payload"], id="moved", title="Moved", entity_refs=["other"]
+            )
+            prior = change("prior", collection="decisions")
+            prior["payload"].update(choices[0]["payload"], id="prior", title="Earlier")
+            applied(store, [prior], fingerprint="prior")
+            applied(store, choices, fingerprint="horizon")
+            applied(store, [moved], fingerprint="reassigned")
+            links = store.connection.execute(
+                "SELECT record_id,revision,target_record_id,ref_kind FROM revision_refs "
+                "WHERE record_id IN ('choice_000','moved') ORDER BY record_id,revision,ref_kind"
+            )
+            self.assertEqual(
+                [
+                    ("choice_000", 1, "studio", "entity"),
+                    ("choice_000", 1, "studio", "related"),
+                    ("moved", 1, "studio", "entity"),
+                    ("moved", 1, "studio", "related"),
+                    ("moved", 2, "other", "entity"),
+                ],
+                [tuple(row) for row in links],
+            )
+            checks = [
+                change(f"check_{i:02}", collection="receipts", refs=[entity]) for i in range(15)
+            ]
+            for check in checks:
+                check["payload"].update(kind="verification", verified=True)
+            applied(store, checks, fingerprint="checks")
+            store.register_consumer("consumer_alpha", agent_id="agent_alpha", task_id="task_alpha")
+            store.subscribe(
+                "consumer_alpha", {"entity_ids": ["studio"]}, subscription_id="subscription_alpha"
+            )
+            self.assertTrue(store.validate(full=True)["valid"])
+        request = RecallContextRequest(
+            self._subscription_session(),
+            GraphReadScope(ReadScopeKind.SUBSCRIPTION, "subscription_alpha"),
+            max_items=12,
+            max_chars=12_000,
+            plan_fingerprint="cutoff",
+        )
+        view = self._service().recall_context(request).payload
+        ids = [row["record_id"] for row in cast(list[JsonObject], view["records"])]
+        self.assertEqual(
+            [f"check_{i:02}" for i in range(9)] + ["choice_000", "choice_001", "choice_127"], ids
+        )
+        self._assert_signed_ids(view, ids)
+
+        self._add_historical_links()
+        self._assert_dense_cutoffs()
+        dense = self._service().recall_context(request).payload
+        self.assertEqual(view["records"], dense["records"])
+        self._assert_signed_ids(dense, ids)
+
+    def _assert_dense_cutoffs(self) -> None:
+        """Tied choices enter together when fitting removes the tail of the initial pack."""
+        sub = "subscription_alpha"
+        with v4.open_store(self.store_path, readonly=True) as store, store.read_snapshot():
+            tie = store.get_record("choice_000")["watermark"]
+            end = store.get_record("check_00")["watermark"]
+            self.assertEqual(tie, store.get_record("choice_128")["watermark"])
+            _, fixed = store.context_waiting(sub, oldest=end, packed_items=12, max_chars=12_000)
+            self.assertCountEqual([f"choice_{i:03}" for i in range(128)], fixed or ())
+            _, hints = store.context_waiting(sub, oldest=tie, packed_items=16, max_chars=12_000)
+            self.assertIn("prior", hints or ())
+            for cutoff, expected in (
+                (tie, ["prior"]),
+                (end, ["choice_000", "choice_001", "choice_127"]),
+            ):
+                with self.subTest(cutoff=cutoff):
+                    _, decisions = store.context_decisions(
+                        sub,
+                        before=cutoff,
+                        checks=["check_09", "check_10", "check_11"],
+                        max_chars=12_000,
+                        decision_ids=hints,
+                    )
+                    self.assertCountEqual(expected, [row["record_id"] for row in decisions])
+
+    def _add_historical_links(self) -> None:
+        """Make the project dense without changing which current records are in scope."""
+        # Exercise the dense lookup without creating thousands of current records.
+        links = [{"target_id": "studio", "kind": f"related_{i}"} for i in range(4097)]
+        with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
+            for revision in (None, 1):
+                choice = change(
+                    "withdrawn",
+                    collection="decisions",
+                    expected_revision=revision,
+                    refs=links if revision is None else None,
+                )
+                choice["payload"].update(
+                    title="Other project",
+                    status="accepted",
+                    rationale="Historical references do not confer access.",
+                    authority_state="accepted",
+                    entity_refs=["studio"] if revision is None else ["other"],
+                    source_tier="explicit_user_statement",
+                )
+                applied(store, [choice], fingerprint=f"withdrawn-{revision}")
+            self.assertTrue(store.validate(full=True)["valid"])
+
+    def test_dense_context_requires_decision_authority_on_the_current_revision(self) -> None:
+        """Only a complete, current and scoped superset can narrow the final query."""
+        request = self._busy_context(shared_checks=True)
+        self._add_historical_links()
+        with v4.open_store(self.store_path, readonly=True) as store, store.read_snapshot():
+            summary, hints = store.context_waiting(
+                "subscription_alpha",
+                oldest=store.get_record("check_00")["watermark"],
+                packed_items=12,
+                max_chars=12_000,
+            )
+            self.assertEqual(store.waiting_summary("subscription_alpha"), summary)
+            self.assertEqual(1, summary["proposals"]["undecided"])
+            self.assertEqual(("choice",), hints)
+
+        for fingerprint in (None, "doors"):
+            with self.subTest(fingerprint=fingerprint):
+                view = (
+                    self._service()
+                    .recall_context(replace(request, plan_fingerprint=fingerprint))
+                    .payload
+                )
+                ids = [row["record_id"] for row in cast(list[JsonObject], view["records"])]
+                self.assertEqual([f"check_{i:02}" for i in range(12) if i != 6] + ["choice"], ids)
+                self.assertNotIn("withdrawn", str(view))
+                if fingerprint:
+                    self._assert_signed_ids(view, ids)
+                else:
+                    self.assertNotIn("plan_token", view)
+
+    def test_context_ranks_distinct_choices_and_rechecks_the_disclosed_size(self) -> None:
+        """Prefer a distinctive choice, then try a smaller one if the full reply overflows."""
+        request = self._busy_context(with_repeats=True)
+
+        def expand_choice(value: JsonObject) -> JsonObject:
+            if any(
+                row["record_id"] == "choice" for row in cast(list[JsonObject], value["records"])
+            ):
+                return {**value, "notice": "x" * request.max_chars}
+            return value
+
+        for count, sanitizer, last in (
+            (7, None, "choice"),
+            (7, expand_choice, "check_06"),
+            (8, expand_choice, "batch_0"),
+        ):
+            with self.subTest(last=last):
+                reply = (
+                    self._service(sanitizer=sanitizer)
+                    .recall_context(replace(request, max_items=count))
+                    .payload
+                )
+                ids = [row["record_id"] for row in cast(list[JsonObject], reply["records"])]
+                self.assertEqual([f"check_{i:02}" for i in range(count - 1)] + [last], ids)
+                self.assertLessEqual(len(json.dumps(reply)), request.max_chars)
 
     def test_subscription_context_can_request_the_existing_read_only_plan_token(self) -> None:
         """This fails if the explicit plan option disappears or changes context records."""

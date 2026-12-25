@@ -33,6 +33,9 @@ in the maintainers' private archive and are kept as historical references.
 - Find distinct decisions and open work among repeated updates in scoped
   search. Look up a verified nickname, favor current or historical evidence,
   and continue a page. Check indexed hits against the underlying records.
+- Show older accepted decisions and their reasons in a crowded summary
+  scoped to a single subject. Up to three successful checks specific to
+  that subject can move out of the summary and remain available in search.
 
 - Preview, postpone, cancel, or undo one pending instruction or reported
   plan on a v4 graph. Keep earlier evidence, independent expiry dates,

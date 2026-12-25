@@ -610,7 +610,7 @@ def current_record_predicate(selector: Selector) -> tuple[str, list[SqlParameter
 
 
 def folded_observation_clause(selector: Selector) -> tuple[str, list[SqlParameter]]:
-    """SQL that is true when a claim visible in this scope cites record ``r``.
+    """SQL that is true when an effective claim visible here cites record ``r``.
 
     Only an effective non-sensitive claim on a visible surface folds a note, and
     only for a subscription that can read that claim.  A task that cannot see
@@ -663,8 +663,8 @@ def context_pack(
     max_chars = max(1_000, min(int(max_chars), dependencies.max_context_chars))
     predicate, parameters = current_record_predicate(selector)
     folded, folded_parameters = folded_observation_clause(selector)
-    # A note already folded into a visible claim is represented by that claim;
-    # search and the claim's own references still reach the note itself.
+    # A visible, effective claim can stand in for a folded note in this list.
+    # Search and the claim's own references still reach the note itself.
     rows = connection.execute(
         f"""
         SELECT r.record_id,r.collection,r.current_revision,r.last_watermark,

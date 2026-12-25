@@ -267,7 +267,7 @@ A record that something happened. Tedd uses the word for five things:
 ### Recall
 
 - **In plain words:** looking up what Tedd already knows for the current task.
-- **Exactly:** the `recall_context`<!-- mcp:graph --> tool, or the `recall` command, returns a size-limited set of records chosen by the task's [subscription](#subscription): the [fact sheet](#fact-sheet) and [waiting summary](#waiting-summary) first, then recent records.
+- **Exactly:** use `recall_context`<!-- mcp:graph --> or the `context` command with the task's exact [subscription](#subscription). The [fact sheet](#fact-sheet) and [waiting summary](#waiting-summary) get space before recent records. A truncated view of one subject can show earlier accepted decisions in place of up to three successful checks. The CLI `recall` command searches globally and requires separate authority.
 - **Also called:** context, recent context, context pack.
 - **Not the same as:** [search](#search), which finds older records by their words.
 - **More:** [recall workflow](../../obsidian-knowledge-graph/references/recall.md#recall-workflow).
@@ -282,27 +282,27 @@ A record that something happened. Tedd uses the word for five things:
 ### Fact sheet
 
 - **In plain words:** the short list of current facts Tedd shows when a task starts.
-- **Exactly:** the current claims in the task's approved scope, each with the date of its latest evidence. It is read before recent records and takes at most a quarter of the space requested.
+- **Exactly:** effective claims in scope, with their dates and conflict flags. Each shows the latest confirming evidence time when available and otherwise the assertion time. The sheet gets space before recent records, up to 2,400 characters or a quarter of the requested budget, whichever is smaller.
 - **Also called:** current-claims sheet, current claims, `current_state`.
 - **More:** [current claims](../../obsidian-knowledge-graph/references/recall.md#current-claims).
 
 ### Waiting summary
 
 - **In plain words:** a count of what still needs attention in a project.
-- **Exactly:** exact counts of unfinished commitments, undecided decisions and notes that no visible fact cites. The `review-queue` command lists the records behind the counts. Both only read.
+- **Exactly:** counts of accepted open work, undecided proposals and unfolded notes in scope. The read-only `review-queue` command also shows candidates for review. An overdue count can be positive even when reminder details do not fit in context.
 - **Also called:** waiting counts, waiting work.
 - **More:** [waiting work](../../obsidian-knowledge-graph/references/recall.md#waiting-work).
 
 ### Overdue review
 
-- **In plain words:** a reminder, at the start of a task, of commitments whose check date has passed.
-- **Exactly:** Tedd lists commitments with the overdue ones first, then proposals with the oldest first, inside the task's existing scope.
+- **In plain words:** a reminder to check on accepted work.
+- **Exactly:** automatic reminders cover accepted open work past its checkpoint or, without a checkpoint, first observed more than 30 days ago. A checkpoint sets a time to review the work. It need not be a deadline.
 - **More:** [review overdue items](../../obsidian-knowledge-graph/references/recall.md#review-overdue-items).
 
 ### Fold
 
 - **In plain words:** turn many dated notes into a few current facts.
-- **Exactly:** Tedd drafts facts that each cite the notes they rest on and shows you one batch at a time. After you approve, the facts appear on the fact sheet and the cited notes leave the recent-records list. The notes themselves are unchanged and remain searchable. A note that is uncertain, or that no fact fully states, stays unfolded.
+- **Exactly:** each drafted fact cites its notes. After approval, a cited note leaves recent context only while the task can read an effective fact that cites it. A preference also requires an approved subject. The fact sheet has a size limit. The note stays searchable in scope.
 - **More:** [fold notes into claims](../../obsidian-knowledge-graph/references/capture-and-correction.md#fold-notes-into-claims).
 
 ### Change inbox
