@@ -20,6 +20,7 @@ from typing import Protocol, TypedDict, cast
 from tedd_knowledge_graph import v4_projection
 from tedd_knowledge_graph.v4_claim_dates import CONFIRMING_TIERS
 from tedd_knowledge_graph.v4_cli_contracts import InitializeRequest
+from tedd_knowledge_graph.v4_transactions import RedactionGuard
 
 
 class ProducerArguments(TypedDict):
@@ -711,6 +712,7 @@ def redact_v4(
     args: argparse.Namespace,
     *,
     dependencies: MutationDependencies,
+    retire: Callable[[v4_projection.ProjectionStore], None] | None = None,
 ) -> dict[str, object]:
     """Redact one record and its dependents and record it as one journal mutation.
 
@@ -840,6 +842,10 @@ def redact_v4(
             if store.watermark != watermark:
                 raise dependencies.concurrency_conflict("Graph changed during redaction review")
 
+        guard: Callable[[], None] = ensure_unchanged
+        if retire is not None:
+            guard = RedactionGuard(ensure_unchanged, lambda: retire(projection_store))
+
         applied = store.apply_changes(
             changes,
             fingerprint=fingerprint,
@@ -855,7 +861,7 @@ def redact_v4(
             expected_revisions=expected_revisions,
             idempotency_key=f"redact:{record_id}:{fingerprint}",
             redaction_count=len(changes) - len(held),
-            preflight=ensure_unchanged,
+            preflight=guard,
         )
         return {"status": "updated", "result": result, **applied}
 

@@ -271,6 +271,22 @@ class PreparedMutation:
     captured_at: str
 
 
+@dataclass(frozen=True)
+class RedactionGuard:
+    """Keep both checks on one call through the existing preflight interface.
+
+    Check the reviewed watermark before applying changes. Retire managed
+    pages only after a real mutation has prepared its final pending state.
+    Neither callback is serialized into the request or journal.
+    """
+
+    check_watermark: Callable[[], None]
+    retire_pages: Callable[[], None]
+
+    def __call__(self) -> None:
+        self.check_watermark()
+
+
 def apply_changes(
     connection: sqlite3.Connection,
     request: MutationRequest,
@@ -352,6 +368,10 @@ def apply_changes(
             state=state,
             dependencies=dependencies,
         )
+        # Inspect the exact pending state, including the journal watermark. A
+        # failed retirement must roll back the graph, never publish new pages.
+        if isinstance(preflight, RedactionGuard):
+            preflight.retire_pages()
         connection.commit()
         transaction_started = False
     except sqlite3.IntegrityError as error:
@@ -1042,4 +1062,4 @@ def _publish_mutation_journal(
     return mutation_id, entry_hash
 
 
-__all__ = ["TransactionDependencies", "apply_changes", "normalize_request"]
+__all__ = ["RedactionGuard", "TransactionDependencies", "apply_changes", "normalize_request"]

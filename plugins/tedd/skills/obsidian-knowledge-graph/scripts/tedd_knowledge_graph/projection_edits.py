@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
+import json
 import os
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,6 +16,52 @@ from . import source_files
 # the root, where other, human-authored directories are allowed.
 PENDING = ".tedd-pending-page"
 INCOMPLETE = "projection_incomplete"
+WITHDRAWING = "withdrawal_pending"
+
+
+@dataclass
+class PreparedWithdrawal:
+    """A single-use publication which can only run under the original lock."""
+
+    state: Mapping[str, object] | None = None
+    publish: Callable[[], dict[str, object]] | None = None
+
+
+@dataclass(frozen=True)
+class LockedStore:
+    """Identity read after taking the vault lock, with the last committed revision."""
+
+    store_id: str
+    generation: int
+    committed: int
+    withdrawal: PreparedWithdrawal | None
+
+    def pending(
+        self, key: str, root_id: str, mode: str, expected: dict[str, str], minimum: int
+    ) -> dict[str, object]:
+        """Sign retry baselines separately from any claim that files were published."""
+        data: dict[str, object] = {
+            "status": WITHDRAWING,
+            "root_id": root_id,
+            "mode": mode,
+            "store_id": self.store_id,
+            "generation": self.generation,
+            "minimum_revision": minimum,
+            "expected_hashes": expected,
+        }
+        payload = json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
+        data["signature"] = hmac.digest(key.encode(), payload, "sha256").hex()
+        return data
+
+
+class EditedPage(ValueError):
+    """Only the local path digest can be shared outside the vault."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(
+            "Edited page needs review. Save and move it outside the managed folders "
+            f"before retrying. Relative path SHA-256: {path_hash(name)}"
+        )
 
 
 def preserved_files(manifest: dict[str, object], hashes: dict[str, str], schema: str) -> list[str]:

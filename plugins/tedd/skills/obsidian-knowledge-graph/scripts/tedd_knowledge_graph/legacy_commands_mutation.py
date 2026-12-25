@@ -51,24 +51,22 @@ def v4_mutation_response(
 ) -> CommandResponse:
     """Run ``redact`` or ``resolve-loop`` on a version-4 store and build the response.
 
-    ``redact`` calls ``bindings.redact``; any other command calls
-    ``bindings.resolve_loop``. With ``--project`` the store is then projected into
-    the configured vault. Last, the store is opened read-only and validated with
-    ``full=False``.
+    Redaction coordinates its own optional retirement and projection. Loop
+    resolution can request a refresh after its mutation. Both validate the
+    store read-only with ``full=False``.
 
     Returns:
         The binding's result plus ``validation`` and ``projection`` (``None``
-        without ``--project``). The exit code is 1 when that validation reports the
-        store invalid.
+        without ``--project``). The exit code is 1 for invalid storage or a
+        committed redaction with outstanding edits.
     """
     if args.command == "redact":
-        result = bindings.redact(store_path, args)
+        result = bindings.redact(store_path, args, config)
     else:
         result = bindings.resolve_loop(store_path, args)
-    projection = None
-    if getattr(args, "project", False):
+    if args.command != "redact" and getattr(args, "project", False):
         vault, root_name = dependencies.resolve_projection(args, config)
-        projection = bindings.project(
+        result["projection"] = bindings.project(
             store_path,
             vault=vault,
             root_name=root_name,
@@ -79,13 +77,10 @@ def v4_mutation_response(
         )
     with bindings.open_store(store_path, readonly=True) as current_store:
         validation = current_store.validate(full=False)
+    complete = validation["valid"] and result.get("projection_status") != "incomplete"
     return CommandResponse(
-        {
-            **result,
-            "validation": validation,
-            "projection": projection,
-        },
-        exit_code=0 if validation["valid"] else 1,
+        {"projection": None, **result, "validation": validation},
+        exit_code=0 if complete else 1,
         ensure_ascii=False,
     )
 

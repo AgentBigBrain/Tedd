@@ -11,10 +11,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import sqlite3
 import stat
 import tempfile
 import uuid
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Protocol, cast
 
@@ -27,6 +29,8 @@ from platform_support import mode_has_any, owner_is_current_user, set_private_fd
 from tedd_knowledge_graph import v4_lifecycle as _v4_lifecycle
 from tedd_knowledge_graph import v4_migrations as _v4_migrations
 from tedd_knowledge_graph import v4_projection as _v4_projection
+from tedd_knowledge_graph.legacy_projection import LegacyProjectionService
+from tedd_knowledge_graph.projection_edits import EditedPage, PreparedWithdrawal
 from tedd_knowledge_graph.v4_cli_contracts import InitializeRequest
 
 UPGRADE_TRANSFORM_VERSION = "v3-to-v4.sqlite-wal.3"
@@ -101,22 +105,11 @@ class _LegacyPolicy(Protocol):
         """Return an empty legacy graph with its initial collections and journal metadata."""
         ...
 
-    def project_graph(
-        self,
-        graph: dict[str, object],
-        vault: Path,
-        root_name: str,
-        mode: str,
-        manifest_key: str,
-        root_id: str | None = None,
-        graph_sha256: str | None = None,
-        timeout_seconds: float = 30.0,
-        force_current_digest: str | None = None,
-        canonical_store_schema_version: str | None = None,
-        projection_payload_schema_version: str | None = None,
-    ) -> dict[str, object]:
-        """Validate the legacy projection payload and publish owned files under the vault lock."""
-        ...
+    def _legacy_projection_service(self) -> LegacyProjectionService: ...
+
+    def resolve_projection(
+        self, args: argparse.Namespace, config: dict[str, object]
+    ) -> tuple[Path, str]: ...
 
     def producer_from_args(self, args: argparse.Namespace) -> dict[str, str]:
         """Extract normalized producer and task identifiers from the command arguments."""
@@ -488,7 +481,9 @@ def _projection_dependencies() -> _v4_projection.ProjectionDependencies:
         blank_graph=legacy.blank_graph,
         validate_graph=cast(Callable[[Mapping[str, object]], object], legacy.validate_graph),
         stable_hash=legacy.stable_hash,
-        project_graph=cast(_v4_projection.ProjectGraph, legacy.project_graph),
+        project_graph=cast(
+            _v4_projection.ProjectGraph, legacy._legacy_projection_service()._project_graph_locked
+        ),
         canonical_schema_version=storage.SCHEMA_VERSION,
         projection_schema_version=legacy.GRAPH_SCHEMA_VERSION,
     )
@@ -541,10 +536,8 @@ def project_v4(
 ) -> dict[str, object]:
     """Project the bounded current state of the store at ``store_path`` into a vault.
 
-    Opens the store read-only for the duration of the call and forwards to
-    ``v4_projection.project_v4`` with policy resolved at call time. The vault is
-    written by the legacy ``project_graph`` callback. In ``review_safe`` mode the
-    URIs of archived sources are masked before the graph is handed over.
+    Acquire the vault lock before selecting records so a delayed writer cannot
+    publish a pre-withdrawal snapshot. Mask archived URIs in review-safe mode.
 
     Returns:
         The legacy projection result plus ``hot_set`` (how the records were
@@ -552,18 +545,19 @@ def project_v4(
         before any masking).
     """
     storage = _storage_module()
-    with cast(
-        _v4_lifecycle.LifecycleStore,
-        storage.open_store(store_path, readonly=True),
-    ) as store:
-        return _v4_projection.project_v4(
+    service = _legacy_module()._legacy_projection_service()
+    service.ensure_projection_target(vault, root_name)
+    with (
+        service.projection_lock(vault, root_name, timeout_seconds),
+        cast(_v4_lifecycle.LifecycleStore, storage.open_store(store_path, readonly=True)) as store,
+    ):
+        return _v4_projection.project_locked(
             cast(_v4_projection.ProjectionStore, store),
             vault=vault,
             root_name=root_name,
             mode=mode,
             manifest_key=manifest_key,
             root_id=root_id,
-            timeout_seconds=timeout_seconds,
             force_current_digest=force_current_digest,
             dependencies=_projection_dependencies(),
         )
@@ -717,11 +711,100 @@ def redact_v4(store_path: Path, args: argparse.Namespace) -> dict[str, object]:
     return _v4_lifecycle.redact_v4(store_path, args, dependencies=_mutation_dependencies())
 
 
+def _publish_withdrawal_locked(store_path: Path, prepared: PreparedWithdrawal) -> dict[str, object]:
+    """Consume a one-shot plan only if the pending graph actually committed unchanged."""
+    publish, prepared.publish = prepared.publish, None
+    with cast(
+        _v4_lifecycle.LifecycleStore, _storage_module().open_store(store_path, readonly=True)
+    ) as current:
+        if publish is None or current.state() != prepared.state:
+            raise ValueError("Graph changed after withdrawal")
+    return publish()
+
+
+def redact_command_v4(
+    store_path: Path, args: argparse.Namespace, config: dict[str, object]
+) -> dict[str, object]:
+    """Coordinate an explicitly requested projection with a v4 redaction."""
+    if not args.project:
+        return {**redact_v4(store_path, args), "projection_status": "not_requested"}
+
+    legacy = _legacy_module()
+    vault, root = legacy.resolve_projection(args, config)
+    key = legacy.normalize_space(config.get("projection_manifest_key"))
+    root_id = legacy.normalize_space(config.get("projection_root_id")) or None
+    service = legacy._legacy_projection_service()
+    dependencies = _mutation_dependencies()
+    prepared = PreparedWithdrawal()
+    with ExitStack() as locks:
+
+        def retire(store: _v4_projection.ProjectionStore) -> None:
+            # Same order as saved-source publication: SQLite writer, then vault.
+            # Keep the latter through commit and publication, or through rollback.
+            try:
+                service.ensure_projection_target(vault, root)
+                locks.enter_context(service.projection_lock(vault, root, args.lock_timeout))
+                _v4_projection.project_locked(
+                    store,
+                    vault=vault,
+                    root_name=root,
+                    mode=args.mode,
+                    manifest_key=key,
+                    root_id=root_id,
+                    force_current_digest=None,
+                    withdrawal=prepared,
+                    dependencies=dependencies.projection_dependencies,
+                )
+            except EditedPage as exc:
+                raise ValueError(f"Redaction not committed. {exc}") from exc
+            except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+                raise ValueError(
+                    "Redaction not committed. Check the private inventory and permissions, "
+                    "then retry the authorized withdrawal."
+                ) from exc
+
+        result = _v4_lifecycle.redact_v4(store_path, args, dependencies=dependencies, retire=retire)
+
+        try:
+            if prepared.state is not None:
+                projection = _publish_withdrawal_locked(store_path, prepared)
+            else:
+                # No new mutation ran. There is no held lock or plan to reuse.
+                projection = project_v4(
+                    store_path,
+                    vault=vault,
+                    root_name=root,
+                    mode=args.mode,
+                    manifest_key=key,
+                    root_id=root_id,
+                    timeout_seconds=args.lock_timeout,
+                )
+            if projection["status"] == "projection_incomplete":
+                return {
+                    **result,
+                    "projection": projection,
+                    "projection_status": "incomplete",
+                    "recovery_hint": (
+                        "Redaction committed or already applied. Review preserved edits locally "
+                        "and retry project only. Old text may remain in those pages."
+                    ),
+                }
+            if projection["status"] != "projected":
+                raise ValueError("Projection was skipped")
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            raise ValueError(
+                "Redaction committed or already applied. Managed refresh unconfirmed. "
+                "Run project again. Do not repeat the redaction."
+            ) from exc
+        return {**result, "projection": projection, "projection_status": "projected"}
+
+
 __all__ = [
     "MAX_PROJECTION_RECORDS",
     "MAX_PROJECTION_ROOT_RECORDS",
     "migration_recovery_source",
     "project_v4",
+    "redact_command_v4",
     "redact_v4",
     "resolve_loop_v4",
     "sanitize_review_safe_value",

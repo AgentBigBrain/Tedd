@@ -52,6 +52,8 @@ includes a [complete packet](../plugins/tedd/skills/obsidian-knowledge-graph/ref
 and explains how [preference claims](../plugins/tedd/skills/obsidian-knowledge-graph/references/capture-schema.md#preferences)
 from assistant reports are handled. See [corrections and forgetting](../plugins/tedd/skills/obsidian-knowledge-graph/references/capture-and-correction.md#corrections-and-forgetting)
 for how withdrawing a note affects saved summaries and pending suggestions.
+The [managed-page withdrawal guide](../plugins/tedd/skills/obsidian-knowledge-graph/references/projection.md#withdrawal)
+explains file permissions, local edits and recovery after interruption.
 The [coordination protocol](../plugins/tedd/skills/obsidian-knowledge-graph/references/multi-agent-protocol.md#inbox-delivery-and-acknowledgement)
 explains how to read a scoped inbox, recognize a pending acknowledgement, and confirm a reconciled delivery privately. The
 [source procedure](../plugins/tedd/skills/tedd/references/source-backed-memory.md)

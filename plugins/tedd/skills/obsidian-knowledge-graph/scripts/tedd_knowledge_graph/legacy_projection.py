@@ -945,6 +945,7 @@ class LegacyProjectionService:
         mode: str,
         manifest_key: str,
         context: _ProjectionContext,
+        locked_store: projection_edits.LockedStore | None = None,
     ) -> _PriorProjection:
         """Load and authenticate the manifest of the previous projection, if there is one.
 
@@ -967,6 +968,32 @@ class LegacyProjectionService:
         prior_manifest = self.dependencies.load_projection_manifest(context.manifest_path)
         if prior_manifest is None:
             return _PriorProjection([], None)
+        if prior_manifest.get("status") == projection_edits.WITHDRAWING:
+            # Never recover from a preselected graph. The withdrawal may have
+            # committed, rolled back, or been followed by another mutation.
+            minimum = prior_manifest.get("minimum_revision")
+            expected = prior_manifest.get("expected_hashes")
+            signature = prior_manifest.get("signature")
+            if (
+                locked_store is None
+                or context.force_digest
+                or type(minimum) is not int
+                or not 0 <= minimum <= locked_store.committed
+                or not isinstance(signature, str)
+                or not signature.isascii()
+                or not isinstance(expected, dict)
+                or len(expected) > self.dependencies.max_projection_files
+                or not all(isinstance(x, str) and isinstance(y, str) for x, y in expected.items())
+            ):
+                raise ValueError("Pending withdrawal requires a fresh authorized projection")
+            hashes = cast(dict[str, str], expected)
+            signed = locked_store.pending(manifest_key, context.root_id, mode, hashes, minimum)
+            if (
+                not hmac.compare_digest(signature, str(signed["signature"]))
+                or signed != prior_manifest
+            ):
+                raise ValueError("Pending withdrawal authentication failed")
+            return _PriorProjection(list(hashes), None, hashes, mode)
         prior_files_raw = prior_manifest.get("generated_files", [])
         if not isinstance(prior_files_raw, list) or not all(
             isinstance(item, str) for item in prior_files_raw
@@ -1027,14 +1054,27 @@ class LegacyProjectionService:
             projection_payload_schema_version=prior_projection_schema,
             preserved_edit_files=held,
         )
-        if not isinstance(prior_signature, str) or not hmac.compare_digest(
-            prior_signature, expected_signature
+        if (
+            not isinstance(prior_signature, str)
+            or not prior_signature.isascii()
+            or not hmac.compare_digest(prior_signature, expected_signature)
         ):
             raise ValueError(
                 "Projection manifest authentication failed; no files were deleted. "
                 "Inspect the projection root before rebuilding."
             )
         prior_watermark = prior_manifest.get("graph_watermark", -1)
+        if (
+            locked_store
+            and locked_store.withdrawal is not None
+            and (
+                prior_schema_version != self.dependencies.projection_format_version
+                or prior_store_schema != context.canonical_store_schema_version
+                or not isinstance(prior_watermark, int)
+                or not 0 <= prior_watermark <= locked_store.committed
+            )
+        ):
+            raise ValueError("Withdrawal requires a current signed store inventory")
         if isinstance(
             prior_watermark, int
         ) and prior_watermark > self.dependencies.committed_watermark(graph):
@@ -1293,6 +1333,57 @@ class LegacyProjectionService:
             preserved.add(name)
         return guarded, preserved
 
+    def _retire_pages(
+        self,
+        context: _ProjectionContext,
+        key: str,
+        pages: Mapping[str, CheckedPage],
+        held: set[str],
+        expected: dict[str, str],
+        original: CheckedPage | None,
+        pending: JsonObject,
+    ) -> tuple[set[str], bytes]:
+        """Retire changed files before commit, without publishing replacement pages."""
+        content = json.dumps(pending, sort_keys=True) + "\n"
+        encoded = content.encode()
+        if len(encoded) > self.dependencies.max_manifest_bytes:
+            raise ValueError("Pending withdrawal inventory exceeds the size limit")
+
+        retained = set()
+        for name, checked in pages.items():
+            if name in held or checked.digest == expected.get(name):
+                retained.add(name)
+                continue
+            path = self.dependencies.safe_projection_path(context.root, name)
+            data = source_files.read_bytes(path, checked.size)
+            if hashlib.sha256(data).hexdigest() != checked.digest:
+                raise projection_edits.EditedPage(name)
+            if not projection_edits.mutate_page(path, checked.identity, data, None):
+                raise ValueError("Managed page changed during retirement")
+
+        # The old manifest itself can contain withdrawn names. Replace it last
+        # so an interruption before this point leaves the old graph recoverable.
+        path = context.manifest_path
+        if original is None:
+            source_files.write_bytes(path, encoded)
+        else:
+            if projection_edits.inspect_page(path) != original:
+                raise ValueError("Inventory changed during retirement")
+            self.dependencies.atomic_write(path, content, mode=0o600)
+        if (
+            self._scan_owned_files(context.root, [], key, context.root_id) != retained
+            or any(
+                projection_edits.inspect_page(
+                    self.dependencies.safe_projection_path(context.root, name)
+                )
+                != pages[name]
+                for name in retained
+            )
+            or source_files.read_bytes(path, len(encoded)) != encoded
+        ):
+            raise ValueError("Projection changed during retirement")
+        return retained, encoded
+
     def _publish_projection(
         self,
         context: _ProjectionContext,
@@ -1504,6 +1595,7 @@ class LegacyProjectionService:
         *,
         binaries: Mapping[str, bytes] | None = None,
         recovery: PreviewRecovery | None = None,
+        locked_store: projection_edits.LockedStore | None = None,
     ) -> JsonObject:
         """Run one projection; the projection lock is not taken here.
 
@@ -1531,7 +1623,11 @@ class LegacyProjectionService:
             canonical_store_schema_version,
             projection_payload_schema_version,
         )
-        prior = self._authenticate_prior_manifest(graph, mode, manifest_key, context)
+        retiring = locked_store is not None and locked_store.withdrawal is not None
+        original = None
+        if retiring and os.path.lexists(context.manifest_path):
+            original = projection_edits.inspect_page(context.manifest_path)
+        prior = self._authenticate_prior_manifest(graph, mode, manifest_key, context, locked_store)
         if prior.stale_result is not None:
             return prior.stale_result
         notes = self._prepare_projection_notes(graph, root_name, mode, context.root)
@@ -1554,36 +1650,72 @@ class LegacyProjectionService:
         if held:
             hashes = hashes | {name: prior.content_hashes[name] for name in held}
         manifest = self._manifest_content(graph, mode, manifest_key, context, hashes, held)
+
+        def publish(remaining: set[str], pages: Mapping[str, CheckedPage]) -> JsonObject:
+            """Publish only after checking the remaining files under the same lock.
+
+            Report holds independently of the selected graph revision. A failed
+            identity check or write leaves the previous inventory for recovery.
+            """
+            counts = self._publish_projection(
+                context, remaining, plan, manifest_key, manifest, pages, preserved, recovery
+            )
+            result: JsonObject = {
+                "root": str(context.root),
+                "mode": mode,
+                "status": "projected",
+                "graph_watermark": self.dependencies.committed_watermark(graph),
+                "generated_files": len(hashes),
+                "written_files": counts.written,
+                "unchanged_files": counts.unchanged,
+                "deleted_files": counts.deleted,
+                "canonical_store_schema_version": context.canonical_store_schema_version,
+                "projection_payload_schema_version": context.projection_payload_schema_version,
+            }
+            if held:
+                del result["root"]
+                result["status"] = projection_edits.INCOMPLETE
+                result["publication_complete"] = False
+                result["preserved_edit_path_hashes"] = sorted(
+                    projection_edits.path_hash(name) for name in held
+                )
+                result["recovery_hint"] = (
+                    "Edited pages may still show old or private content. In the private projection "
+                    f"root, inspect preserved_edit_files in {self.dependencies.projection_manifest}. "
+                    "Save and move the edited files outside managed areas, then run project again. "
+                    "Do not repeat a capture."
+                )
+            return result
+
         self._check_claim_window(graph)
-        counts = self._publish_projection(
-            context, owned_files, plan, manifest_key, manifest, guarded, preserved, recovery
-        )
-        result: JsonObject = {
-            "root": str(context.root),
-            "mode": mode,
-            "status": "projected",
-            "graph_watermark": self.dependencies.committed_watermark(graph),
-            "generated_files": len(hashes),
-            "written_files": counts.written,
-            "unchanged_files": counts.unchanged,
-            "deleted_files": counts.deleted,
-            "canonical_store_schema_version": context.canonical_store_schema_version,
-            "projection_payload_schema_version": context.projection_payload_schema_version,
-        }
-        if held:
-            del result["root"]
-            result["status"] = projection_edits.INCOMPLETE
-            result["publication_complete"] = False
-            result["preserved_edit_path_hashes"] = sorted(
-                projection_edits.path_hash(name) for name in held
+        if locked_store is not None and locked_store.withdrawal is not None:
+            if preserved is None or not owned_files.issubset(prior.content_hashes):
+                raise ValueError("An ordinary signed inventory is required before withdrawal")
+            for name in held:
+                if prior.content_hashes[name] != plan.desired_hashes.get(name):
+                    raise projection_edits.EditedPage(name)
+            pending = locked_store.pending(
+                manifest_key, context.root_id, mode, hashes, locked_store.committed
             )
-            result["recovery_hint"] = (
-                "Edited pages may still show old or private content. In the private projection "
-                f"root, inspect preserved_edit_files in {self.dependencies.projection_manifest}. "
-                "Save and move the edited files outside managed areas, then run project again. "
-                "Do not repeat a capture."
+            retained, receipt = self._retire_pages(
+                context, manifest_key, guarded, preserved, hashes, original, pending
             )
-        return result
+            retired = len(guarded) - len(retained)
+            retained_pages = {name: guarded[name] for name in retained}
+
+            def finish_withdrawal() -> JsonObject:
+                if (
+                    source_files.read_bytes(context.manifest_path, len(receipt)) != receipt
+                    or self._scan_owned_files(context.root, [], manifest_key, context.root_id)
+                    != retained
+                ):
+                    raise ValueError("Inventory changed after withdrawal")
+                self._check_claim_window(graph)
+                return {**publish(retained, retained_pages), "retired_files": retired}
+
+            locked_store.withdrawal.publish = finish_withdrawal
+            return {"status": projection_edits.WITHDRAWING, "publication_complete": False}
+        return publish(owned_files, guarded)
 
     def project_graph(
         self,

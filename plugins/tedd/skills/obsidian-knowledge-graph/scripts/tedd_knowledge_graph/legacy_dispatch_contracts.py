@@ -326,7 +326,7 @@ class V4Bindings:
     capture: CaptureHandler
     sanitize_review_safe: ReviewSanitizer
     project: V4Project
-    redact: V4Mutation
+    redact: Callable[[Path, argparse.Namespace, JSONMap], JSONMap]
     resolve_loop: V4Mutation
     open_store: V4OpenStore
 
