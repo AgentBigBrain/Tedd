@@ -7,13 +7,17 @@ Read the [graph skill](../SKILL.md) for the shared invariants. Run command examp
 ## Projection workflow
 
 Project after successful capture or correction when a vault is configured.
+The first example uses default discovery. For a custom graph, use the same
+absolute `--config` path as `doctor`, before `project`. Confirm the selected
+store and vault before updating files.
 
 For v4 dated claims, compare the dashboard interval to the current UTC time.
 Offer a refresh on the next authorized use if the next change has passed or
 the clock moved before the stated interval, even with the same watermark.
 Use one updated projector. Verify the signed digest and all generated files.
-An older projector may label a future value current. After rollback, verify
-dates against stored evidence before relying on a regenerated view.
+An older projector may label a future value current or overwrite a local
+edit. After rollback, keep refresh disabled on older builds. Verify dates
+against stored evidence and resume refresh only with a compatible writer.
 
 ```bash
 python3 -B scripts/knowledge_graph.py project --mode review_safe
@@ -186,13 +190,46 @@ were checked in a disposable Windows vault with Obsidian 1.13.7, its built-in da
 appearance and an approximately 1024 × 800 window. Other themes and hosts remain
 unverified; disable the snippet if it does not suit the local view.
 
-Projection materializes the bounded hot set and its forward-reference closure through a read-only SQLite connection; rendering and publication occur while that connection remains open, without a canonical write transaction. It takes its own projection lock and refuses to regress a manifest to an older watermark. The authenticated manifest records the canonical store schema, compatibility projection-payload schema, snapshot watermark, projection digest, mode, generated paths, and per-file hashes; an incremental run rewrites only changed generated notes and deletes only authenticated stale generated files. `canonical_store_schema_version` describes the live source of truth, while `projection_payload_schema_version` describes the bounded compatibility view passed to the renderer. This keeps a slow vault update from holding a canonical write transaction, misleading an operator about the canonical version, or blocking other agents' captures.
+## Refresh after an intentional restore
 
-An intentional canonical restore may legitimately have a lower watermark than the existing projection. Run the ordinary projection once; it safely returns `status: stale_projection_skipped` without changing files. Review and fully validate the restored canonical graph, then copy `projection_digest` from that skipped result. This digest covers the bounded projection payload and is not the SQLite file hash or a value returned by `doctor`. Bind the one-time regression to that exact payload:
+Ordinary refresh reads the selected graph records and their references through
+one read-only SQLite connection. It holds a projection lock during publication
+without keeping a graph write transaction open. [Combined withdrawal](#withdrawal)
+also holds the graph write lock while retiring affected files before commit.
+
+The signed inventory records the snapshot watermark, projection digest, mode,
+generated paths and file hashes. `canonical_store_schema_version` identifies the
+store format and `projection_payload_schema_version` the format passed to the
+renderer. Ordinary refresh skips older snapshots to protect newer files.
+
+Before **any** restored-graph refresh, check the current graph and the private
+inventory. Stop for a pending withdrawal or incomplete publication. Recover on
+the current graph using [Withdrawal](#withdrawal) or [Local edits](#local-edits)
+before reconsidering the restore. Never use an older graph to clear a hold.
+
+For an authorized restore to a lower watermark, keep the restored graph
+isolated until you have reconciled subsequent withdrawals and restrictions.
+Run `validate --full` on the restored graph and confirm the intended vault,
+root and disclosure mode. With permission to refresh, run only the ordinary
+command first.
 
 ```bash
-python3 -B scripts/knowledge_graph.py project --mode review_safe
-python3 -B scripts/knowledge_graph.py project --mode review_safe --force-current-digest "<projection_digest from the skipped result>"
+python3 -B scripts/knowledge_graph.py --config "<restored-config>" project --mode review_safe
 ```
 
-The projector rejects a mismatched digest; do not use this override for ordinary stale-work races.
+If the result says `projected`, verify the files and finish. Consider an
+override only if the command exited **0**, returned `status: stale_projection_skipped`
+and did **not** report `publication_complete: false`. A skipped result with
+held edits can include a digest even on exit 1. Resolve any hold on the current
+graph and reassess the restore from the beginning.
+
+Only for the reviewed, intentional rollback, copy `projection_digest` from
+that successful skip. It identifies the bounded payload, distinct from the
+database hash and the `doctor` result. Use it once with the same configuration.
+
+```bash
+python3 -B scripts/knowledge_graph.py --config "<restored-config>" project --mode review_safe --force-current-digest "<reviewed-payload-digest>"
+```
+
+A mismatched digest stops the operation. Verify the result and signed files.
+Never use this override to resolve competing refreshes.

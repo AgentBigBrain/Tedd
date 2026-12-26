@@ -99,7 +99,7 @@ time of recall. Check `claim_period` on recent records and search hits. An
 effective date alone cannot confirm that a planned event happened. Use
 [`review-queue`](references/recall.md#review-what-is-waiting) to list what waits
 on a person and [`fold-candidates`](references/recall.md#find-notes-to-fold) to
-list notes no claim cites. All three only read.
+list notes still unfolded for this task. All three only read.
 
 Use the ID and optional name beside each fact to check who it concerns.
 For a nickname learned later, use the [exact subject lookup](references/recall.md#on-demand-mcp-search)

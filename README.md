@@ -105,7 +105,10 @@ in Codex.
 
 Check that `codex plugin --help` lists `add`; if it does not, [update the CLI](https://learn.chatgpt.com/docs/codex/cli).
 
-The commands below select RC19. Check that its tag is available on the
+The commands below select RC19. The [RC20 candidate](CHANGELOG.md#120-rc20-2026-12-25)
+is pending publication. Check the [upgrade and rollback limits](docs/KNOWLEDGE_GRAPH_COMPATIBILITY.md#upgrading-from-rc19)
+before changing builds.
+Check that the RC19 tag is available on the
 [releases page](https://github.com/AgentBigBrain/Tedd/releases) before installing.
 
 ```bash
@@ -128,9 +131,11 @@ people, clients, sample records, a graph database, an Obsidian vault, or credent
 
 ### Update
 
-For an existing Git marketplace installation, replace its pin with the release
-you want to install. Record your current version first so you can return to it.
-The commands below update only Tedd's marketplace registration and package:
+Before changing a Git marketplace pin, record the installed version and
+[check the rollback limits](docs/KNOWLEDGE_GRAPH_COMPATIBILITY.md#upgrading-from-rc19).
+Stop older writers and automatic refreshes and verify a graph backup first.
+Check that the intended tag is published. The example keeps the RC19 pin and
+updates only Tedd's marketplace registration and package.
 
 ```bash
 codex plugin marketplace remove tedd
@@ -142,12 +147,15 @@ A marketplace refresh keeps its existing pin. After changing the tag, compare
 the installed package with the reviewed source. On Windows, [check each
 configured endpoint and hook](docs/WINDOWS_SETUP.md#verify-an-update) against
 its intended package. A separately pinned source endpoint can keep its own
-version.
+version and write to the graph through `bind_memory`<!-- mcp:source -->.
+Check that writer before resuming saves.
 
 Start a fresh Codex task in a connected project and retrieve a known record
 within its approved scope. If you use the graph endpoint, compare
 `graph.store_id` from its native `brain_status`<!-- mcp:graph --> call with the ID from `doctor`
-on the configured graph. For Claude Code, follow the [local marketplace update](docs/CLAUDE_CODE_SETUP.md#update-a-local-marketplace-installation).
+on the configured graph. For a custom graph, use the same absolute `--config`
+path before `doctor` and `validate --full`. For Claude Code, follow the
+[local marketplace update](docs/CLAUDE_CODE_SETUP.md#update-a-local-marketplace-installation).
 
 Package updates reuse your private profile and graph. An existing v3 graph has
 a [separate storage upgrade](docs/KNOWLEDGE_GRAPH_COMPATIBILITY.md#existing-v3-graphs).
@@ -305,7 +313,11 @@ The plugin ships three primary skills:
 The [architecture guide](docs/ARCHITECTURE.md) maps these responsibilities to the
 profile, graph, source archive, interfaces, and code.
 
-Memories have no automatic expiry. Tedd can record a correction while preserving earlier revisions, or use an explicit redirect when two identifiers refer to the same thing. Redaction and deletion require explicit action. Recency can affect retrieval rank, and facts that may have changed need checking again before use.
+Saved records stay in the graph until explicitly removed. A fact can stop
+applying while its history remains available. Corrections preserve earlier
+revisions. An explicit redirect can link two identifiers for the same thing.
+Recent records can rank higher in search. Check dates and competing evidence
+before using a fact that may have changed.
 
 ## Privacy and safety
 

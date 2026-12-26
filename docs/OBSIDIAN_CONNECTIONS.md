@@ -6,6 +6,12 @@ a person or project, follow its linked records, and inspect the evidence
 behind them. Changes to memory go through Tedd; editing these generated notes
 does not change the database.
 
+The [RC20 candidate](../CHANGELOG.md#120-rc20-2026-12-25) adds dated views and
+preserves local edits. Installation examples still select RC19. Check the
+projector version before refreshing. If a date boundary has passed, refresh
+with the compatible projector even if no one has changed the graph. Saved
+pages do not update as the clock advances.
+
 If an ordinary refresh reports `projection_incomplete`, it preserved local
 changes and refreshed the other pages. An edited page may still be readable
 even after its record was removed. Links from an older page can be stale.
@@ -130,11 +136,11 @@ and deployment notes, open `15 Releases` or follow a link from the entity's
 
 ## Use the tables as questions
 
-Each Base has one clickable wording column and up to four useful details.
-Its columns include Name, Kind, Context and
-State for people/projects; Statement or Recorded wording with About, date and
-Source for memories; and Owner, Next step, Check-in, Due or Outcome for
-commitments. Source describes how the record was saved; it does not establish truth.
+Each Base starts with a clickable entry. The dated v4 Claims table shows a
+statement with five details — About, Applies, Since, Until and Source. For
+people and projects, check Name, Kind, Context and State. For commitments,
+look for Owner, Next step, Check-in, Due or Outcome. Source describes how
+the record was saved and cannot establish truth on its own.
 Candidate authority and conflicts continue to say that they need checking.
 
 Two people can have the same displayed name and still remain separate linked

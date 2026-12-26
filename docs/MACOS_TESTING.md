@@ -138,8 +138,8 @@ the reviewed test bindings.
 
 ## Check selective saving and reminders
 
-Use a separately reviewed RC9.2 candidate, the synthetic graph, and approved
-test-project bindings. RC8 does not include the handoff commands or hooks.
+Use the selected build, the synthetic graph and approved test-project bindings.
+Check that the build includes the handoff commands and hooks introduced in RC9.2.
 Complete the scoped graph read before testing saving. The approved test profile
 and project binding must already exist in the selected process home; a test
 graph path alone does not isolate profile, binding, or receipt storage.
@@ -164,7 +164,7 @@ import sys
 plugin, config = (Path(value).resolve(strict=True) for value in sys.argv[1:])
 checker = plugin / "skills/tedd/scripts/tedd_handoff_hook.py"
 if not checker.is_file():
-    raise SystemExit("The selected installation is missing the RC9.2 checker.")
+    raise SystemExit("The selected installation is missing the handoff checker.")
 command = shlex.join([
     sys.executable, "-B", str(checker), "--host", "codex", "--config", str(config)
 ])

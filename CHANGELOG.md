@@ -7,37 +7,62 @@ for source and installation status; older entries retain their original test lim
 Tedd commit identifiers from before the public repository was created refer to records
 in the maintainers' private archive and are kept as historical references.
 
-## Unreleased
+## 1.2.0-rc.20: 2026-12-25
+
+This is the candidate preparation date. Publication is pending. The
+installation examples still select RC19.
+
+### Compatibility and recovery
+
+- The target remains Python 3.10 through 3.14 on Windows, macOS and Linux,
+  graph schema v4 and Obsidian projection format v4. Existing v4 graphs
+  and search indexes need no migration or rebuild. Upgrading v3 remains
+  a separate, reviewed operation.
+- [Check rollback limits](docs/KNOWLEDGE_GRAPH_COMPATIBILITY.md#upgrading-from-rc19).
+  RC19 can show a future value early. Keep older writers from refreshing
+  edited pages. A restored backup can contain withdrawn or restricted
+  information. Reconcile it in isolation before allowing access.
+- Source archives need no conversion. Keep a compatible endpoint for
+  embedded images in `tedd-ooxml:9` readings. RC18 can read the saved
+  text but cannot open those images. See [source rollback](docs/sources/setup.md#choose-the-build-and-preserve-a-rollback-path).
+- Private MemoryBench passed. Verified scoped CLI recall on an isolated frozen snapshot.
+- Backup/restore rehearsal passed. Restored disposable RC19 and candidate
+  backups to new paths. Verified the checkpoint and journal, validated
+  the graph in full and repeated scoped reads without a signing key.
+
+### Graph and Obsidian
 
 - With explicit Obsidian permission, v4 `redact --project` retires affected
   generated pages before committing a withdrawal. An affected owner edit
-  stops the withdrawal. Unrelated edits stay in place during refresh.
+  stops the withdrawal. Graph-only withdrawal leaves old files readable.
 - Withdraw saved summaries that relied on a redacted note. Keep separately
   confirmed facts and accepted work. Withhold uncertain summaries and related
   unconfirmed suggestions from current use while preserving their history.
 - Check which notes still need review once per queue. Shared notes count
   once overall and once for each named subject they concern.
-- Keep edited Obsidian pages in place when they need updating or removal,
-  refresh other pages and identify the held files in the private manifest.
-  The standalone project command exits with code 1 while edits remain.
+- Preserve edited Obsidian notes and Bases during ordinary refresh or
+  removal. Refresh other pages and identify held files in the private
+  manifest. The standalone `project` command exits with code 1 while
+  the projection is incomplete.
 - On Windows, wait briefly when another process is replacing the graph
   during file format detection. Report persistent access failures without
   retrying a save.
 - Fit more complete facts in short task summaries by stating shared date
   information once. Keep the dates and any exceptions beside each fact.
-- Use an exact name or nickname to find an authorized subject and their
-  earlier facts in `search_memory`<!-- mcp:graph -->. Shared names need
-  clarification. The stored index is unchanged.
+- Use an exact name or nickname in `search_memory`<!-- mcp:graph --> to find
+  a permitted subject. Add a fact key to find facts that still apply, even
+  those saved before the nickname. Shared names need clarification. The
+  stored index is unchanged.
 - Show permitted display names next to current facts when space remains
   after other evidence. Recheck a signed preview if a shown name changes.
 - Find distinct decisions and open work among repeated updates in scoped
   search. Look up a verified nickname, favor current or historical evidence,
   and continue a page. Check indexed hits against the underlying records.
-- Show older accepted decisions and their reasons in a crowded summary.
-  When the overdue count is positive but no overdue work is identified,
-  try to fit the first complete reminder. For a single subject, up to three
-  successful checks can give way in total, at most one for the reminder.
-  The checks remain available in scoped search.
+- Try to include older accepted decisions and their reasons in a crowded
+  summary. When the overdue count is positive but no overdue work is
+  identified, try to fit the first complete reminder. In eligible single-subject
+  views, up to three successful checks can give way in total, at most one
+  for the reminder. The checks remain available in scoped search.
 
 - Preview, postpone, cancel, or undo one pending instruction or reported
   plan on a v4 graph. Keep earlier evidence, independent expiry dates,
@@ -51,17 +76,15 @@ in the maintainers' private archive and are kept as historical references.
 - Show reported plans under **Awaiting confirmation** on v4 entity pages.
   Keep the proposed date separate from evidence of what happened.
 
-- Refresh the Obsidian dashboard, entity summaries, and Claims table when a
-  recorded interval changes. Prioritize effective statements in large graphs
-  and flag partial views and the next refresh date.
+- Refresh the Obsidian dashboard, entity summaries and Claims table when
+  a recorded interval changes. Saved pages need a refresh even when only
+  the clock advances. Large views prioritize effective statements and flag
+  omissions and the next change when known.
 
 - Show the recorded facts that apply when a task reads its context. Keep an
   earlier value until its replacement takes effect, preserve conflicts, and
   leave notes visible until their summary applies. Label claim intervals in
   recent records and search without rewriting saved history.
-
-- Preserve local edits to generated Obsidian notes and Bases during ordinary
-  refresh. Report unresolved edits and refuse to replace or delete disputed files.
 
 - Keep conflict warnings on disputed preference records in subscription
   context even when the preference summary is shortened or omitted.

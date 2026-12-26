@@ -241,10 +241,11 @@ entities is still linked automatically. Restating a current value with further
 or above, after the authority ceiling is applied. A weaker source is refused,
 including one that only restates a value that is already current.
 
-Citing an observation folds it into the claim: see
-[find notes to fold](recall.md#find-notes-to-fold). The observation, its source
-and its history are unchanged. A claim in quarantine folds nothing, including
-an observation linked automatically.
+A citation folds the observation for a task only while the task can read
+the claim and it applies. A preference also needs an approved subject.
+See [find notes to fold](recall.md#find-notes-to-fold). The observation,
+its source and its history are unchanged. A claim in quarantine folds
+nothing, including an observation linked automatically.
 The field enters the capture fingerprint only when a claim carries it.
 
 ### Starter slots
@@ -421,13 +422,17 @@ For a v4 graph, use a separate reviewed capture packet for one explicit
 postponement, cancellation, or undo. Restating an instruction can corroborate
 its existing date. Ask for the intended change when the evidence is unclear.
 Use the actual active subscription, target ID, and revision from that task.
+Both date examples below are illustrative. Replace `observed_at` with the
+actual statement time. It must be later than the supporting statements on
+file and no later than now. The change must still be pending at preview and
+apply. Use the exact new start and offset the user supplied.
 
 ```json
 {
   "source": {
     "kind": "chat",
     "role": "user",
-    "title": "Move the layout change to February",
+    "title": "Move the layout change to February 1, 2099 at midnight UTC",
     "observed_at": "2098-12-20T10:00:00Z",
     "source_tier": "explicit_user_statement"
   },
@@ -513,8 +518,9 @@ example, after confirming a disputed March change, the user might say
 }
 ```
 
-Substitute the actual IDs and revision. Review `schedule_change.gap` and
-`intervals` together before applying the signed plan.
+Substitute the actual IDs, revision and statement time. The illustrated
+`observed_at` is invalid while still in the future. Review `schedule_change.gap`
+and `intervals` together before applying the signed plan.
 
 - `from` is the pending start on file. `until` is the proposed start or the
   canceled interval's end, if any. `prior_ends` shows the exclusive cutoffs

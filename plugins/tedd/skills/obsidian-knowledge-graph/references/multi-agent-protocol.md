@@ -134,9 +134,14 @@ breaking ties. Check `truncated` before relying on it for recent activity.
 For one subject, alone or with only its own record ID, up to three successful
 checks can give way to [earlier decisions and a first overdue reminder](recall.md#read-the-context-summary).
 The reminder can use at most one of those slots, after the decisions.
-The response can also show [preferences, claims, waiting counts and overdue
-items](recall.md#stated-preferences). Review the inbox separately for changes
-since the last acknowledgement.
+In a compact display or script, read the structured response before
+shortening it. Check `waiting`, `overdue.items`, relevant scoped
+`preferences` and `current_state` alongside the history you need.
+Keep conflict warnings and each section's `truncated`, `omitted` and
+`reason` fields. A missing list can coexist with a positive count.
+Use [focused review](recall.md#review-overdue-items) in the same scope
+when details matter. Keep the usual reply limits. Review the inbox
+separately for changes since the last acknowledgement.
 
 Look up a specific receipt by stable ID within the approved scope. Use
 `history --id <record-id>` for historical revisions. Keep the binding

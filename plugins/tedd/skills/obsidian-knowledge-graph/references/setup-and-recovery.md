@@ -25,6 +25,13 @@ are approved. `--include-descendants` expands coverage only when explicitly
 previewed and approved. The default profile and binding file are
 `~/.codex/tedd/profile.json` and `~/.codex/tedd/project-bindings.json`.
 Use `--operator-id` if the existing profile has more than one operator.
+With a custom `CODEX_HOME`, pass its absolute path as `--host-home` on
+both Codex calls. A separate private profile needs its own `--profile` path.
+
+Claude and Codex using the same profile share the directory's binding. Reuse
+a matching binding. Replacement drops omitted selectors. Check all record and
+entity IDs, operator, `--include-preferences` and `--include-descendants` before
+apply. Verify scope from a fresh session in each connected host afterward.
 
 Codex writes its own configuration in a private temporary copy before apply.
 The final replacement preserves other settings and server arguments, but Codex
@@ -198,7 +205,10 @@ Native Windows uses `py -3` (or the configured Python) with the CLI until a
 native MCP launcher is qualified. MCP and adaptive routing are optional; neither
 makes subagents mandatory.
 
-Check the configured default store before initializing a graph:
+The next four commands use default discovery. For a nondefault graph, put
+`--config "<absolute-config-path>"` before each subcommand instead. Keep the
+same approved configuration throughout setup and recovery. Check the default
+store before initializing a graph.
 
 <!-- procedure: diagnose-store -->
 
@@ -251,26 +261,37 @@ Never guess a destructive target. Use a new or empty projection root for the fir
 
 ## Validation and recovery
 
-Run these read-only checks on the configured graph. `doctor` identifies the store, `validate` checks its records and index, and `index-status` reports the state of the recall index.
+Select the existing graph configuration by absolute path. An omitted
+`--config` can silently select a different, healthy graph. For these Bash
+examples, replace the sample path and keep `graph_config` set in the same
+shell. In PowerShell, use the approved absolute path after `--config`.
 
 ```bash
-python3 -B scripts/knowledge_graph.py doctor
-python3 -B scripts/knowledge_graph.py validate
-python3 -B scripts/knowledge_graph.py index-status
+graph_config="/absolute/private/path/config.json"
+python3 -B scripts/knowledge_graph.py --config "$graph_config" doctor
+python3 -B scripts/knowledge_graph.py --config "$graph_config" validate
+python3 -B scripts/knowledge_graph.py --config "$graph_config" index-status
 ```
+
+Check the store path and identity in `doctor`. Search checks the first and
+last eight records and up to three IDs across the interior of the rowid
+range. A missing or stale entry can go unnoticed. For an incomplete index
+warning or a missing known record, check the exact ID and run `validate --full`
+with the same configuration to compare every indexed document to the graph.
 
 If validation reports that the v4 full-text index is out of sync with current records, rebuild it once and validate again. `reindex` repopulates the entire derived index and reports `rebuilt` on success. For an empty search result on a healthy index, check the query and task scope first.
 
 ```bash
-python3 -B scripts/knowledge_graph.py reindex
-python3 -B scripts/knowledge_graph.py validate
+python3 -B scripts/knowledge_graph.py --config "$graph_config" reindex
+python3 -B scripts/knowledge_graph.py --config "$graph_config" validate
 ```
 
-Run the private, deterministic recall quality suite after changing FTS, recall
-ranking, scoping, review-safe sanitization, or the canonical read boundary. It
-uses the exact configured production CLI and never mutates the graph. Read and
-follow [references/memorybench.md](memorybench.md) before curating or
-changing cases; do not auto-accept the current ranked output as ground truth.
+Run the private deterministic suite after changes to FTS, recall ranking,
+scoping, review-safe sanitization or the canonical read boundary. Use only
+an authorized suite and its approved graph. The example below assumes the
+standard paths. Change all paths together for a different fixture. Follow
+[MemoryBench](memorybench.md) before curating or changing cases. Never
+accept current rankings as ground truth without independent review.
 
 ```bash
 python3 -B scripts/memorybench_knowledge_graph.py \
@@ -284,19 +305,48 @@ Fast validation checks SQLite integrity, foreign keys, current-revision pointers
 
 ### Back up a v4 graph
 
-Choose a new private destination for each backup.
+Confirm the intended graph before backing it up. Set `graph_config` to its
+existing absolute configuration path, including for a custom graph. Omitting
+`--config` can produce a valid backup of the wrong graph.
 
 ```bash
-python3 -B scripts/knowledge_graph.py backup --output /absolute/private/path/graph-YYYYMMDD.sqlite3
+graph_config="/absolute/private/path/config.json"
+python3 -B scripts/knowledge_graph.py --config "$graph_config" doctor
 ```
 
-Search checks the first and last eight records and up to three IDs spaced
-across the interior of the rowid range. A gap outside that sample or a
-stale document with the right ID can go unnoticed. If you see an incomplete
-index warning or a known record disappears from search, try its exact ID
-and run `validate --full` to compare all indexed documents with the graph.
+Check `store.path`, `graph.store_id` and `graph.generation` against the
+intended store. Stop on a mismatch or a failed check. Keep that configuration
+and choose a new private destination for each backup.
 
-`backup` uses SQLite's online backup API. Its manifest records the SQLite check and whether indexed documents match records. A copy with `index_documents` set to `mismatch` can still rescue data. Before relying on a restore, verify the digest, store identity, generation, watermark, and journal head, then validate an isolated copy. For index-only damage, run `reindex` on that copy, repeat full validation, and check known reads. Rebuilding the index cannot repair canonical records. Keep the resulting database and its matching manifest together. The manifest contains the digest, watermark, and journal head and marks the backup complete. Copying the main database alone can lose changes while WAL is active. Keep the pre-migration snapshot and recent daily and weekly backups within your retention budget. Periodically restore one to a new sandbox path. Account for older backups in a redaction report because they can still contain the redacted records.
+```bash
+python3 -B scripts/knowledge_graph.py --config "$graph_config" backup --output "/absolute/private/path/graph-YYYYMMDD.sqlite3"
+```
+
+Open the manifest named by `manifest_path`. Compare `source_path`, `store_id`
+and `generation` with the checked path, ID and generation. Check `backup_path`
+against the chosen destination. A successful exit alone cannot establish that
+you backed up the intended graph.
+
+`backup` uses SQLite's online backup API. Keep the backup and its matching
+manifest together. Copying a live database file alone can lose changes
+while WAL is active. The manifest marks a completed backup and reports
+SQLite and index checks. It leaves `canonical_validation` at `not_checked`
+and `restore_rehearsal` at `not_run`. The backup excludes the plan signing
+key. Restoring it grants no authority to write or reuse an old preview.
+For a later authorized change, generate and review a fresh preview.
+
+Verify `sha256` and `bytes` before restoring to a new, private sandbox path.
+Use the isolated restore's own `--config` for every check. Compare its store
+ID, generation, watermark and journal head with the manifest. Run
+`validate --full` and repeat known scoped reads there. A copy with
+`index_documents` set to `mismatch` can still rescue data. For index-only
+damage, run `reindex` on the isolated copy and repeat validation and reads.
+Rebuilding the index cannot repair canonical records.
+
+Keep the pre-migration snapshot and recent daily and weekly backups within
+your retention budget. Rehearse restoration periodically. Include backups
+in a redaction report. They can still contain withdrawn records or old
+access grants. Keep them isolated until later restrictions are accounted for.
 
 ### Upgrade a v3 graph
 

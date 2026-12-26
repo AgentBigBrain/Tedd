@@ -117,8 +117,8 @@ The rest of the documentation assumes these sixteen words.
 
 ### Fact
 
-- **In plain words:** something Tedd holds to be true right now, such as a site's hosting provider. It has one value at a time.
-- **Exactly:** a claim. Each claim sits in one slot, its [claim surface](#claim-surface). A new value replaces the current one and the old one stays in history. A claim's lifecycle says whether it is current, uncertain or replaced.
+- **In plain words:** a recorded statement, such as which provider hosts a site.
+- **Exactly:** a claim about a [claim surface](#claim-surface). Its lifecycle describes the saved record. Its dates say when it can apply, from the start up to but excluding the end. An earlier value can still apply until its replacement starts. If values overlap, check for a conflict before relying on either.
 - **Also called:** claim, current fact, remembered statement.
 - **Not the same as:** a [note](#note), which records what a source said and is not automatically current.
 - **Example:** "The client's main contact is Dana" is a fact. "Dana's email of 3 March said she is leaving" is a note.
@@ -184,7 +184,7 @@ The rest of the documentation assumes these sixteen words.
 ### Obsidian view
 
 - **In plain words:** linked notes and tables that Tedd writes so you can browse its memory in the Obsidian app.
-- **Exactly:** a projection: generated, sanitized Markdown written from the graph into an Obsidian vault. Editing it does not change the graph. It can be rebuilt from the graph at any time, and it is not a backup.
+- **Exactly:** a generated view of the graph. Editing the files does not change the graph. Refresh can preserve edits and leave pages out of date. A graph-only withdrawal leaves old pages and filenames readable. Check the [publication result](../../obsidian-knowledge-graph/references/projection.md#local-edits) before relying on the view. It is not a backup.
 - **Also called:** projection, Obsidian projection, generated notes.
 - **Not the same as:** the [knowledge graph](#knowledge-graph) it is generated from. The vault is the folder the view is written into.
 - **More:** [projection workflow](../../obsidian-knowledge-graph/references/projection.md#projection-workflow).
@@ -253,7 +253,7 @@ A record that something happened. Tedd uses the word for five things:
 ### Redaction
 
 - **In plain words:** removing the content of a memory for privacy while keeping the fact that it existed.
-- **Exactly:** the `redact` command replaces the text of a record and of the records derived from it with [tombstones](#tombstone). The audit history remains. Redaction and deletion never happen automatically.
+- **Exactly:** `redact` withdraws a record. On v4, summaries that lose their last support are also redacted. Independent evidence can keep a fact in use. Uncertain summaries are withheld and can still have readable history. Updating managed files needs separate permission. An affected edit can stop a [combined withdrawal](../../obsidian-knowledge-graph/references/projection.md#withdrawal) before commit.
 - **Not the same as:** [forgetting](#forget) a saved source, which is a separate operation on the source archive.
 - **More:** [corrections and forgetting](../../obsidian-knowledge-graph/references/capture-and-correction.md#corrections-and-forgetting).
 
@@ -275,14 +275,14 @@ A record that something happened. Tedd uses the word for five things:
 ### Search
 
 - **In plain words:** finding a saved memory by the words in it.
-- **Exactly:** the `search_memory`<!-- mcp:graph --> tool returns memories that match specific words or an exact record ID inside the task's subscription, including older ones that are no longer in recent context. A partial match contains some of the words but not all. Treat it as a lead to check, not as proof.
+- **Exactly:** `search_memory`<!-- mcp:graph --> finds permitted records in the task's subscription, including older ones. After a multi-term miss, the default search can try matching any remaining term and still return nothing. It drops single-character literals and common function words for that step, keeping explicit prefixes. A match can contain all retained terms. Check the evidence before drawing a conclusion.
 - **Example:** a record that matched `logo` but not `approved` does not show that the logo was approved.
 - **More:** [on-demand search](../../obsidian-knowledge-graph/references/recall.md#on-demand-mcp-search).
 
 ### Fact sheet
 
 - **In plain words:** the short list of current facts Tedd shows when a task starts.
-- **Exactly:** effective claims in scope, with their dates and conflict flags. Each shows the latest confirming evidence time when available and otherwise the assertion time. The sheet gets space before recent records, up to 2,400 characters or a quarter of the requested budget, whichever is smaller.
+- **Exactly:** claims in scope that apply at read time, with dates and conflict flags. Check `time_basis` on the item or in `item_defaults`. `last_confirmed_at` uses a qualifying source's latest observation time when available. An `asserted_at` fallback gives the time of assertion, which alone cannot confirm a planned event. The sheet gets space before recent records, up to 2,400 characters or a quarter of the requested budget, whichever is smaller.
 - **Also called:** current-claims sheet, current claims, `current_state`.
 - **More:** [current claims](../../obsidian-knowledge-graph/references/recall.md#current-claims).
 
@@ -330,24 +330,24 @@ A record that something happened. Tedd uses the word for five things:
 
 ### Dry run
 
-- **In plain words:** a preview of a save that writes nothing.
+- **In plain words:** a preview that leaves the graph unchanged. Asking for `--plan-output` writes a private file for the reviewed save.
 
 ### Fingerprint
 
 - **In plain words:** a short code calculated from a previewed save, so the real save can be checked against it.
-- **Exactly:** the hash of a [capture packet](#capture-packet).
+- **Exactly:** a hash identifying the reviewed operation. For a schedule change it binds the consumer identity as well as the [capture packet](#capture-packet).
 - **Not the same as:** a [digest](#digest), which is the hash of a file's bytes.
 
 ### Plan token
 
 - **In plain words:** signed proof that a save matches the preview that was reviewed.
-- **Exactly:** a token signed with a private key and tied to one graph store, its generation and the packet's fingerprint. Normal command output hides it.
+- **Exactly:** a token signed with a private key and tied to one graph store, its generation and the reviewed operation's fingerprint. Normal command output hides it.
 
 ### Capture packet
 
 - **In plain words:** the written proposal for a save.
 - **Exactly:** a structured file listing the entities, notes, facts, decisions, events and commitments to write, and the source they came from.
-- **Example:** a dry run reads the capture packet and reports its fingerprint before anything is written.
+- **Example:** a dry run reads the packet and reports the operation's fingerprint before changing the graph. It can also save a private plan file.
 - **More:** [capture schema](../../obsidian-knowledge-graph/references/capture-schema.md).
 
 ### Memory handoff
@@ -689,7 +689,7 @@ A record that something happened. Tedd uses the word for five things:
 1. **Image review:** looking at an image before it may be saved. See [Review only](#review-only) and [Receipt](#receipt).
 2. **Review queue:** the items waiting for a decision. See [Waiting summary](#waiting-summary).
 3. **Reviewed save:** previewing a change to memory before applying it. See [Reviewed save](#reviewed-save).
-4. **Overdue review:** the list of commitments past their date. See [Overdue review](#overdue-review).
+4. **Overdue review:** accepted work past a checkpoint or old enough for review without one. The checkpoint tells you when to check progress and need not be a deadline. See [Overdue review](#overdue-review).
 
 ### Review only
 
@@ -918,8 +918,8 @@ Terms that matter mainly to people changing Tedd or reading its tool output.
 ### Claim surface
 
 - **In plain words:** the slot a fact lives in.
-- **Exactly:** one stable place, with its own permanent `surface_id`, for a value that changes over time. Only one claim on a surface is current at once.
-- **Example:** a project's launch date is one surface. Changing the date replaces the current claim and keeps the earlier one in history.
+- **Exactly:** a stable `surface_id` groups claims about the same subject and property. The dates on the claims determine which can apply together. Competing values can overlap.
+- **Example:** a project's hosting provider is one surface. A replacement scheduled for next month can leave the earlier provider in effect today.
 - **More:** [observations and claims](../../obsidian-knowledge-graph/references/capture-schema.md#observations-and-claims).
 
 ### Watermark
@@ -958,8 +958,8 @@ Terms that matter mainly to people changing Tedd or reading its tool output.
 
 ### Tombstone
 
-- **In plain words:** the placeholder left where redacted text used to be.
-- **Exactly:** written by `redact`. A tombstoned record is left out of recall and search.
+- **In plain words:** a marker that a record has been withdrawn from use.
+- **Exactly:** a tombstoned record stays out of recall and search. Withholding an uncertain summary or suggestion can preserve older revisions. A tombstone does not certify erasure of history, saved sources or generated files.
 
 ### Identity key
 
