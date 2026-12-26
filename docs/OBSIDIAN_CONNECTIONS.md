@@ -6,8 +6,8 @@ a person or project, follow its linked records, and inspect the evidence
 behind them. Changes to memory go through Tedd; editing these generated notes
 does not change the database.
 
-The [RC20 candidate](../CHANGELOG.md#120-rc20-2026-12-25) adds dated views and
-preserves local edits. Installation examples still select RC19. Check the
+The [RC20 prerelease](../CHANGELOG.md#120-rc20-2026-12-25) adds dated views and
+preserves local edits. Check the
 projector version before refreshing. If a date boundary has passed, refresh
 with the compatible projector even if no one has changed the graph. Saved
 pages do not update as the clock advances.

@@ -7,8 +7,10 @@ not prove that the memory server can start.
 
 ## Install the reviewed package
 
-Use the tag-pinned marketplace commands in the [README](../README.md).
-Check the tag's commit against the reviewed release before installing.
+Use the [install](../README.md#install) or [update](../README.md#update)
+commands for the [RC20 prerelease](https://github.com/AgentBigBrain/Tedd/releases/tag/v1.2.0-rc.20).
+Check that `v1.2.0-rc.20` resolves to
+`9c0894ab0ae9693d8b41074744142c9004a1f7d0`.
 Do not install from a working folder containing developer dependencies or
 caches. Preserve the previous package and its source commit before an upgrade;
 never replace an already distributed version with different bytes.
@@ -26,7 +28,7 @@ order PowerShell resolves them; an older CLI can take precedence even when the
 Codex desktop app is newer. [Update the CLI](https://learn.chatgpt.com/docs/codex/cli),
 open a new terminal, and repeat these checks.
 
-After installation, identify the actual cache directory used by Codex. The
+Use the `installedPath` from `codex plugin add tedd@tedd --json`. The
 loaded Tedd skill path points inside that directory. A marketplace source path
 or repository checkout is not proof of the installed location.
 
@@ -69,7 +71,10 @@ backups and refuses changed configuration; it does not create a brain or turn on
 sources. See the
 [packaged setup reference](../plugins/tedd/skills/obsidian-knowledge-graph/references/setup-and-recovery.md#guided-existing-brain-setup)
 for prerequisites and recovery. Host discovery and a scoped native read after
-restart remain separate checks. The manual route below also remains available.
+restart remain separate checks. After guided setup, go to
+[Check for duplicate servers](#check-for-duplicate-servers).
+
+### Manual server replacement
 
 First inspect the existing `tedd-graph` entry with `codex mcp get tedd-graph
 --json`. Keep any existing configuration privately for rollback. If this is a
@@ -112,8 +117,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Codex could not save the server configuration.
 codex mcp get tedd-graph --json
 ```
 
-This creates an explicit user-level server binding. It does not rewrite the
-packaged transport declaration. Disable the bundled server through Codex's
+### Check for duplicate servers
+
+Both guided setup and manual replacement create an explicit user-level server
+binding and leave the packaged transport declaration intact. `codex mcp get`
+shows the saved binding alone. Disable the bundled server through Codex's
 plugin MCP settings so the host does not also start the `python3` declaration;
 keep the plugin and its skills enabled. The corresponding setting in the
 private Codex configuration is:
@@ -266,7 +274,8 @@ separately pinned source endpoint if it can write through `bind_memory`<!-- mcp:
 2. If you configured `tedd-graph` explicitly, inspect `codex mcp get tedd-graph
    --json`. Check the interpreter, server script and exact `--config` argument.
    Follow [interpreter binding](#bind-a-working-windows-interpreter) to replace a
-   stale path while keeping the same approved configuration.
+   stale path from the new package while keeping the same approved configuration.
+   [Check for duplicate servers](#check-for-duplicate-servers) after either route.
 3. If you use sources, inspect `codex mcp get tedd_sources --json` separately.
    Check its interpreter, package path, graph configuration, and source task/turn
    hooks against the version selected for sources. Keep a deliberate source

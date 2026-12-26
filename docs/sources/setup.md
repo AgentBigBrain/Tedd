@@ -21,7 +21,7 @@ endpoint's tool list and command help; a guide describing a feature does not mak
 older installation. Follow the [release process](../RELEASING.md) when installing
 or distributing a build.
 
-RC19 uses `tedd-ooxml:9` for PowerPoint files with explicit line breaks and
+RC19 and RC20 use `tedd-ooxml:9` for PowerPoint files with explicit line breaks and
 Excel files with phonetic guides. An RC18 source endpoint can still read
 the saved text. It returns `source_unavailable` when asked to open an
 embedded image from one of those new readings. Keep a compatible endpoint for

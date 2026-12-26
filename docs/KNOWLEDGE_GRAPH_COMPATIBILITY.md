@@ -51,7 +51,8 @@ v4 index needs no rebuild.
 
 ## Upgrading from RC19
 
-The RC20 candidate keeps the v4 store and projection formats. Before switching,
+The [RC20 prerelease](https://github.com/AgentBigBrain/Tedd/releases/tag/v1.2.0-rc.20)
+keeps the v4 store and projection formats. Before switching,
 stop older writers and automatic refreshes and [verify a graph backup](../plugins/tedd/skills/obsidian-knowledge-graph/references/setup-and-recovery.md#back-up-a-v4-graph).
 Include separately pinned source endpoints that can save through `bind_memory`<!-- mcp:source -->.
 Installation leaves the graph and vault alone.

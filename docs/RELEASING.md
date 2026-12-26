@@ -48,6 +48,7 @@ When preparing a package release:
 7. Verify the repository-local commit identity, commit the reviewed candidate, and run final gates from a clean checkout of that exact commit. Push when authorized and check its own CI run. CI runs on pull requests and on `main`, `fix/**`, and `tedd-*-beta.*` pushes; pushing another branch alone does not start it.
 8. Open a pull request when authorized. Require review and green CI before merge. Do not infer permission to merge or install from permission to push.
 9. After the reviewed merge and green CI, tag the release (`vMAJOR.MINOR.PATCH`, with its prerelease suffix for a beta) and verify the approved marketplace installation. Distributed artifacts are immutable; never replace an existing version with different bytes.
+10. After publication, check that the install and update commands on `main` select the published tag and commit. Verify the publication status in the setup guides, source qualification and changelog. Correct stale instructions on `main` without changing the tagged snapshot.
 
 For a prerelease installation, first commit the reviewed source and select its
 exact commit with a distinct prerelease version. Record the commit, version,

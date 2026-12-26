@@ -17,6 +17,14 @@ import check_documentation as documentation  # noqa: E402
 
 
 class DocumentationContractTests(unittest.TestCase):
+    def test_agent_instructions_include_the_project_idea(self) -> None:
+        idea = (documentation.ROOT / "IDEA.md").read_text(encoding="utf-8")
+        agents = (documentation.ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        paragraph = " ".join(idea.partition("\n")[2].split())
+        self.assertTrue(paragraph)
+        paragraphs = [" ".join(block.split()) for block in agents.split("\n\n")]
+        self.assertIn(paragraph, paragraphs)
+
     def test_latest_version_requires_its_own_release_check_results(self) -> None:
         passed = "- Private MemoryBench passed.\n- Backup/restore rehearsal passed.\n"
         other_entries = f"## Unreleased\n{passed}\n## 2040-01-03: Repository updates\n{passed}"

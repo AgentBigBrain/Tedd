@@ -1,5 +1,7 @@
 # Contributing
 
+Before proposing a change, read [The idea behind Tedd](IDEA.md).
+
 ## Before editing
 
 1. Work in a task branch.

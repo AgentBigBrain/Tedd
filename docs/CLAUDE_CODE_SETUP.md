@@ -23,15 +23,21 @@ profile and graph. Do not create another database for Claude.
 
 ## Install the package
 
-These commands select the published RC19 source. The RC20 candidate has
-[separate compatibility limits](KNOWLEDGE_GRAPH_COMPATIBILITY.md#upgrading-from-rc19).
+These commands select the [RC20 prerelease](https://github.com/AgentBigBrain/Tedd/releases/tag/v1.2.0-rc.20).
+For an existing installation, use the [update procedure](#update-a-local-marketplace-installation).
 Choose a stable directory for a dedicated copy and run the following commands
 in Bash or PowerShell.
 
 ```bash
 git clone --no-checkout https://github.com/AgentBigBrain/Tedd.git tedd-source
-git -C tedd-source checkout --detach v1.2.0-rc.19
+git -C tedd-source checkout --detach v1.2.0-rc.20
 git -C tedd-source rev-parse HEAD
+```
+
+Stop unless the commit is `9c0894ab0ae9693d8b41074744142c9004a1f7d0`.
+Then register this directory as the marketplace.
+
+```bash
 claude plugin marketplace add ./tedd-source
 ```
 
@@ -44,12 +50,19 @@ Next, change into the project where you want memory and install for that project
 ```bash
 cd "<absolute-project-directory>"
 claude plugin install tedd@tedd --scope local
+claude plugin list --json
 ```
 
 Replace `<absolute-project-directory>` with your existing project directory.
 `local` enables the plugin for you in this repository. `project` would write
 shared repository settings, and `user` would enable it across projects. See
 Claude's [installation scopes](https://code.claude.com/docs/en/discover-plugins#choose-an-install-scope).
+
+Check that `tedd@tedd` is enabled for this project at scope `local` with
+version `1.2.0-rc.20`. Record `installPath` and, if present, `readFromFolder`.
+The latter identifies the live source directory. Check both locations against
+an independent clean copy of the tag. The [file comparison](WINDOWS_SETUP.md#install-the-reviewed-package)
+requires separate source and installed directories.
 
 The shell installer leaves two required settings, `python` and `graph_config`,
 for the [configuration step](#configure-the-plugin). Installation itself creates
@@ -72,14 +85,15 @@ git -C tedd-source remote get-url origin
 
 Check that `origin` is the Tedd repository you installed from. Fetch the chosen
 release tag and compare the resulting commit with the reviewed release. These
-commands select RC19.
+commands select RC20.
 
 ```bash
-git -C tedd-source fetch origin tag v1.2.0-rc.19
-git -C tedd-source checkout --detach v1.2.0-rc.19
+git -C tedd-source fetch origin tag v1.2.0-rc.20
+git -C tedd-source checkout --detach v1.2.0-rc.20
 git -C tedd-source rev-parse HEAD
 ```
 
+Stop if the commit differs from [the RC20 commit](#install-the-package).
 In the project where you installed Tedd, refresh the local marketplace and
 update the plugin at the same scope.
 
@@ -90,9 +104,11 @@ claude plugin update tedd@tedd --scope local
 claude plugin list --json
 ```
 
-Check that `tedd@tedd` shows the expected version and local scope for this
-project. Confirm its `python` and `graph_config` options still point to the
-intended files. Run `doctor` and `validate --full` with the selected build.
+Repeat the [version, project, scope and file checks](#install-the-package).
+Use `claude plugin configure tedd@tedd --json` to confirm that `python` and
+`graph_config` still point to the intended files. Restart Claude Code, then
+check that `claude mcp list` connects to one Tedd graph endpoint with those
+paths. Run `doctor` and `validate --full` with the selected build.
 For a custom graph, pass the same `--config "<absolute-config-path>"` before
 each command. Start a fresh session and [retrieve a known project record](#begin-a-scoped-task-and-check-a-memory)
 before resuming saves and refreshes.
