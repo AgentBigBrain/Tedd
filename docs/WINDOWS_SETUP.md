@@ -7,7 +7,8 @@ not prove that the memory server can start.
 
 ## Install the reviewed package
 
-Use the commit-pinned marketplace commands in the [README](../README.md).
+Use the tag-pinned marketplace commands in the [README](../README.md).
+Check the tag's commit against the reviewed release before installing.
 Do not install from a working folder containing developer dependencies or
 caches. Preserve the previous package and its source commit before an upgrade;
 never replace an already distributed version with different bytes.
@@ -45,13 +46,20 @@ Codex's supported reinstall workflow. Do not delete a broad cache directory.
 
 ## Bind a working Windows interpreter
 
-The guided setup candidate can preview and apply an existing-brain connection
-using Codex's own configuration writer. From the selected package's `skills/tedd`
-directory, use a qualified absolute interpreter:
+Guided setup can preview and apply a connection to an existing graph through
+Codex's own configuration writer. For a custom `CODEX_HOME`, include
+`--host-home "<absolute-Codex-home>"` in both the preview and the approved
+apply command. From the selected package's `skills/tedd` directory, use the
+absolute path to a supported Python interpreter with SQLite FTS5.
 
 ```powershell
 & 'C:\path\to\python.exe' -B scripts/tedd_setup.py --host codex --graph-config 'C:\private\graph\config.json' --project 'C:\work\example-project' --entity-id entity_example_project
 ```
+
+If Claude and Codex use the same profile, they share this directory's binding.
+Reuse a matching binding. Applying a replacement drops omitted selectors.
+Review every record and entity ID, operator, preference scope and descendant
+setting, then check both hosts after the change.
 
 Review the directory, selectors and command, then repeat with `--apply
 --fingerprint PREVIEW_FINGERPRINT` for the approved change. The procedure keeps
@@ -68,16 +76,38 @@ First inspect the existing `tedd-graph` entry with `codex mcp get tedd-graph
 different server or an unexpected customization, stop and review it before
 replacement.
 
-Resolve an installed interpreter and the approved package path:
+Keep the approved absolute graph configuration path when replacing a server.
+Omitting `--config` permits default discovery and can select a different graph.
+Check the interpreter and graph first. If the launcher selects a newer
+unsupported version, choose a supported one explicitly, such as `-3.14`.
 
 ```powershell
 $teddLauncher = (Get-Command py -CommandType Application -ErrorAction Stop).Source
-$teddPython = & $teddLauncher -3 -I -S -c "import sys; sys.exit(1) if sys.version_info < (3, 10) else print(sys.executable)"
-if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($teddPython)) { throw 'Install or select Python 3.10+ before continuing.' }
-$teddPluginRoot = (Resolve-Path -LiteralPath 'C:\path\to\installed\tedd').Path
+$teddPython = & $teddLauncher -3 -I -S -B -c @'
+import sqlite3
+import sys
+if not (3, 10) <= sys.version_info[:2] <= (3, 14):
+    raise SystemExit('Select Python 3.10 through 3.14.')
+with sqlite3.connect(':memory:') as db:
+    db.execute('CREATE VIRTUAL TABLE check_fts USING fts5(body)')
+print(sys.executable)
+'@
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($teddPython)) { throw 'Select supported Python with SQLite FTS5.' }
+$teddPluginRoot = (Resolve-Path -LiteralPath 'C:\path\to\installed\tedd' -ErrorAction Stop).Path
+$teddGraphConfig = (Resolve-Path -LiteralPath 'C:\private\graph\config.json' -ErrorAction Stop).Path
 $teddServer = Join-Path $teddPluginRoot 'skills\obsidian-knowledge-graph\scripts\tedd_graph_mcp.py'
+$teddCli = Join-Path $teddPluginRoot 'skills\obsidian-knowledge-graph\scripts\knowledge_graph.py'
+& $teddPython -B $teddCli --config $teddGraphConfig doctor
+if ($LASTEXITCODE -ne 0) { throw 'Check the approved graph configuration.' }
+```
+
+Confirm the store identity, permissions and health before changing the host.
+If the result is missing or unexpected, stop. With the same PowerShell session
+and an approved replacement, register the server and inspect the saved command.
+
+```powershell
 if (-not (Test-Path -LiteralPath $teddServer -PathType Leaf)) { throw 'The installed Tedd server is missing.' }
-codex mcp add tedd-graph -- $teddPython -B $teddServer
+codex mcp add tedd-graph -- $teddPython -B $teddServer --config $teddGraphConfig
 if ($LASTEXITCODE -ne 0) { throw 'Codex could not save the server configuration.' }
 codex mcp get tedd-graph --json
 ```
@@ -99,7 +129,9 @@ for the distinction between user servers and plugin-server settings. These
 commands were checked against Codex CLI 0.153.1; inspect `codex mcp --help` if
 your version differs.
 
-Start a fresh Codex task and request `brain_status`<!-- mcp:graph --> through the native tool.
+Confirm that the saved arguments include `--config` and the approved absolute
+path. Start a fresh Codex task, request `brain_status`<!-- mcp:graph --> through
+the native tool and compare `graph.store_id` with the `doctor` result.
 Confirm that only one intended Tedd server is available. Tool discovery alone
 is not a successful call; running the Python server directly is not desktop
 integration proof. Test scoped reads only with an existing, authorized
@@ -223,14 +255,18 @@ recorded Windows checks and their limits.
 
 ## Verify an update
 
+Before switching builds, [check rollback limits](KNOWLEDGE_GRAPH_COMPATIBILITY.md#upgrading-from-rc19),
+stop older writers and automatic refreshes and verify a graph backup. Include a
+separately pinned source endpoint if it can write through `bind_memory`<!-- mcp:source -->.
+
 1. [Compare the installed files](#install-the-reviewed-package) with the
    selected source commit. Use the actual installed directory reported by Codex.
    When running Python commands from that package, use `-B` so Python leaves
    its bytecode cache out of the installed tree.
 2. If you configured `tedd-graph` explicitly, inspect `codex mcp get tedd-graph
-   --json`. Check the interpreter, server script, and graph configuration. Follow
-   [interpreter binding](#bind-a-working-windows-interpreter) if the script
-   still points to the old package.
+   --json`. Check the interpreter, server script and exact `--config` argument.
+   Follow [interpreter binding](#bind-a-working-windows-interpreter) to replace a
+   stale path while keeping the same approved configuration.
 3. If you use sources, inspect `codex mcp get tedd_sources --json` separately.
    Check its interpreter, package path, graph configuration, and source task/turn
    hooks against the version selected for sources. Keep a deliberate source
@@ -239,14 +275,17 @@ recorded Windows checks and their limits.
    restart Codex, review the definitions in `/hooks`, and confirm each intended
    handler appears once and is trusted. See the [handoff hook checks](#check-handoff-hooks-in-a-test-installation).
 5. In a fresh task in the approved project, call native `brain_status`<!-- mcp:graph -->. Compare
-   `graph.store_id` with `doctor` from the installed CLI on the same graph
-   configuration. Retrieve a familiar decision or project record by ID within
+   `graph.store_id` with `doctor` from the installed CLI. For a custom graph use
+   `--config "<absolute-config-path>"` before `doctor` and `validate --full`.
+   Retrieve a familiar decision or project record by ID within
    the task's subscription. If sources are enabled, confirm that `tedd_sources`
    is connected and offers `intake_file`<!-- mcp:source --> before selecting a file.
 
 ## Keep installation separate from graph maintenance
 
 Run the installed graph CLI's `doctor` with the same interpreter and `-B`.
+For an explicitly configured endpoint, pass its absolute `--config` path
+before each diagnostic command.
 An existing graph must not be reinitialized to fix a launcher problem. An
 internal schema-version refusal needs its own verified backup and upgrade
 rehearsal. Do not confuse SQLite's internal schema version with Tedd's canonical

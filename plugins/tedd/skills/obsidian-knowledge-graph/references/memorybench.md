@@ -4,10 +4,11 @@ MemoryBench checks retrieval through Tedd's real read interfaces. Existing v1
 suites measure CLI `recall`. It searches within the requested sections and
 subjects, returns an eligible exact ID first, then ranks full-text matches.
 Opt-in v2 suites can measure MCP `search_memory`<!-- mcp:graph --> or the overdue and preference
-sections delivered by `recall_context`<!-- mcp:graph -->. MCP search applies scope before limits.
-It returns records that contain every query term, with exact IDs first and then
-recent changes. When none exists, it returns labeled partial matches ordered by
-how many distinct query terms each record contains.
+sections delivered by `recall_context`<!-- mcp:graph -->. MCP search applies scope
+before limits. An eligible exact ID comes first. An exact, confirmed nickname
+can bring up its entity. Among close matches, dates, authority, decisions,
+open work and repeated reports can affect the order. See the
+[search rules](recall.md#on-demand-mcp-search) for the loaded build.
 Scores for one path do not describe another. Keep their reports separate.
 
 Run these commands from the installed `obsidian-knowledge-graph` skill directory
@@ -154,14 +155,15 @@ for the model. Set `match: all` for a case that depends on the every-term rule.
 A build whose `search_memory`<!-- mcp:graph --> tool does not list `match`<!-- mcp:graph.search_memory --> refuses the argument,
 which makes the run invalid; omit it for that build.
 
-Use literal search words appropriate to MCP. A natural-language question that
-works with CLI recall's OR matching has no every-term match when one word is
-missing. Under `match: all` it returns nothing; under the default it returns
-partial matches. Scores for the two modes describe different behavior, so
-record which one a suite used. Compare the same information need and
-independently judged records, not unexamined query strings. Retain the query
-and scope in the private suite; do not derive expected results from whichever
-records the current implementation returns.
+Use literal search words appropriate to MCP. CLI recall can match just one
+word. In an ordinary multi-term text search, `match: all` requires all terms.
+After a miss the default can try partial matching. That step drops common
+function words and single-character literals, keeps explicit prefixes and
+favors more distinct matches. It can still return nothing. `match: any` can
+also return hits containing every retained term. Record the chosen mode.
+Use the same information need and independently judged records when comparing
+modes. Retain the query and scope in the private suite. Never derive expected
+results from whichever records the current implementation returns.
 
 Run the same command shown above with the v2 suite path. The runner initializes
 the actual stdio MCP endpoint, checks its tool list, and calls the selected tool.

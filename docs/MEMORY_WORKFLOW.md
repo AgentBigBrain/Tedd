@@ -11,6 +11,10 @@ them. Start with [Codex setup](../README.md#quick-start) or
 knowledge. Both hosts can use the same private profile and graph on one computer.
 Each task still needs its own approved project scope and reading position.
 
+This guide describes the [RC20 candidate](../CHANGELOG.md#120-rc20-2026-12-25).
+The installation examples still select RC19. Check the loaded version before
+relying on dated summaries, scheduled edits or the new reminder behavior.
+
 ## What a task can see
 
 A task following a subject can read the subject's own record and records
@@ -100,10 +104,15 @@ it need not interrupt an unrelated copy edit. You can choose to resolve the item
 reschedule it, hand it off, withdraw it, or record a blocker. Tedd may recommend
 a choice from the evidence, but reading the list does not change any commitment.
 
-The summary holds up to five items and 1,500 characters. Recent memory records
-get space first within the overall context limit, so fewer items may fit.
-When a list is shortened, Tedd says "at least" rather than presenting a total.
-An omitted summary does not mean there is no overdue work.
+The reminder list holds up to five items and 1,500 characters. A task can
+report seven overdue commitments and show just one, or none. Use the exact
+waiting count when available. If you have only a shortened list, say
+"at least" with the number shown. If both are omitted, the count is unknown.
+
+If a host shows only part of a reply, check the waiting counts, overdue
+details, relevant preferences and current claims alongside the history you
+need. Keep conflict and omission warnings visible. A receipt can confirm a
+past check without settling an open commitment.
 
 For a more focused check, ask: "Review overdue commitments in this task's
 existing scope. Show their recorded status and next action without changing
@@ -443,12 +452,12 @@ to bring earlier decisions and expired facts forward. Both searches can show
 old and new records together. Check their dates and status. A planned change
 alone cannot confirm that it happened.
 
-When there are no full matches, Tedd returns partial matches instead of an
-empty list. It sets aside common words such as `what` and `the`, then lists the
-records that contain the most of the remaining words first. The result is
-marked `match_mode: any_terms`, and each record shows the words it matched.
-Among equally close matches, Tedd favors accepted decisions and open
-commitments backed by confirmed evidence.
+After a multi-term search finds no full match, Tedd can try the remaining
+terms individually. It drops single-character words and common words such as
+`what` and `the` but keeps explicit prefixes. The list can still be empty.
+In `match_mode: any_terms`, each hit lists its matched terms. Records matching
+more distinct terms come first. Among equally close matches, an accepted
+decision or open commitment with confirmed evidence can move up.
 Treat a partial match as a lead to check: a record that matched `logo` but not
 `approved` does not show that the logo was approved. To accept full matches
 only, ask Tedd to search with `match`<!-- mcp:graph.search_memory --> set to `all`.

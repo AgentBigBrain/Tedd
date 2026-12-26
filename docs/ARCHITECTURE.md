@@ -107,10 +107,12 @@ missing-payload records cannot occupy the result limit, even through an exact ID
 Full matches put the exact record ID first. A whole nickname can also match
 its entity ahead of ordinary text. The same current-label, scope, ambiguity
 and evidence checks apply as in subject mode. This adds at most one ID and
-never expands individual words or follows references. Partial matches prioritize the
-number of distinct terms present after setting aside common function words.
-The query takes up to 512 eligible hits in recency and ID order, or 4,096
-for multiword full matches. It uses full-text row positions to locate records
+never expands individual words or follows references.
+
+For partial matches, the query orders eligible hits by distinct terms matched,
+then by most recent change and record ID, before taking up to 512 candidates.
+Full matches use recency and ID, with a window of 512 for a single term and
+4,096 for multiple terms. Search uses full-text row positions to locate records
 and reads ranking fields from the selected payloads in the same snapshot.
 
 Before disclosure, scoped search checks the ranked window against the current
@@ -128,9 +130,10 @@ still be effective until its replacement starts. Both orders search the latest
 revision of each record. Partial ties favor accepted decisions and open work
 from confirming sources within the same period.
 
-The ranker starts with 512 hits. It considers another batch when fewer than
-201 hits match the preferred period or when at least half of that group
-consists of recurring updates. This covers the maximum offset and page size
+For multiword full matches the ranker starts with 512 hits. It considers
+another batch when fewer than 201 hits match the preferred period or when
+at least half of that group consists of recurring updates. This covers the
+maximum offset and page size
 plus one result for truncation. Within the preferred period, the two latest
 full matches lead, then distinct evidence comes before series of three or more.
 For a pair of matching updates in current full results, the newer entry keeps

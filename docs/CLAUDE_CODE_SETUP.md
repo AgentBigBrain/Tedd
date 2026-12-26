@@ -23,8 +23,10 @@ profile and graph. Do not create another database for Claude.
 
 ## Install the package
 
-Choose a stable directory for a dedicated copy of the published source. From
-that directory, run these commands in Bash or PowerShell:
+These commands select the published RC19 source. The RC20 candidate has
+[separate compatibility limits](KNOWLEDGE_GRAPH_COMPATIBILITY.md#upgrading-from-rc19).
+Choose a stable directory for a dedicated copy and run the following commands
+in Bash or PowerShell.
 
 ```bash
 git clone --no-checkout https://github.com/AgentBigBrain/Tedd.git tedd-source
@@ -55,9 +57,12 @@ no private profile, graph, project records, or credentials.
 
 ## Update a local marketplace installation
 
-Use this procedure for the dedicated `tedd-source` checkout and `local` install
-above. From the checkout's parent directory, record the current commit for
-rollback and confirm that `status --short` prints nothing.
+Use this procedure for the dedicated `tedd-source` checkout and local install
+above. [Check compatibility and rollback](KNOWLEDGE_GRAPH_COMPATIBILITY.md#upgrading-from-rc19),
+stop older writers and automatic refreshes, and verify a graph backup before
+switching. Include any separately pinned source endpoint that can save with
+`bind_memory`<!-- mcp:source -->. From the checkout's parent directory, record
+the current commit for rollback and confirm that `status --short` prints nothing.
 
 ```bash
 git -C tedd-source rev-parse HEAD
@@ -87,7 +92,10 @@ claude plugin list --json
 
 Check that `tedd@tedd` shows the expected version and local scope for this
 project. Confirm its `python` and `graph_config` options still point to the
-intended files. Start a fresh session and [retrieve a known project record](#begin-a-scoped-task-and-check-a-memory).
+intended files. Run `doctor` and `validate --full` with the selected build.
+For a custom graph, pass the same `--config "<absolute-config-path>"` before
+each command. Start a fresh session and [retrieve a known project record](#begin-a-scoped-task-and-check-a-memory)
+before resuming saves and refreshes.
 For other installation scopes, see [Claude's plugin update reference](https://code.claude.com/docs/en/plugins/cli-reference#plugin-update).
 
 ## Prepare the private profile and graph
@@ -225,6 +233,11 @@ belong in the task's approved scope. Child directories are excluded unless
 `--include-descendants` is separately previewed and approved. Select
 `--operator-id` if the private profile contains multiple operators.
 
+Codex and Claude share the binding for a directory when they use the same
+profile. Reuse it if it matches. Applying a replacement drops omitted selectors.
+Check every record and entity ID, operator, preference scope and descendant
+setting before replacing it. Verify the intended scope in both hosts afterward.
+
 Check the preview's directory, graph identity, interpreter, and selectors. Repeat
 the same command with `--apply --fingerprint "<fingerprint-from-preview>"` after
 reviewing them. Claude setup writes the private project binding and a recovery
@@ -281,17 +294,18 @@ you can let the Claude Code CLI look up source metadata. For example, ask for
 the version and capture date of a saved document. The result can include a
 source reference, title, and date. The source contents stay in the archive.
 This optional setup requires Claude Code CLI 2.1.328 or later so a failed
-preparation hook can block a lookup. The graph setup command reports
-`source_access: not_enabled_by_this_route` because it configures project
-memory. The steps below connect the source archive separately.
+preparation hook can block a lookup. Graph setup preview and apply report
+`source_access: unchanged`. The session check reports
+`source_access: not_enabled_by_this_route`. Connect the archive separately.
 
 1. Complete the project memory check above. In the approved project directory,
    add a local server using absolute paths to your Python interpreter, the
    script in this build of Tedd, and the same graph configuration you just
-   checked. If you use a separate profile, append `--profile` and its absolute path.
+   checked. Always give `--profile` the absolute path to the existing private
+   profile. Even for the default profile, expand `~` before invoking the server.
 
    ```sh
-   claude mcp add --scope local --transport stdio tedd_lookup -- "<python-executable>" -B "<plugin-directory>/skills/tedd/scripts/tedd_claude_lookup.py" --config "<graph-config>"
+   claude mcp add --scope local --transport stdio tedd_lookup -- "<python-executable>" -B "<plugin-directory>/skills/tedd/scripts/tedd_claude_lookup.py" --config "<absolute-graph-config>" --profile "<absolute-profile-path>"
    ```
 
 2. Add this hook to the project's private `.claude/settings.local.json`.

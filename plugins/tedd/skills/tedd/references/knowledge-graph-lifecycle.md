@@ -18,9 +18,14 @@ Preserve read-only/no-capture boundaries and all mutation gates.
 8. Evaluate the conditional Graph Steward triggers in `../../obsidian-knowledge-graph/references/graph-steward.md` and run the bounded read-only review when one is present.
 9. Reverify current state when it may have changed.
 
+Check the structured reply even when a host shows only recent history.
+Read current claims, relevant scoped preferences, waiting counts and
+overdue details alongside the records you need. Preserve conflicts and
+omissions in the normal reply budget.
+
 If recall includes non-empty `overdue.items`, report one intake line, such as
-"3 overdue items for this project". For a truncated list, say "at least 3";
-do not imply an exact total. Continue unrelated work without a disposition
+"3 overdue items for this project". If only a truncated list is available,
+say "at least 3". Continue unrelated work without a disposition
 question. For an item relevant to the task, present the recorded status and
 evidence, then ask the user to choose resolved, rescheduled, handed off,
 withdrawn, or blocked. Propose a choice when evidence supports it, but do not

@@ -12,7 +12,10 @@ This skill independently reimplements a small subset of architectural ideas revi
 - Versioned task consumers, exact-scope subscriptions, authenticated inbox cursors, acknowledgements, and bounded context packs provide multi-agent awareness without loading the whole brain into every task.
 - Schema migrations, transactional backups, WAL checkpoints, hash/root-bound dry-run-gated audit checkpoints, store generations, and full validation provide explicit recovery and evolution boundaries.
 - FTS5 recall is transactionally current inside the canonical database. Exact opaque-ID lookup, aliases, redirects, and bounded relationship expansion remain explainable retrieval paths.
-- Obsidian is an incremental, authenticated, review-safe projection performed outside canonical write transactions. It is never a round-trip backup or a second truth store.
+- Ordinary Obsidian refresh uses a signed inventory and runs outside the graph
+  write transaction. With explicit file authority, a [combined withdrawal](projection.md#withdrawal)
+  retires affected pages before the graph commits and publishes replacements
+  afterward. The graph remains authoritative. The vault is not a backup.
 - Evidence is not instruction, permission, approval, safety authority, or completion proof.
 - Opt-in source preservation keeps immutable workflow originals outside the graph.
   Exact scoped links support explicit bounded evidence checks; ordinary recall

@@ -46,8 +46,36 @@ spellings across its terms. If a word would exceed a limit, Tedd still searches
 for that word as typed and in its normalized form. For ranked terms longer
 than 2,000 characters, Tedd skips expansions that would need prefix checks.
 
-These searches work on records written by RC17 and RC18. Clients can upgrade
-independently and share the existing v4 index without a rebuild.
+These searches work on records written by RC17, RC18 and RC19. The existing
+v4 index needs no rebuild.
+
+## Upgrading from RC19
+
+The RC20 candidate keeps the v4 store and projection formats. Before switching,
+stop older writers and automatic refreshes and [verify a graph backup](../plugins/tedd/skills/obsidian-knowledge-graph/references/setup-and-recovery.md#back-up-a-v4-graph).
+Include separately pinned source endpoints that can save through `bind_memory`<!-- mcp:source -->.
+Installation leaves the graph and vault alone.
+
+On the selected build, run `doctor` and `validate --full`. For a custom graph,
+pass the same `--config "<absolute-config-path>"` before each command.
+Check a known scoped read and review pending previews again. Verify names,
+dates and conflicts before resuming saves and refreshes. Keep incompatible
+writers stopped.
+
+File compatibility does not guarantee the same answers. For example, RC19
+can show a future address before its start date. Older writers can overwrite
+edited pages or undo withdrawal protections. If you roll back, stop automatic
+refresh and keep older clients read-only. Use an updated writer for changes
+and [recover incomplete projections](../plugins/tedd/skills/obsidian-knowledge-graph/references/projection.md#withdrawal)
+before relying on the vault. A graph-only withdrawal can leave old text
+and filenames readable.
+
+Restore a [verified backup](../plugins/tedd/skills/obsidian-knowledge-graph/references/setup-and-recovery.md#back-up-a-v4-graph)
+to a separate private path. Check the digest, store ID, generation, watermark
+and journal head against the manifest. Validate in full and repeat known reads.
+An older backup can predate withdrawals, access restrictions or newer work.
+Keep it isolated until you have reconciled those changes. Never reopen access
+by replacing the current graph or archive with an older snapshot.
 
 ## Existing v3 graphs
 

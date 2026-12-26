@@ -9,6 +9,10 @@ source metadata lookup. Each call uses one form. The
 covers the input fields and the task and turn information that the host supplies.
 A separately pinned source endpoint follows the interface of its own version.
 
+The RC20 candidate keeps these source interfaces and reader versions.
+Its [graph changes](../KNOWLEDGE_GRAPH_COMPATIBILITY.md#upgrading-from-rc19)
+do not update a separately pinned source endpoint.
+
 The install guides select `v1.2.0-rc.19`. Check the
 [release list](https://github.com/AgentBigBrain/Tedd/releases) for the published
 tag and the [CI results](https://github.com/AgentBigBrain/Tedd/actions/workflows/ci.yml)

@@ -379,12 +379,15 @@ match comes first. A whole nickname confirmed for one permitted entity can
 also surface that entity, even if the nickname arrived after the original
 conversation. This lookup does not expand individual words in a longer query.
 
-When there are no full matches, search returns partial matches
-and reports `match_mode: any_terms`. It sets aside common English function
-words such as `what`, `the` and `before`, lists the remaining terms in
-`considered_terms`, and returns records that contain at least one of them.
-Partial results list their `matched_terms`. More distinct matches come first.
-A single-term miss or a query made up of function words has no partial matches.
+After a multi-term miss, the default search can try individual terms. It
+sets aside single-character literals and common English function words such
+as `what`, `the` and `before`, keeping explicit prefixes. With no usable terms
+or no eligible matches, the result can still be empty. A single-term miss
+has no automatic fallback.
+
+In `match_mode: any_terms`, compare `considered_terms` with each record's
+`matched_terms`. Hits contain at least one considered term and may contain
+them all. More distinct matches come first.
 
 Among equally close matches, Tedd normally favors current records. Check
 `claim_period` on facts. An older value can still apply until its replacement
@@ -407,10 +410,10 @@ The optional `match`<!-- mcp:graph.search_memory --> argument selects this behav
 
 | `match`<!-- mcp:graph.search_memory --> | Returns |
 | --- | --- |
-| `auto` | Full matches first. Return partial matches only when there are none. This is the default. |
+| `auto` | Full matches first. A multi-term miss can trigger partial matching. This is the default. |
 | `all` | Records containing every term, an exact record ID or an entity with an exact, confirmed nickname. |
-| `any` | Partial matching for every query. Records containing more of the considered terms still come first. |
-| `subject` | One permitted entity by exact current name or alias, or its effective claims for one exact fact key. |
+| `any` | Any retained term, including hits that contain them all. More distinct matches come first. |
+| `subject` | One permitted entity by exact current name or alias, or its effective non-preference claims for one exact fact key. |
 
 For a nickname learned after the original conversation, check that the server
 offers `subject` first. Use the same session and subscription identifiers as
@@ -490,9 +493,9 @@ revisions require the separately authorized CLI history workflow.
 
 `match_mode` says which pass produced the list. In word search,
 `all_terms` includes exact IDs and verified nickname matches.
-`any_terms` records are partial matches that each carry
-`matched_terms`. `considered_terms` lists the terms that pass used. State a
-partial match as partial when reporting it.
+`any_terms` identifies a pass that accepts one or more retained terms.
+Compare `matched_terms` with `considered_terms` and the original query.
+Report any missing terms when describing a partial match.
 
 `result_count` counts returned records only. `truncated: true` means a count or
 character limit withheld matching results. An empty truncated list may need a
