@@ -7,10 +7,16 @@ for source and installation status; older entries retain their original test lim
 Tedd commit identifiers from before the public repository was created refer to records
 in the maintainers' private archive and are kept as historical references.
 
+## 2026-12-26: Repository updates
+
+- The Codex and Claude Code setup guides now select the
+  [RC20 prerelease](https://github.com/AgentBigBrain/Tedd/releases/tag/v1.2.0-rc.20)
+  and explain how to verify the installed version and files. The examples
+  in the immutable tagged snapshot still select RC19.
+
 ## 1.2.0-rc.20: 2026-12-25
 
-This is the candidate preparation date. Publication is pending. The
-installation examples still select RC19.
+Prepared December 25 and published as a prerelease on December 26, 2026.
 
 ### Compatibility and recovery
 
@@ -47,8 +53,9 @@ installation examples still select RC19.
 - On Windows, wait briefly when another process is replacing the graph
   during file format detection. Report persistent access failures without
   retrying a save.
-- Fit more complete facts in short task summaries by stating shared date
-  information once. Keep the dates and any exceptions beside each fact.
+- Short task summaries can fit one more complete fact when stating shared
+  date information once frees enough space. Each fact keeps its dates and
+  any exceptions.
 - Use an exact name or nickname in `search_memory`<!-- mcp:graph --> to find
   a permitted subject. Add a fact key to find facts that still apply, even
   those saved before the nickname. Shared names need clarification. The

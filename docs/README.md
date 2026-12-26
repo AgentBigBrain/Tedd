@@ -32,6 +32,8 @@ development guidance and historical evidence.
 
 | Document | Purpose |
 | --- | --- |
+| [The idea behind Tedd](../IDEA.md) | How to decide which changes belong in Tedd |
+| [Coding agent instructions](../AGENTS.md) and [Claude Code import](../CLAUDE.md) | How coding agents find Tedd's design and contribution guidance |
 | [Contributing](../CONTRIBUTING.md) | Engineering workflow, cross-platform requirements, testing, commit messages, and squash pull requests |
 | [Maintaining documentation](DOCUMENTATION.md) | Document ownership, writing standards, and verification |
 | [Release process](RELEASING.md) | Versioning, MemoryBench and backup/restore requirements, source verification, and installation checks |

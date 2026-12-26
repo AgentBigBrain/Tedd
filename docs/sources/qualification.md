@@ -2,25 +2,24 @@
 
 ## Current availability
 
-Tedd **1.2.0-rc.19** accepts named fields and the existing flag array on
+Tedd **1.2.0-rc.20** accepts named fields and the existing flag array on
 all eleven Codex source commands. Claude Code offers both forms for scoped
 source metadata lookup. Each call uses one form. The
 [host integration guide](../../plugins/tedd/skills/tedd/references/source-host-integration.md)
 covers the input fields and the task and turn information that the host supplies.
 A separately pinned source endpoint follows the interface of its own version.
 
-The RC20 candidate keeps these source interfaces and reader versions.
+RC20 retains the source interfaces and reader versions from RC19.
 Its [graph changes](../KNOWLEDGE_GRAPH_COMPATIBILITY.md#upgrading-from-rc19)
 do not update a separately pinned source endpoint.
 
-The install guides select `v1.2.0-rc.19`. Check the
-[release list](https://github.com/AgentBigBrain/Tedd/releases) for the published
-tag and the [CI results](https://github.com/AgentBigBrain/Tedd/actions/workflows/ci.yml)
-for the checks on its commit. After installation, compare the package files
+The install guides select [`v1.2.0-rc.20`](https://github.com/AgentBigBrain/Tedd/releases/tag/v1.2.0-rc.20).
+The [CI results](https://github.com/AgentBigBrain/Tedd/actions/runs/51900386000)
+cover that commit. After installation, compare the package files
 and complete a scoped read in your host. Source readers and provider access
 have their own setup checks.
 
-RC19 keeps store schema v4, projection format v4, and the standard-library
+RC20 keeps store schema v4, projection format v4, and the standard-library
 runtime. Existing v4 graphs and archives need no migration or reindexing.
 New readings of some PowerPoint and Excel files use `tedd-ooxml:9`. Keep a
 compatible source endpoint for embedded images in those readings. See the

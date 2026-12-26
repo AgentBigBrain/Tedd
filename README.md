@@ -23,6 +23,8 @@ them, readable through a bundled MCP server and browsable as linked notes in
 Obsidian. An optional source archive keeps the evidence behind a memory so you
 can check the source later.
 
+[The idea behind Tedd](IDEA.md) explains how we decide what belongs in Tedd.
+
 Codex and Claude Code can use the same local graph, with each task limited to
 its approved project records. Native Windows and macOS checks cover scoped reads,
 search, and reviewed saving in both hosts. Start with the
@@ -105,16 +107,33 @@ in Codex.
 
 Check that `codex plugin --help` lists `add`; if it does not, [update the CLI](https://learn.chatgpt.com/docs/codex/cli).
 
-The commands below select RC19. The [RC20 candidate](CHANGELOG.md#120-rc20-2026-12-25)
-is pending publication. Check the [upgrade and rollback limits](docs/KNOWLEDGE_GRAPH_COMPATIBILITY.md#upgrading-from-rc19)
-before changing builds.
-Check that the RC19 tag is available on the
-[releases page](https://github.com/AgentBigBrain/Tedd/releases) before installing.
+These commands select the [RC20 prerelease](https://github.com/AgentBigBrain/Tedd/releases/tag/v1.2.0-rc.20).
+For an upgrade, complete the [preparation steps](#update) before running
+these commands. The tag points to
+commit `9c0894ab0ae9693d8b41074744142c9004a1f7d0`.
 
 ```bash
-codex plugin marketplace add AgentBigBrain/Tedd --ref v1.2.0-rc.19
-codex plugin add tedd@tedd
+codex plugin marketplace add AgentBigBrain/Tedd --ref v1.2.0-rc.20 --json
 ```
+
+Use the returned `installedRoot` in place of the placeholder below.
+
+```bash
+git -C "<installedRoot>" rev-parse HEAD
+```
+
+Stop unless the commit matches the RC20 commit above. Then install Tedd.
+
+```bash
+codex plugin add tedd@tedd --json
+codex plugin list --json
+```
+
+Record `installedPath` from `plugin add`. Check that the installed entry
+for `tedd@tedd` is enabled and reports `1.2.0-rc.20`. The marketplace
+checkout can differ from the installed directory. [Compare the installed
+files](docs/WINDOWS_SETUP.md#install-the-reviewed-package) with a clean copy
+of the tagged source before connecting memory.
 
 See the [qualification summary](docs/CLAUDE_CODE_QUALIFICATION.md) for recorded checks
 and host limits. Check the connection in your own host after installation.
@@ -134,17 +153,26 @@ people, clients, sample records, a graph database, an Obsidian vault, or credent
 Before changing a Git marketplace pin, record the installed version and
 [check the rollback limits](docs/KNOWLEDGE_GRAPH_COMPATIBILITY.md#upgrading-from-rc19).
 Stop older writers and automatic refreshes and verify a graph backup first.
-Check that the intended tag is published. The example keeps the RC19 pin and
-updates only Tedd's marketplace registration and package.
+Check the current marketplace and keep a private copy of the installed
+package and configuration. Stop if any command fails.
+
+```bash
+codex plugin marketplace list --json
+```
+
+For the Git marketplace named `tedd`, confirm the source is
+`https://github.com/AgentBigBrain/Tedd.git`. Record the old commit with
+`git -C "<root>" rev-parse HEAD`, using `root` from the listing. A refresh
+keeps the existing pin. To switch tags, remove the registration.
 
 ```bash
 codex plugin marketplace remove tedd
-codex plugin marketplace add AgentBigBrain/Tedd --ref v1.2.0-rc.19
-codex plugin add tedd@tedd
 ```
 
-A marketplace refresh keeps its existing pin. After changing the tag, compare
-the installed package with the reviewed source. On Windows, [check each
+Repeat the [install commands and file checks](#install) for RC20. Before
+starting a new task, check any explicit server or hook paths. An old path
+can point to a removed cache directory even when the new plugin is enabled.
+On Windows, [check each
 configured endpoint and hook](docs/WINDOWS_SETUP.md#verify-an-update) against
 its intended package. A separately pinned source endpoint can keep its own
 version and write to the graph through `bind_memory`<!-- mcp:source -->.

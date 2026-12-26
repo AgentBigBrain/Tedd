@@ -11,8 +11,8 @@ them. Start with [Codex setup](../README.md#quick-start) or
 knowledge. Both hosts can use the same private profile and graph on one computer.
 Each task still needs its own approved project scope and reading position.
 
-This guide describes the [RC20 candidate](../CHANGELOG.md#120-rc20-2026-12-25).
-The installation examples still select RC19. Check the loaded version before
+This guide describes the [RC20 prerelease](../CHANGELOG.md#120-rc20-2026-12-25).
+Check that your host loads `1.2.0-rc.20` before
 relying on dated summaries, scheduled edits or the new reminder behavior.
 
 ## What a task can see

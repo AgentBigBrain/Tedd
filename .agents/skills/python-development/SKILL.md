@@ -9,6 +9,8 @@ Use this repository-local skill to improve Tedd's Python without weakening its p
 
 ## Start safely
 
+Before proposing a feature, read `IDEA.md` at the repository root.
+
 Preserving supported Windows, macOS, and Linux behavior is mandatory, not optional
 style advice. Read the checkout's `CONTRIBUTING.md` before editing. For platform
 changes, also read the applicable correctness, testing, and security references
