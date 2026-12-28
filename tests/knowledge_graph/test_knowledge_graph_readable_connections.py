@@ -11,6 +11,7 @@ from importlib import import_module
 from typing import Protocol, cast
 from unittest import mock
 
+from tests.knowledge_graph.outcome_support import NOW, SCOPE, USER, OutcomeFixture, graph, v4
 from tests.support.paths import GRAPH_SCRIPTS as SCRIPT_DIRECTORY
 
 SCRIPT = SCRIPT_DIRECTORY / "knowledge_graph.py"
@@ -325,6 +326,94 @@ def dashboard_section(content: str, heading: str) -> str:
     return content[start:] if end < 0 else content[start:end]
 
 
+class SignedSubjectTests(OutcomeFixture):
+    def test_canceled_claim_note_keeps_history_and_labels_it_in_the_body(self) -> None:
+        with (
+            mock.patch.object(graph, "utc_now", return_value=NOW),
+            mock.patch.object(v4, "utc_now", return_value=NOW),
+        ):
+            self.subscribe()
+            pending = self.claim(
+                "finish",
+                "Blue seal",
+                valid_from="2099-03-05T00:00:00Z",
+                entity_refs=["entity_project"],
+            )
+            result = self.save({**self.packet(tier=USER), "claims": [pending]}, ceiling=USER)
+            key = next(iter(result["claim_outcomes"]))
+            change = {
+                "subscription_id": SCOPE,
+                "target_id": key,
+                "expected_revision": self.read("get_record", key)["revision"],
+                "action": "cancel",
+            }
+            self.save(
+                {**self.packet(tier=USER, observed_at=NOW), "schedule_change": change}, ceiling=USER
+            )
+            notes = {str(path): data.decode() for path, data in self.signed_pages().items()}
+            body = note_for(notes, key)[1].split("\n---\n", 1)[1]
+            self.assertIn("Blue seal", body)
+            self.assertIn("Canceled", body.split("## Value")[0])
+            self.assertNotIn("Blue seal", note_for(notes, "entity_project")[1])
+
+    def test_namesake_mentioned_as_context_does_not_inherit_the_fact(self) -> None:
+        first, other = "entity_first", "entity_second"
+        with (
+            mock.patch.object(graph, "utc_now", return_value=NOW),
+            mock.patch.object(v4, "utc_now", return_value=NOW),
+        ):
+            packet = self.packet(tier=USER)
+            packet["entities"] = [
+                {"id": key, "name": "Léa Park", "type": "person", "namespace": group}
+                for key, group in ((first, "studio"), (other, "catalog"))
+            ]
+            self.save(packet, ceiling=USER)
+            self.subscribe(first)
+            claims = [
+                self.claim(key, value, family="personal", subject_refs=[owner], entity_refs=refs)
+                for key, value, owner, refs in (
+                    ("friend_of", "Rowan", first, [first]),
+                    ("sister_of", "Rowan", first, [first]),
+                    ("birthday", "July 8", first, [first, other]),
+                    ("desk_color", "Indigo", other, [other]),
+                )
+            ]
+            self.save({**self.packet(tier=USER), "claims": claims}, ceiling=USER)
+            state = self.read("state")
+            signed = self.signed_pages()
+            self.assertEqual(signed, self.signed_pages())
+            self.assertEqual(state, self.read("state"))
+            self.assertTrue(self.read("validate", full=True)["valid"])
+            self.assertNotIn("Indigo", json.dumps(self.context()))
+
+        notes = {
+            path.relative_to(self.root / "vault" / "Notes").as_posix(): body.decode()
+            for path, body in signed.items()
+        }
+        path, page = note_for(notes, first)
+        other_path, other_page = note_for(notes, other)
+        self.assertNotEqual(path, other_path)
+        dashboard = dashboard_section(notes["00 Dashboard.md"], "People and projects")
+        self.assertEqual(dashboard.count("|Léa Park]] (Check identity)"), 2)
+        self.assertNotIn("catalog", dashboard)
+        self.assertNotIn("studio", dashboard)
+        self.assertNotIn("Indigo", page)
+        self.assertIn("Indigo", other_page)
+        self.assertNotIn("July 8", other_page.split("### Mentioned here")[0])
+        self.assertIn("|July 8]]", other_page.split("### Mentioned here")[1])
+        self.assertIn("applies from January 3, 2026", dashboard_section(page, "At a glance"))
+        for field in ("Friend of", "Sister of", "Birthday"):
+            self.assertIn(f"- {field} · [[", page)
+        birthday = next(
+            text
+            for name, text in notes.items()
+            if name.startswith("11 Claims/") and 'claim_key: "birthday"' in text
+        )
+        self.assertIn(path.removesuffix(".md"), dashboard_section(birthday, "About"))
+        self.assertNotIn(other_path.removesuffix(".md"), birthday.split("## Also mentioned")[0])
+        self.assertIn(other_path.removesuffix(".md"), dashboard_section(birthday, "Also mentioned"))
+
+
 class ReadableConnectionsTests(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("yaml"), "PyYAML not installed")
     def test_every_generated_markdown_note_has_constant_reading_class(self) -> None:
@@ -487,6 +576,9 @@ class ReadableConnectionsTests(unittest.TestCase):
         for title in ("People", "Active work", "Timeline", "Evidence"):
             self.assertIn(title, dashboard.split("## Graph views")[1])
         self.assertIn("Work", dashboard.split("## Graph views")[1])
+        choices = dashboard_section(dashboard, "People and projects")
+        self.assertIn("|Mira]] (Harbor)", choices)
+        self.assertIn("|Mira]] (Northstar)", choices)
         self.assertNotIn("Tedd Knowledge/", dashboard)
         _, harbor = note_for(notes, projects["projects"])
         head = harbor.split("## At a glance", 1)[1].split("## What Tedd remembers", 1)[0]

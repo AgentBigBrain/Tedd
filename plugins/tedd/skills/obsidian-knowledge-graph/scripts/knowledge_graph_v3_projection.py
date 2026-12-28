@@ -1150,8 +1150,15 @@ def _grouped_summary(
     return "\n".join(parts).rstrip() or "- None"
 
 
-def _claim_bucket(context: _ProjectionContext, record: ProjectionRecord) -> str:
+def _claim_bucket(
+    context: _ProjectionContext, record: ProjectionRecord, entity_id: str | None = None
+) -> str:
+    """Separate contextual mentions from facts attributed to this page's subject."""
     if "claim_periods" in context.graph:
+        if entity_id is not None:
+            surface = context.records.get(str(record.get("surface_ref")))
+            if not surface or entity_id not in surface.get("subject_refs", []):
+                return "mentioned"
         period = context.graph["claim_periods"].get(record["id"], "unavailable")
         return "current" if period == "effective" else period
     lifecycle = record.get("lifecycle")
@@ -1314,6 +1321,20 @@ def _graph_views(context: _ProjectionContext) -> list[str]:
     return [*lines, ""]
 
 
+def _dashboard_entities(context: _ProjectionContext, entities: list[ProjectionRecord]) -> list[str]:
+    """Distinguish namesakes using only the entries displayed on this dashboard."""
+    shown = entities[:10]
+    labels = [_record_label(entity, context.hooks, context.mode).casefold() for entity in shown]
+    links = []
+    for entity, label in zip(shown, labels, strict=True):
+        key = entity["id"]
+        if "projection_hot_set" in context.graph and labels.count(label) > 1:
+            links.append(_named_link(context, key))
+        elif link := _link_to_record(context, key):
+            links.append(link)
+    return links
+
+
 def _render_dashboard(context: _ProjectionContext) -> None:
     """Add the dashboard note ``00 Dashboard.md`` to ``context.notes``.
 
@@ -1397,11 +1418,7 @@ def _render_dashboard(context: _ProjectionContext) -> None:
             hooks.bullet(
                 [
                     hooks.wiki("30 Bases/entities.base", "Open the people and projects table"),
-                    *[
-                        link
-                        for entity in people_and_projects[:10]
-                        if (link := _link_to_record(context, entity["id"])) is not None
-                    ],
+                    *_dashboard_entities(context, people_and_projects),
                 ]
             ),
             "",
@@ -1573,8 +1590,19 @@ def _claim_dates(context: _ProjectionContext, claim: ProjectionRecord) -> str:
     return f"from {literal(claim.get('valid_from'))}" + (f" until {literal(end)}" if end else "")
 
 
+def _entity_claim_link(context: _ProjectionContext, claim: ProjectionRecord) -> str:
+    """Label the fact, so identical names or dates can carry different meanings."""
+    link = _link_to_record(context, claim["id"]) or ""
+    if "claim_periods" not in context.graph or not claim.get("key"):
+        return link
+    key = _bounded_display_text(claim, claim["key"], context.hooks, context.mode)
+    label = (key[:1].upper() + key[1:]).replace("_", " ")
+    return f"{context.hooks.markdown_literal(label)} · {link}"
+
+
 def _entity_claim_section(
     context: _ProjectionContext,
+    entity_id: str,
     claims: Iterable[ProjectionRecord],
 ) -> str:
     """Group permitted statements by interval for v4 or saved lifecycle for v3.
@@ -1583,22 +1611,32 @@ def _entity_claim_section(
     interval priority before the summary limit so an upcoming replacement
     cannot displace the value that still applies.
     """
+
+    def line(claim: ProjectionRecord) -> str:
+        text = _entity_claim_link(context, claim)
+        value = context.hooks.projection_value(claim, claim.get("value"), context.mode)
+        if "claim_periods" not in context.graph or value != _record_label(
+            claim, context.hooks, context.mode
+        ):
+            text += f" — {context.hooks.markdown_literal(value)}"
+        return (
+            f"{text}; "
+            f"{_claim_dates(context, claim)}; "
+            f"source: {context.hooks.markdown_literal(_source_tier_label(claim, context.hooks, context.mode))}"
+        )
+
     summary = _grouped_summary(
         context,
         claims,
-        lambda claim: (
-            f"{_link_to_record(context, claim['id'])} — "
-            f"{context.hooks.markdown_literal(context.hooks.projection_value(claim, claim.get('value'), context.mode))}; "
-            f"{_claim_dates(context, claim)}; "
-            f"source: {context.hooks.markdown_literal(_source_tier_label(claim, context.hooks, context.mode))}"
-        ),
-        lambda claim: _claim_bucket(context, claim),
+        line,
+        lambda claim: _claim_bucket(context, claim, entity_id),
         (
             ("current", "Current"),
             ("contested", "Contested"),
             ("upcoming", "Upcoming"),
             ("checking", "Needs checking"),
             ("historical", "Historical or replaced"),
+            ("mentioned", "Mentioned here, about a different subject"),
         ),
         prioritize_groups="claim_periods" in context.graph,
     )
@@ -1758,9 +1796,9 @@ def _named_link(context: _ProjectionContext, key: str) -> str:
     if not link:
         return "Unavailable"
     name = _entity_display_context(context, context.entities[key])
-    if name == "Context not shown" and context.entities[key].get("type") == "person":
-        return f"{link} (Check identity)"
     if name in ("global", "Context not shown", ""):
+        if context.entities[key].get("type") == "person":
+            return f"{link} (Check identity)"
         return link
     return f"{link} ({context.hooks.markdown_literal(name)})"
 
@@ -1863,9 +1901,7 @@ def _owner_sections(
     current = [
         row
         for row in visible.get("claims", [])
-        if _claim_bucket(context, row) == "current"
-        and (surface := context.records.get(str(row.get("surface_ref"))))
-        and entity["id"] in surface.get("subject_refs", [])
+        if _claim_bucket(context, row, entity["id"]) == "current"
     ]
     decisions = visible.get("decisions", [])
     accepted = [row for row in decisions if _decision_bucket(row) == "accepted"]
@@ -1896,7 +1932,12 @@ def _owner_sections(
                 detail += " · " + _activity_status(context, item)
             if label == "Open":
                 detail = _visible_owners(context, item)
-            lines.append(f"- **{label}** · {_link_to_record(context, item['id'])} · {detail}")
+            if label == "Now":
+                link = _entity_claim_link(context, item)
+                detail = f"applies from {detail}"
+            else:
+                link = _link_to_record(context, item["id"]) or ""
+            lines.append(f"- **{label}** · {link} · {detail}")
     if len(lines) == 1:
         return [], []
     tables = [
@@ -1988,7 +2029,7 @@ def _render_entity_notes(context: _ProjectionContext) -> None:
             context, entity, relations_by_entity.get(entity["id"], [])
         )
         grouped = context.records_by_entity.get(entity["id"], {})
-        claim_section = _entity_claim_section(context, grouped.get("claims", []))
+        claim_section = _entity_claim_section(context, entity["id"], grouped.get("claims", []))
         projected_aliases = (
             []
             if context.mode == "review_safe" and entity.get("sensitive")
@@ -2109,20 +2150,25 @@ def _render_entity_notes(context: _ProjectionContext) -> None:
 def _claim_entity_lines(
     context: _ProjectionContext,
     claim: ProjectionRecord,
-) -> list[str]:
-    if not _eligible_for_navigation(claim, context.mode):
-        return []
-    return [
-        context.hooks.wiki(
+) -> tuple[list[str], list[str]]:
+    """Keep a contextual backlink without making its target the subject of a fact."""
+    about: list[str] = []
+    mentions: list[str] = []
+    for ref in claim.get("entity_refs", []):
+        if ref not in context.navigable_entity_paths:
+            continue
+        link = context.hooks.wiki(
             context.entity_paths[ref],
             context.hooks.projection_value(
                 context.entities[ref], context.entities[ref].get("name"), context.mode
             )
             or "Entity",
         )
-        for ref in claim.get("entity_refs", [])
-        if ref in context.record_paths and ref in context.entity_paths
-    ]
+        if _claim_bucket(context, claim, ref) == "mentioned":
+            mentions.append(link)
+        else:
+            about.append(link)
+    return about, mentions
 
 
 def _claim_path(context: _ProjectionContext, claim: ProjectionRecord) -> str:
@@ -2192,7 +2238,7 @@ def _render_claim_notes(context: _ProjectionContext) -> None:
                     ),
                     "",
                     "## Entities",
-                    hooks.bullet(_claim_entity_lines(context, claim)),
+                    hooks.bullet([]),
                     "",
                     "## Lineage",
                     hooks.bullet(
@@ -2240,6 +2286,8 @@ def _render_claim_notes(context: _ProjectionContext) -> None:
         else:
             lineage.append("Replaced by: none")
         period = context.graph.get("claim_periods", {}).get(claim["id"])
+        about, mentions = _claim_entity_lines(context, claim)
+        canceled = "projection_hot_set" in context.graph and claim.get("lifecycle") == "canceled"
         context.notes[path] = "\n".join(
             [
                 hooks.frontmatter(
@@ -2260,7 +2308,7 @@ def _render_claim_notes(context: _ProjectionContext) -> None:
                         "source_tier": hooks.projection_value(
                             claim, claim.get("source_tier"), context.mode
                         ),
-                        "about": _claim_entity_lines(context, claim),
+                        "about": about,
                         "updated_at": claim.get("ended_at")
                         or claim.get("asserted_at")
                         or claim.get("valid_from"),
@@ -2268,6 +2316,7 @@ def _render_claim_notes(context: _ProjectionContext) -> None:
                 ),
                 f"# {hooks.markdown_literal(_record_label(claim, hooks, context.mode))}",
                 "",
+                *(["**Canceled** · Kept for history only.", ""] if canceled else []),
                 *(
                     [
                         f"Recorded interval: {period}, {_claim_dates(context, claim)}. Confirm planned events separately.",
@@ -2280,8 +2329,9 @@ def _render_claim_notes(context: _ProjectionContext) -> None:
                 f"- {hooks.markdown_literal(hooks.projection_value(claim, claim.get('value'), context.mode))}",
                 "",
                 "## About",
-                hooks.bullet(_claim_entity_lines(context, claim)),
+                hooks.bullet(about),
                 "",
+                *(["## Also mentioned", hooks.bullet(mentions), ""] if mentions else []),
                 "## Lineage",
                 hooks.bullet(lineage),
             ]
