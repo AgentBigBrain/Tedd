@@ -37,6 +37,31 @@ configured folder if it differs.
 Existing `Codex Knowledge` and custom folder names remain unchanged on upgrade.
 Setup does not move generated notes or rename your live folder.
 
+On v4, look for **At a glance** at the top of a person, client or project
+page. Collapse **Properties** if you need more space. If the page says it's
+partial, search the graph before assuming anything is missing.
+
+- **Now** names the fact and links to a dated statement about this subject.
+  Open it to check the source and when it applies. **Upcoming** stays separate.
+- **Last recorded** links to a recent event, decision, observation or
+  commitment. A plan can remain unconfirmed after its proposed date.
+- **Open** shows a follow-up and its recorded owners when visible. Follow
+  each person's link to check their identity, especially for namesakes.
+
+For namesakes, the dashboard shows visible context when available. If you
+see **Check identity**, confirm who the evidence describes before acting.
+**Mentioned here** keeps links to statements about another subject. On the
+statement itself, **About** lists the subjects and **Also mentioned** keeps
+context separate. A **Canceled** statement remains available as history.
+
+**Details by topic** previews up to five relationships, decisions and open
+follow-ups per table. **Timeline** groups up to five recent activities by
+date. The status beside an activity reflects this snapshot, so a plan can
+appear under the day it was reported with a later cancellation. Use the
+sections below for more history. The previews work without enabling Bases.
+Copy a Base outside the generated folder before sorting or filtering it.
+Sorting a shared table can change the file and affect every note using it.
+
 Each person or project note groups the records Tedd has connected to it:
 
 - **What Tedd remembers** separates current statements, items that need checking,
@@ -170,8 +195,21 @@ and hosts may differ; the notes and tables work without the snippet.
 
 ## Focus the native graph without changing memory
 
+On the v4 dashboard, go to **Graph views**. Copy the filter under **People**,
+**Active work**, **Timeline** or **Evidence**. Open Graph view, expand
+**Filters** and paste the query in the search field. The query already uses
+your configured folder. Replace the search text to switch views or clear it
+to undo the filter. The links next to the queries open related tables.
+
+To add colors, create one group per filter under **Color key** in the
+graph's **Groups** panel. Pick a contrasting color for each group in your
+theme. Remove the groups to undo this setup. Names, roles and status stay
+readable as text. Check the search field after switching workspaces or
+restarting. In a Windows walkthrough, loading a saved layout kept the last
+filter in the search field. Paste the desired query again if needed.
+
 For a quieter visual graph, open a person or project note and choose Obsidian's
-local graph. Set a small link depth first. If receipts or the dashboard dominate
+local graph. Start at depth 1. If receipts or the dashboard dominate
 that particular view, add filters like these and replace `<generated root>` with
 the folder shown by your configured dashboard:
 
