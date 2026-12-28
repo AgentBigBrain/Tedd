@@ -1325,11 +1325,15 @@ def _dashboard_entities(context: _ProjectionContext, entities: list[ProjectionRe
     """Distinguish namesakes using only the entries displayed on this dashboard."""
     shown = entities[:10]
     labels = [_record_label(entity, context.hooks, context.mode).casefold() for entity in shown]
+    identities = [
+        (label, _visible_context(context, entity).casefold())
+        for label, entity in zip(labels, shown, strict=True)
+    ]
     links = []
-    for entity, label in zip(shown, labels, strict=True):
+    for entity, identity in zip(shown, identities, strict=True):
         key = entity["id"]
-        if "projection_hot_set" in context.graph and labels.count(label) > 1:
-            links.append(_named_link(context, key))
+        if "projection_hot_set" in context.graph and labels.count(identity[0]) > 1:
+            links.append(_named_link(context, key, ambiguous=identities.count(identity) > 1))
         elif link := _link_to_record(context, key):
             links.append(link)
     return links
@@ -1797,29 +1801,37 @@ def _note_table(headers: tuple[str, ...], rows: list[tuple[str, ...]]) -> list[s
     return [row(headers), row(tuple("---" for _ in headers)), *map(row, rows), ""]
 
 
-def _named_link(context: _ProjectionContext, key: str) -> str:
+def _visible_context(context: _ProjectionContext, entity: ProjectionRecord) -> str:
+    """Use only the context that may actually distinguish one visible label from another."""
+    name = _entity_display_context(context, entity)
+    return "" if name in ("global", "Context not shown") else name
+
+
+def _named_link(context: _ProjectionContext, key: str, *, ambiguous: bool = False) -> str:
     """Identify an eligible person or project using its visible namespace when available."""
     if key not in context.navigable_entity_paths:
         return "Unavailable"
     link = _link_to_record(context, key)
     if not link:
         return "Unavailable"
-    name = _entity_display_context(context, context.entities[key])
-    if name in ("global", "Context not shown", ""):
-        if context.entities[key].get("type") == "person":
-            return f"{link} (Check identity)"
-        return link
-    return f"{link} ({context.hooks.markdown_literal(name)})"
+    entity = context.entities[key]
+    name = _visible_context(context, entity)
+    if name:
+        link += f" ({context.hooks.markdown_literal(name)})"
+    if ambiguous or (not name and entity.get("type") == "person"):
+        link += " (Check identity)"
+    return link
 
 
 def _visible_owners(context: _ProjectionContext, item: ProjectionRecord) -> str:
     """Limit visible owners after removing unavailable names."""
     owners = []
     for key in item.get("owner_refs", []):
-        if key in context.navigable_entity_paths:
-            owners.append(_named_link(context, key))
+        if key not in context.navigable_entity_paths:
+            continue
         if len(owners) == FOLD_VISIBLE_LIMIT:
-            break
+            return ", ".join(owners) + " · more owners"
+        owners.append(_named_link(context, key))
     return ", ".join(owners) or "No owner shown"
 
 

@@ -327,6 +327,22 @@ def dashboard_section(content: str, heading: str) -> str:
 
 
 class SignedSubjectTests(OutcomeFixture):
+    def test_duplicate_visible_context_does_not_resolve_a_namesake(self) -> None:
+        packet = self.packet(tier=USER)
+        packet["entities"] = [
+            {"id": "entity_east", "type": "project", "namespace": "east", "name": "River Centre"},
+            {"id": "entity_west", "type": "project", "namespace": "west", "name": "River Centre"},
+            {"id": "entity_a", "type": "person", "namespace": "entity_east", "name": "Daria Lake"},
+            {"id": "entity_b", "type": "person", "namespace": "entity_west", "name": "Daria Lake"},
+        ]
+        self.save(packet, ceiling=USER)
+        page = self.signed_pages()[self.root / "vault" / "Notes" / "00 Dashboard.md"].decode()
+        choices = dashboard_section(page, "People and projects")
+        self.assertEqual(choices.count("|Daria Lake]] (River Centre) (Check identity)"), 2)
+        self.assertEqual(choices.count("|River Centre]] (Check identity)"), 2)
+        self.assertNotIn("entity_east", choices)
+        self.assertNotIn("entity_west", choices)
+
     def test_canceled_claim_note_keeps_history_and_labels_it_in_the_body(self) -> None:
         with (
             mock.patch.object(graph, "utc_now", return_value=NOW),
@@ -655,6 +671,43 @@ class ReadableConnectionsTests(unittest.TestCase):
                 self.assertIn("**Open**", head)
                 self.assertIn("**Agreed**", head)
                 self.assertNotIn("11 Claims/", dashboard_section(page, "Timeline"))
+
+    def test_owner_preview_signals_only_an_additional_visible_owner(self) -> None:
+        data = readable_graph(extra_relations=7)
+        data["projection_hot_set"] = {"complete": True}
+        entities = cast(list[dict[str, object]], data["entities"])
+        owners = sorted(
+            (e for e in entities if str(e["name"]).startswith("Service ")),
+            key=lambda e: str(e["name"]),
+        )
+        self.assertEqual(len(owners), 7)
+        owners[5]["sensitive"] = True
+        project = next(str(e["id"]) for e in entities if e["type"] == "project")
+        loop = next(
+            r for r in cast(list[dict[str, object]], data["open_loops"]) if r["status"] == "open"
+        )
+
+        def preview(count: int) -> tuple[str, str]:
+            loop["owner_refs"] = [owner["id"] for owner in owners[:count]]
+            notes = kg.build_projection_notes(data, "review_safe", "Notes")
+            page = note_for(notes, project)[1]
+            if count == 7:
+                full = note_for(notes, str(loop["id"]))[1]
+                self.assertIn("|Service 06]]", full)
+                self.assertNotIn("Service 05", full)
+            return dashboard_section(page, "At a glance"), dashboard_section(
+                page, "Details by topic"
+            ).split("| Follow-up |")[1]
+
+        first = preview(5)
+        self.assertEqual(first, preview(6))
+        for before, after in zip(first, preview(7), strict=True):
+            self.assertNotIn("more owners", before)
+            self.assertEqual(after.replace(" · more owners", ""), before)
+            self.assertEqual(after.count(" · more owners"), 1)
+            self.assertLess(after.index("Service 00"), after.index("Service 04"))
+            self.assertNotIn("Service 05", after)
+            self.assertNotIn("Service 06", after)
 
     def test_table_boundaries_keep_links_navigable_and_preserve_full_details(self) -> None:
         for count in (5, 6, 25, 26):

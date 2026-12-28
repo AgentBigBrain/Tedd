@@ -47,6 +47,7 @@ partial, search the graph before assuming anything is missing.
   commitment. A plan can remain unconfirmed after its proposed date.
 - **Open** shows a follow-up and its recorded owners when visible. Follow
   each person's link to check their identity, especially for namesakes.
+  If you see **more owners**, open the follow-up for the remaining names.
 
 For namesakes, the dashboard shows visible context when available. If you
 see **Check identity**, confirm who the evidence describes before acting.
