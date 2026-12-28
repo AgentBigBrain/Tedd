@@ -9,10 +9,12 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
-- Open a [person or project in Obsidian](docs/OBSIDIAN_CONNECTIONS.md#start-with-a-person-or-project)
-  to follow recorded roles, decisions and open promises to their evidence.
-  Refreshed v4 pages distinguish a person mentioned in a statement from its
-  subject. The dashboard includes filters you can copy into Graph view.
+- Refreshed [v4 entity pages in Obsidian](docs/OBSIDIAN_CONNECTIONS.md#start-with-a-person-or-project)
+  now summarize visible facts, roles, decisions, recent activity and open
+  promises, including on site and repository pages. Each row shows one
+  item and counts any others in this view. **Current** and **Mentioned here**
+  separate facts about the subject from context. The dashboard adds filters
+  you can copy into Graph view. The store format and six Bases are unchanged.
 
 ## 2026-12-26: Repository updates
 

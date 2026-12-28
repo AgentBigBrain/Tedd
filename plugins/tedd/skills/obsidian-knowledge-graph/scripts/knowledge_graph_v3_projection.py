@@ -1531,8 +1531,11 @@ def _relations_by_entity(
             )
         ):
             continue
-        for entity_id in cast(tuple[str, str], endpoints):
-            relations.setdefault(entity_id, []).append(relation)
+        # A v4 page can be both ends of one relation. Keep the legacy layout intact.
+        source, target = cast(tuple[str, str], endpoints)
+        relations.setdefault(source, []).append(relation)
+        if source != target or "projection_hot_set" not in context.graph:
+            relations.setdefault(target, []).append(relation)
     for records in relations.values():
         records.sort(key=_record_sort_key)
     return relations
@@ -1905,6 +1908,12 @@ def _timeline(context: _ProjectionContext, records: list[ProjectionRecord]) -> l
     return lines
 
 
+def _overview_label(label: str, count: int) -> str:
+    """Count other eligible records in this row before any display limits."""
+    more = f" ({count - 1} more in this view)" if count > 1 else ""
+    return f"**{label}**{more}"
+
+
 def _owner_sections(
     context: _ProjectionContext,
     entity: ProjectionRecord,
@@ -1912,11 +1921,7 @@ def _owner_sections(
     relations: list[ProjectionRecord],
 ) -> tuple[list[str], list[str]]:
     """Build short v4 previews solely from the same navigable records as the details."""
-    if "projection_hot_set" not in context.graph or entity.get("type") not in (
-        "person",
-        "project",
-        "client",
-    ):
+    if "projection_hot_set" not in context.graph or not (grouped or relations):
         return [], []
     visible = {k: _navigable_records(context, records) for k, records in grouped.items()}
     current = [
@@ -1938,7 +1943,8 @@ def _owner_sections(
     roles = _role_rows(context, relations)
     lines = ["## At a glance"]
     if roles:
-        lines.append(f"- **Role** · {roles[0][0]} · {roles[0][1]}")
+        role = _overview_label("Role", len(relations))
+        lines.append(f"- {role} · {roles[0][0]} · {roles[0][1]}")
     for label, rows in (
         ("Now", current),
         ("Last recorded", history),
@@ -1958,7 +1964,7 @@ def _owner_sections(
                 detail = f"applies from {detail}"
             else:
                 link = _link_to_record(context, item["id"]) or ""
-            lines.append(f"- **{label}** · {link} · {detail}")
+            lines.append(f"- {_overview_label(label, len(rows))} · {link} · {detail}")
     if len(lines) == 1:
         return [], []
     tables = [

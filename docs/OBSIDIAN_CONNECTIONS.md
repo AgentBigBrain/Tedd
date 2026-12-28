@@ -37,22 +37,30 @@ configured folder if it differs.
 Existing `Codex Knowledge` and custom folder names remain unchanged on upgrade.
 Setup does not move generated notes or rename your live folder.
 
-On v4, look for **At a glance** at the top of a person, client or project
-page. Collapse **Properties** if you need more space. If the page says it's
-partial, search the graph before assuming anything is missing.
+Look for **At a glance** on refreshed v4 entity pages, including people,
+clients, projects, sites and repositories. Only rows with something to show
+appear. Collapse **Properties** if you need more space.
 
-- **Now** names the fact and links to a dated statement about this subject.
-  Open it to check the source and when it applies. **Upcoming** stays separate.
+- **Role** shows a relationship in its recorded direction, with its status.
+- **Now** links to the first **Current** fact about this subject. Check its
+  source and dates. **Upcoming**, **Contested** and historical facts stay
+  separate. **Mentioned here** points to facts about a different subject.
 - **Last recorded** links to a recent event, decision, observation or
   commitment. A plan can remain unconfirmed after its proposed date.
+- **Agreed** shows an accepted decision. See **Decisions** for proposals.
 - **Open** shows a follow-up and its recorded owners when visible. Follow
   each person's link to check their identity, especially for namesakes.
   If you see **more owners**, open the follow-up for the remaining names.
 
+For example, **Now** (2 more in this view) on a site page means the row
+shows one of three visible current facts. Open **What Tedd remembers**
+to see the list. Counts use distinct records before folding or shortening
+the lists. A decision can also be the latest activity, so read counts
+row by row. On a partial page, search the graph for omitted records.
+
 For namesakes, the dashboard shows visible context when available. If you
 see **Check identity**, confirm who the evidence describes before acting.
-**Mentioned here** keeps links to statements about another subject. On the
-statement itself, **About** lists the subjects and **Also mentioned** keeps
+On a statement, **About** lists the subjects and **Also mentioned** keeps
 context separate. A **Canceled** statement remains available as history.
 
 **Details by topic** previews up to five relationships, decisions and open
@@ -63,11 +71,11 @@ sections below for more history. The previews work without enabling Bases.
 Copy a Base outside the generated folder before sorting or filtering it.
 Sorting a shared table can change the file and affect every note using it.
 
-Each person or project note groups the records Tedd has connected to it:
+Below the overview, follow these links to inspect the records.
 
 - **What Tedd remembers** separates current statements, items that need checking,
   and historical or replaced statements. If none are selected, the page says so
-  without implying that the person or project has no other saved records.
+  without implying that the subject has no other saved records.
 - **Relationships** explains the direction and status of each saved connection,
   how it was recorded, and its evidence. Tedd does not infer the reverse connection.
 - **Decisions** groups choices by status. A `candidate` authority flag always
@@ -116,7 +124,7 @@ contract can be effective while a newer one is upcoming. If two supported
 statements overlap, check the contested entries and follow their evidence.
 For a planned move, look for confirmation that the person moved.
 
-When a large graph is only partly shown, the dashboard, person and project
+When a large graph is only partly shown, the dashboard, entity
 notes, and Claims table say **partial view**. Search the graph before
 concluding that a missing fact has no supporting evidence.
 

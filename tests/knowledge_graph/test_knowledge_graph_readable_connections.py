@@ -327,6 +327,93 @@ def dashboard_section(content: str, heading: str) -> str:
 
 
 class SignedSubjectTests(OutcomeFixture):
+    def _signed_notes(self) -> dict[str, str]:
+        return {
+            path.relative_to(self.root / "vault" / "Notes").as_posix(): data.decode()
+            for path, data in self.signed_pages().items()
+        }
+
+    def test_current_overview_counts_visible_facts_for_each_entity_kind(self) -> None:
+        """A signed page links the first eligible fact and counts the other two."""
+        kinds = ("person", "client", "project", "site", "repository", "service")
+        subjects = {kind: f"entity_overview_{kind}" for kind in kinds}
+        self.save(
+            {
+                **self.packet(tier=USER),
+                "entities": [
+                    {"id": key, "name": f"Sample {kind}", "type": kind, "namespace": "studio"}
+                    for kind, key in subjects.items()
+                ],
+            },
+            ceiling=USER,
+        )
+        claims = [
+            self.claim(
+                field,
+                f"{kind} {field}",
+                family="configuration",
+                surface_id=f"surface_{kind}_{field}",
+                subject_refs=[key],
+                entity_refs=[key],
+            )
+            for kind, key in subjects.items()
+            for field in ("region", "language", "format")
+        ]
+        self.save({**self.packet(tier=USER), "claims": claims}, ceiling=USER)
+        notes = self._signed_notes()
+        self.assertTrue(self.read("validate", full=True)["valid"])
+        for kind, key in subjects.items():
+            with self.subTest(kind=kind):
+                _, page = note_for(notes, key)
+                current = dashboard_section(page, "What Tedd remembers")
+                self.assertIn("### Current", current)
+                targets = internal_link_targets(current)
+                self.assertEqual(len(set(targets)), 3)
+                self.assertIn("## At a glance", page)
+                head = dashboard_section(page, "At a glance")
+                self.assertEqual(internal_link_targets(head), [targets[0]])
+                self.assertIn("**Now**", head)
+                self.assertIn("2 more in this view", head)
+
+    def test_overview_counts_distinct_records_before_folding(self) -> None:
+        """One record can point to a page twice or appear in two different rows."""
+        site = "entity_project"
+        self.save(
+            {
+                **self.packet(tier=USER),
+                "relations": [{"source": site, "target": site, "type": "mirrors"}],
+                "decisions": [self.decision(f"decision_choice_{i}") for i in range(3)],
+                "open_loops": [
+                    self.loop(f"loop_follow_up_{i}", owner_refs=[site]) for i in range(2)
+                ],
+                "observations": [self.note(f"item_{i}", f"Observation {i}") for i in range(26)],
+            },
+            ceiling=USER,
+        )
+        _, page = note_for(self._signed_notes(), site)
+        self.assertEqual(dashboard_section(page, "Relationships").count("mirrors"), 1)
+        self.assertIn("## At a glance", page)
+        head = dashboard_section(page, "At a glance")
+        rows = {row.split("**")[1]: row for row in head.splitlines() if row.startswith("- **")}
+        self.assertNotIn("more in this view", rows["Role"])
+        self.assertIn("2 more in this view", rows["Agreed"])
+        self.assertIn("1 more in this view", rows["Open"])
+        self.assertIn("30 more in this view", rows["Last recorded"])
+        self.assertNotIn("Now", rows)
+        self.save(
+            {
+                **self.packet(tier=USER, observed_at=NOW),
+                "claims": [self.claim("private", "Private fact", sensitive=True)],
+                "decisions": [self.decision("decision_private", decided_at=NOW, sensitive=True)],
+                "open_loops": [self.loop("loop_private", created_at=NOW, sensitive=True)],
+                "observations": [self.note("private", "Private note", sensitive=True)],
+            },
+            ceiling=USER,
+        )
+        _, after = note_for(self._signed_notes(), site)
+        self.assertEqual(head, dashboard_section(after, "At a glance"))
+        self.assertTrue(self.read("validate", full=True)["valid"])
+
     def test_duplicate_visible_context_does_not_resolve_a_namesake(self) -> None:
         packet = self.packet(tier=USER)
         packet["entities"] = [
@@ -396,16 +483,12 @@ class SignedSubjectTests(OutcomeFixture):
             ]
             self.save({**self.packet(tier=USER), "claims": claims}, ceiling=USER)
             state = self.read("state")
-            signed = self.signed_pages()
-            self.assertEqual(signed, self.signed_pages())
+            notes = self._signed_notes()
+            self.assertEqual(notes, self._signed_notes())
             self.assertEqual(state, self.read("state"))
             self.assertTrue(self.read("validate", full=True)["valid"])
             self.assertNotIn("Indigo", json.dumps(self.context()))
 
-        notes = {
-            path.relative_to(self.root / "vault" / "Notes").as_posix(): body.decode()
-            for path, body in signed.items()
-        }
         path, page = note_for(notes, first)
         other_path, other_page = note_for(notes, other)
         self.assertNotEqual(path, other_path)
@@ -418,6 +501,8 @@ class SignedSubjectTests(OutcomeFixture):
         self.assertNotIn("July 8", other_page.split("### Mentioned here")[0])
         self.assertIn("|July 8]]", other_page.split("### Mentioned here")[1])
         self.assertIn("applies from January 3, 2026", dashboard_section(page, "At a glance"))
+        self.assertIn("2 more in this view", dashboard_section(page, "At a glance"))
+        self.assertNotIn("more in this view", dashboard_section(other_page, "At a glance"))
         for field in ("Friend of", "Sister of", "Birthday"):
             self.assertIn(f"- {field} · [[", page)
         birthday = next(
@@ -672,6 +757,29 @@ class ReadableConnectionsTests(unittest.TestCase):
                 self.assertIn("**Agreed**", head)
                 self.assertNotIn("11 Claims/", dashboard_section(page, "Timeline"))
 
+    def test_partial_overview_counts_only_visible_records_and_endpoints(self) -> None:
+        data = readable_graph(extra_relations=2)
+        data["projection_hot_set"] = {"complete": False}
+        entities = cast(list[dict[str, object]], data["entities"])
+        project = next(str(e["id"]) for e in entities if e["type"] == "project")
+        services = [e for e in entities if str(e["name"]).startswith("Service ")]
+        services[0]["sensitive"] = True
+        edges = cast(list[dict[str, object]], data["relations"])
+        next(r for r in edges if r["target_entity_id"] == services[1]["id"])["sensitive"] = True
+        notes = kg.build_projection_notes(data, "review_safe", "Notes")
+        page = note_for(notes, project)[1]
+        head = dashboard_section(page, "At a glance")
+        self.assertIn("partial view", page)
+        self.assertIn("3 more in this view", head)
+        self.assertNotIn("Service ", head)
+        for entity in services:
+            self.assertNotIn("## At a glance", note_for(notes, str(entity["id"]))[1])
+        # A sensitive endpoint and a sensitive edge have the same effect as no edge.
+        visible = readable_graph()
+        visible["projection_hot_set"] = {"complete": False}
+        other = kg.build_projection_notes(visible, "review_safe", "Notes")
+        self.assertEqual(head, dashboard_section(note_for(other, project)[1], "At a glance"))
+
     def test_owner_preview_signals_only_an_additional_visible_owner(self) -> None:
         data = readable_graph(extra_relations=7)
         data["projection_hot_set"] = {"complete": True}
@@ -721,6 +829,10 @@ class ReadableConnectionsTests(unittest.TestCase):
                     text for path, text in notes.items() if path.startswith("10 Entities/Harbor ")
                 )
                 tables = dashboard_section(page, "Details by topic")
+                head = dashboard_section(page, "At a glance")
+                role = next(row for row in head.splitlines() if "**Role**" in row)
+                self.assertIn(f"{count - 1} more in this view", role)
+                self.assertNotIn("[[decoy]]", head)
                 self.assertEqual(tables.split("| Decision |")[0].count("\n| [["), 5)
                 self.assertIn(r"Proof \| été \[\[decoy\]\]", tables)
                 self.assertNotIn("[[decoy]]", tables)
@@ -728,7 +840,7 @@ class ReadableConnectionsTests(unittest.TestCase):
                 timeline = dashboard_section(page, "Timeline")
                 self.assertEqual(timeline.count("\n- [["), 5)
                 self.assertEqual(timeline.count("### 2026-09-18"), 1)
-                for target in internal_link_targets(tables.replace(r"\|", "|")):
+                for target in internal_link_targets(head + tables.replace(r"\|", "|")):
                     self.assertIn(target.removeprefix("Team 2.0/") + ".md", notes)
 
     def test_entity_note_explains_connections_and_preserves_every_relationship_link(self) -> None:
