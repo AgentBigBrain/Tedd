@@ -304,6 +304,7 @@ def exercise(scripts: Path, root: Path, step: str) -> dict[str, object]:
     manifest = json.loads(manifest_path.read_bytes())
     if dated:
         return dated_snapshot(graph, config, manifest_path.parent, manifest, context, state)
+    pages = verified_pages(graph, config, manifest_path.parent, manifest)
     return {
         "state": [state[k] for k in ("store_id", "generation", "watermark", "journal_head_hash")],
         "exact": record,
@@ -311,7 +312,26 @@ def exercise(scripts: Path, root: Path, step: str) -> dict[str, object]:
         "context": context["records"],
         "search": search,
         "notes": manifest["content_hashes"],
+        "layout": owner_pages(pages),
     }
+
+
+def verified_pages(graph, config, path, manifest) -> dict[str, bytes]:
+    key = json.loads(config.read_bytes())["projection_manifest_key"]
+    return dict(signed_files(graph, path, manifest, key))
+
+
+def owner_pages(pages: dict[str, bytes]) -> dict[str, str]:
+    """Only the dashboard and the two project pages have new layouts in this fixture."""
+    layout = {"00 Dashboard.md": pages["00 Dashboard.md"].decode()}
+    for key in ("entity_demo", "entity_other"):
+        name, text = next(
+            (n, data.decode())
+            for n, data in pages.items()
+            if n.startswith("10 Entities/") and f'kg_id: "{key}"'.encode() in data
+        )
+        layout[name] = text
+    return layout
 
 
 def signed_files(graph, path, manifest, key):
@@ -333,23 +353,26 @@ def signed_files(graph, path, manifest, key):
     for name, digest in hashes.items():
         data = (path / name).read_bytes()
         assert hashlib.sha256(data).hexdigest() == digest
+        assert graph.projection_file_marker(key, manifest["root_id"], name).encode() in data
         yield name, data
 
 
 def dated_snapshot(graph, config, path, manifest, context, state):
     """Expose only the intentional layout differences after verification."""
     hashes = manifest["content_hashes"]
-    key = json.loads(config.read_bytes())["projection_manifest_key"]
     affected = {"00 Dashboard.md", "30 Bases/claims.base"}
     claims = {}
-    for name, data in signed_files(graph, path, manifest, key):
+    pages = verified_pages(graph, config, path, manifest)
+    layout = owner_pages(pages)
+    affected.update(layout)
+    for name, data in pages.items():
         if name.startswith("10 Entities/") and b'kg_id: "entity_demo"' in data:
             affected.add(name)
             entity = data.decode()
         if name.startswith("11 Claims/"):
             affected.add(name)
             claims[name] = data.decode()
-    assert len(claims) == 2 and len(affected) == 5
+    assert len(claims) == 2 and len(affected) == 6
     for claim in claims.values():
         if "Austin" in claim:
             # The redacted decision shares this statement's evidence.
@@ -366,6 +389,7 @@ def dated_snapshot(graph, config, path, manifest, context, state):
         "adjusted": sorted(affected),
         "claims": claims,
         "entity": entity,
+        "layout": layout,
         "dashboard": (path / "00 Dashboard.md").read_text(encoding="utf-8"),
         "table": (path / "30 Bases/claims.base").read_text(encoding="utf-8"),
         "digest": manifest["graph_sha256"],
@@ -420,8 +444,17 @@ class CrossReleaseTests(unittest.TestCase):
             for reading in (before, after):
                 self.assertEqual(original["state"], reading["state"])
                 self.assertEqual(original["hashes"].keys(), reading["hashes"].keys())
+                self.assertEqual(reading["adjusted"], original["adjusted"])
                 changed = {k for k, v in original["hashes"].items() if reading["hashes"][k] != v}
                 self.assertEqual(changed, set(original["adjusted"]))
+                self.assertIn("## Graph views", reading["dashboard"])
+                self.assertIn("## Timeline", reading["entity"])
+                overview = reading["entity"].split("## At a glance")[1].split("\n## ")[0]
+                self.assertIn("Austin" if reading is before else "Denver", overview)
+                self.assertNotIn("Denver" if reading is before else "Austin", overview)
+                for name, text in reading["layout"].items():
+                    if 'kg_id: "entity_other"' in text:
+                        self.check_insertions(name, original["layout"][name], text)
                 for path, claim in reading["claims"].items():
                     self.assertIn(path.removesuffix(".md"), reading["entity"])
                     original_city = "Austin" in claim
@@ -434,6 +467,35 @@ class CrossReleaseTests(unittest.TestCase):
             self.assertEqual(before, self.run_stage(ROOT / SCRIPTS, root, "dated-before"))
             self.assertEqual(original, self.run_stage(old, root, "dated-check"))
 
+    def check_insertions(self, name: str, original: str, text: str) -> None:
+        """Removing just the new sections must recover the exact earlier signed page."""
+        self.assertNotIn("Erase this example", text)
+        if name == "00 Dashboard.md":
+            self.assertIn("30 Bases/events.base", text)
+            sections = [("Graph views", "How to read this view")]
+        else:
+            self.assertIn("Observations/", text)
+            self.assertIn("## Timeline", text)
+            first = "Details by topic" if "## Details by topic" in text else "Timeline"
+            sections = [("At a glance", "What Tedd remembers"), (first, "Relationships")]
+        for start, end in sections:
+            begin = "\n## " + start + "\n"
+            self.assertEqual(text.count(begin), 1)
+            text = text[: text.index(begin)] + text[text.index("\n## " + end + "\n") :]
+        self.assertEqual(text, original)
+
+    def compare_layout(self, earlier: dict, candidate: dict) -> None:
+        unchanged = set(earlier) - {"notes", "layout"}
+        self.assertEqual(earlier.keys(), candidate.keys())
+        for field in unchanged:
+            self.assertEqual(earlier[field], candidate[field], field)
+        self.assertEqual(earlier["notes"].keys(), candidate["notes"].keys())
+        self.assertEqual(earlier["layout"].keys(), candidate["layout"].keys())
+        changed = {k for k, v in earlier["notes"].items() if candidate["notes"][k] != v}
+        self.assertEqual(changed, set(earlier["layout"]))
+        for name, text in candidate["layout"].items():
+            self.check_insertions(name, earlier["layout"][name], text)
+
     def test_released_graphs_round_trip_through_current_readers(self) -> None:
         from platform_support import set_private_path_mode
 
@@ -445,7 +507,16 @@ class CrossReleaseTests(unittest.TestCase):
                 graph = tmp / "original"
                 original = self.run_stage(old, graph, "create")
                 current = ROOT / SCRIPTS
-                self.assertEqual(self.run_stage(current, graph, "candidate"), original)
+                personal = graph / "vault" / "Untouched.md"
+                personal.write_text("Keep", encoding="utf-8")
+                candidate = self.run_stage(current, graph, "candidate")
+                self.compare_layout(original, candidate)
+                unrelated = {**candidate["notes"], "30 Bases/events.base": "changed"}
+                with self.assertRaises(AssertionError):
+                    self.compare_layout(original, {**candidate, "notes": unrelated})
+                self.assertEqual(self.run_stage(current, graph, "check"), candidate)
+                self.assertEqual(self.run_stage(old, graph, "check"), original)
+                self.assertEqual(personal.read_text("utf-8"), "Keep")
                 copy = graph / "backup.db"
                 manifest = json.loads((graph / "backup.db.manifest.json").read_bytes())
                 self.assertEqual(manifest["format"], "knowledge-graph-v4-sqlite-backup")
@@ -466,14 +537,23 @@ class CrossReleaseTests(unittest.TestCase):
                 recovered = self.run_stage(current, restored, "restore")
                 # The independent vault has a different ownership key and signatures.
                 self.assertEqual(recovered.pop("notes").keys(), original["notes"].keys())
-                self.assertEqual(recovered, {k: v for k, v in original.items() if k != "notes"})
+                restored_layout = recovered.pop("layout")
+                for path, text in candidate["layout"].items():
+                    self.assertEqual(
+                        restored_layout[path].split("<!-- codex-generated:")[0],
+                        text.split("<!-- codex-generated:")[0],
+                    )
+                self.assertEqual(
+                    recovered, {k: v for k, v in original.items() if k not in ("notes", "layout")}
+                )
                 with target.open("r+b") as database:
                     database.write(b"bad header")
                 with self.assertRaises(AssertionError):
                     self.run_stage(current, restored, "check")
                 changed = self.run_stage(current, graph, "write")
                 self.assertEqual(changed["state"][2], original["state"][2] + 1)
-                self.assertEqual(self.run_stage(old, graph, "check"), changed)
+                self.compare_layout(self.run_stage(old, graph, "check"), changed)
+                self.assertEqual(personal.read_text("utf-8"), "Keep")
 
 
 if __name__ == "__main__":
