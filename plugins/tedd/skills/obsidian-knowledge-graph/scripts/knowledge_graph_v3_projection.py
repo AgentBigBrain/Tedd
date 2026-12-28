@@ -1603,7 +1603,7 @@ def _entity_claim_link(context: _ProjectionContext, claim: ProjectionRecord) -> 
 def _entity_claim_section(
     context: _ProjectionContext,
     entity_id: str,
-    claims: Iterable[ProjectionRecord],
+    claims: list[ProjectionRecord],
 ) -> str:
     """Group permitted statements by interval for v4 or saved lifecycle for v3.
 
@@ -1612,12 +1612,21 @@ def _entity_claim_section(
     cannot displace the value that still applies.
     """
 
+    # A history of one field keeps its original signed detail lines. Only
+    # visible fields can warrant disambiguation on this page.
+    mixed = (
+        "claim_periods" in context.graph
+        and len({item.get("key") for item in _navigable_records(context, claims)}) > 1
+    )
+
     def line(claim: ProjectionRecord) -> str:
-        text = _entity_claim_link(context, claim)
+        text = (
+            _entity_claim_link(context, claim)
+            if mixed
+            else _link_to_record(context, claim["id"]) or ""
+        )
         value = context.hooks.projection_value(claim, claim.get("value"), context.mode)
-        if "claim_periods" not in context.graph or value != _record_label(
-            claim, context.hooks, context.mode
-        ):
+        if not mixed or value != _record_label(claim, context.hooks, context.mode):
             text += f" — {context.hooks.markdown_literal(value)}"
         return (
             f"{text}; "

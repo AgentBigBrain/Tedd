@@ -450,6 +450,9 @@ class CrossReleaseTests(unittest.TestCase):
                 self.assertIn("## Graph views", reading["dashboard"])
                 self.assertIn("## Timeline", reading["entity"])
                 overview = reading["entity"].split("## At a glance")[1].split("\n## ")[0]
+                self.assertIn("**Now** · City · [[", overview)
+                for city in ("Austin", "Denver"):
+                    self.assertIn(f"|{city}]] — {city}; from ", reading["entity"])
                 self.assertIn("Austin" if reading is before else "Denver", overview)
                 self.assertNotIn("Denver" if reading is before else "Austin", overview)
                 for name, text in reading["layout"].items():
