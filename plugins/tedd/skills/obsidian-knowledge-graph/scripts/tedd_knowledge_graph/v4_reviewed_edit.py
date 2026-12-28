@@ -143,6 +143,7 @@ def decode(
 
 
 def denied() -> V4CLIError:
+    """Return a scope_denied error without revealing whether a record exists."""
     return V4CLIError("The edit is unavailable in this scope", code="scope_denied")
 
 
