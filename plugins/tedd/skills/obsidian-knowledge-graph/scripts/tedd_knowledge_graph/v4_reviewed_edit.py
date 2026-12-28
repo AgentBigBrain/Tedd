@@ -30,10 +30,10 @@ class _Edit:
 
 @dataclass(frozen=True, kw_only=True)
 class FactChange(_Edit):
-    """Attribute one recorded fact to a different person, or undo the move."""
+    """Correct one fact, change its subject, end a condition or undo an edit."""
 
     field = "fact_change"
-    subject_id: str
+    subject_id: str | None
 
     def fingerprint(self, source: str, consumer: str, digest: Callable[[object], str]) -> str:
         """Sign the original target, reviewed revision, destination and subscription."""
@@ -103,14 +103,18 @@ def decode(
     subscription = _identifier(change["subscription_id"], pattern)
     target = _identifier(change["target_id"], pattern)
     if field == FactChange.field:
-        if action not in ("reassign", "undo") or set(change) != fields | {"subject_id"}:
+        subject = None
+        if action == "reassign" or (action == "undo" and "subject_id" in change):
+            fields.add("subject_id")
+            subject = _identifier(change.get("subject_id"), pattern)
+        if action not in ("reassign", "correct", "end", "undo") or set(change) != fields:
             raise V4CLIError("Invalid fact action or fields", code="invalid_request")
         return FactChange(
             subscription_id=subscription,
             target_id=target,
             expected_revision=revision,
             action=action,
-            subject_id=_identifier(change["subject_id"], pattern),
+            subject_id=subject,
         )
     policy = change.get("gap_policy")
     if policy == "keep_prior_ends" and action in ("cancel", "reschedule"):
@@ -180,7 +184,12 @@ def scope(
     if not rows or len(rows) > MAX_MEMBERS:
         raise denied()
     subjects = None if selector["all"] else set(selector["entity_ids"])
-    if isinstance(edit, FactChange) and subjects is not None and edit.subject_id not in subjects:
+    if (
+        isinstance(edit, FactChange)
+        and edit.subject_id
+        and subjects is not None
+        and edit.subject_id not in subjects
+    ):
         raise denied()
     for row in rows:
         if (

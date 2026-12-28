@@ -126,7 +126,7 @@ def prepare(
     edit: FactChange, packet: Row, target: Row, stable_id: Callable[[str, object], str]
 ) -> None:
     """Build one replacement using the ordinary claim normalizer and redaction rules."""
-    if edit.action != "reassign":
+    if edit.action not in ("correct", "reassign"):
         return
     source = cast(Row, packet["source"])
     value = source.get("excerpt")
@@ -134,7 +134,7 @@ def prepare(
         raise V4CLIError(
             "Supply the exact corrected value in source.excerpt", code="invalid_request"
         )
-    subject = edit.subject_id
+    subject = edit.subject_id or cast(list[str], target["entity_refs"])[0]
     raw: Row = {
         "family": "personal",
         "key": target["key"],
@@ -143,8 +143,12 @@ def prepare(
         "entity_refs": [subject],
         "valid_from": target["valid_from"],
     }
-    raw["surface_id"] = stable_id(
-        "surface", {"family": "personal", "key": target["key"], "subject_refs": [subject]}
+    raw["surface_id"] = (
+        stable_id(
+            "surface", {"family": "personal", "key": target["key"], "subject_refs": [subject]}
+        )
+        if edit.subject_id
+        else target["surface_ref"]
     )
     packet["claims"] = [raw]
 
@@ -175,6 +179,61 @@ def _withdraw(row: Row, observed: str) -> None:
     )
 
 
+def _check_chain(target: Row, records: dict[str, Row], observed: str) -> Row | None:
+    """Accept a nonoverlapping interval on a forward-only chain, or request review."""
+    start = str(target["valid_from"])
+    end = target.get("valid_to")
+    if (
+        instant(start) is None
+        or time_value(start) > time_value(observed)
+        or (
+            end is not None
+            and (
+                not isinstance(end, str) or not instant(end) or time_value(end) <= time_value(start)
+            )
+        )
+    ):
+        raise _review()
+    if target.get("lifecycle") == "current" and target.get("active") is True:
+        if target.get("superseded_by"):
+            raise _review()
+    elif (
+        target.get("lifecycle") != "superseded" or target.get("active") is not False or end is None
+    ):
+        raise _review()
+    predecessor = None
+    for row in records.values():
+        if row.get("surface_ref") != target["surface_ref"]:
+            raise _review()
+        if row["lifecycle"] == "canceled":
+            continue
+        if row["lifecycle"] not in ("current", "superseded") or not instant(row.get("valid_from")):
+            raise _review()
+        nxt = row.get("superseded_by")
+        if nxt:
+            later = records.get(str(nxt))
+            if (
+                not later
+                or later["valid_from"] != row["valid_to"]
+                or later["lifecycle"] == "canceled"
+                or time_value(str(later["valid_from"])) <= time_value(str(row["valid_from"]))
+            ):
+                raise _review()
+        if nxt == target["id"]:
+            if predecessor:
+                raise _review()
+            predecessor = row
+        if row is target:
+            continue
+        if row.get("valid_to") is not None and time_value(str(row["valid_to"])) <= time_value(
+            start
+        ):
+            continue
+        if end is None or time_value(str(row["valid_from"])) < time_value(str(end)):
+            raise _review()
+    return predecessor
+
+
 def _undo(
     connection: sqlite3.Connection,
     edit: FactChange,
@@ -190,10 +249,14 @@ def _undo(
            WHERE t.record_id=? AND t.revision=? AND c.collection='claims' LIMIT 4""",
         (edit.target_id, edit.expected_revision),
     ).fetchall()
-    if len(changes) != 2:
+    if not changes or len(changes) > 3:
         raise _review()
     details = json.loads(changes[0]["details_json"] or "{}").get("fact_change", {})
-    if details.get("action") != "reassign" or details.get("target_id") != edit.target_id:
+    if (
+        details.get("action") not in ("correct", "reassign", "end")
+        or details.get("target_id") != edit.target_id
+        or (details["action"] == "reassign") != bool(edit.subject_id)
+    ):
         raise _review()
     marks = ",".join("?" for _ in records)
     if connection.execute(
@@ -215,6 +278,23 @@ def _undo(
             records[key] = restored
 
 
+def _single_report(connection: sqlite3.Connection, edit: FactChange, target: Row) -> bool:
+    """A separate, reviewed end dates the interval without adding a second report."""
+    refs = cast(list[str], target["evidence_refs"])
+    if len(refs) == 1:
+        return True
+    if edit.action != "correct" or len(refs) != 2 or not target.get("valid_to"):
+        return False
+    ended = connection.execute(
+        """SELECT 1 FROM mutation_changes c JOIN mutations m ON m.watermark=c.watermark
+           WHERE c.record_id=? AND c.revision=? AND m.source_ref=?
+             AND json_extract(m.details_json,'$.fact_change.target_id')=c.record_id
+             AND json_extract(m.details_json,'$.fact_change.action')='end'""",
+        (edit.target_id, edit.expected_revision, refs[-1]),
+    ).fetchone()
+    return ended is not None
+
+
 def revise(
     connection: sqlite3.Connection,
     edit: FactChange,
@@ -234,7 +314,7 @@ def revise(
     ):
         raise _review()
     original = {str(row["id"]): row for row in items if row["id"] in members}
-    if set(original) != members:
+    if set(original) != members or len(items) != len({row["id"] for row in items}):
         raise denied()
     records = {k: dict(row) for k, row in original.items()}
     target = records[target_id]
@@ -242,30 +322,50 @@ def revise(
     if edit.action == "undo":
         _undo(connection, edit, records, revisions, observed)
     else:
-        additions = [row for row in items if row["id"] not in members]
-        if (
-            len(records) != 1
-            or len(additions) != 1
-            or len(cast(list[str], target["evidence_refs"])) != 1
-        ):
-            raise _review()
-        added = additions[0]
-        if (
-            target["lifecycle"] != "current"
-            or target.get("active") is not True
-            or target.get("superseded_by")
-            or target.get("valid_to") is not None
-            or not instant(target.get("valid_from"))
-            or time_value(str(target["valid_from"])) > time_value(observed)
-            or added.get("lifecycle") != "current"
-            or added["valid_from"] != target["valid_from"]
-            or source.get("excerpt") != target["value"]
-            or added["value"] != target["value"]
-            or added.get("entity_refs") != [edit.subject_id]
-        ):
-            raise _review()
-        successor = str(added["id"])
-        _withdraw(target, observed)
+        prior = _check_chain(target, records, observed)
+        if edit.action == "end":
+            if (
+                target["lifecycle"] != "current"
+                or target["valid_to"] is not None
+                or time_value(observed) <= time_value(str(target["valid_from"]))
+            ):
+                raise _review()
+            target.update(
+                active=False, lifecycle="superseded", valid_to=observed, ended_at=observed
+            )
+        else:
+            additions = [row for row in items if row["id"] not in members]
+            if (
+                len(additions) != 1
+                or len(records) >= MAX_MEMBERS
+                or not _single_report(connection, edit, target)
+            ):
+                raise _review()
+            added = additions[0]
+            successor = str(added["id"])
+            if (
+                added.get("lifecycle") != "current"
+                or added["valid_from"] != target["valid_from"]
+                or added["value"] != source.get("excerpt")
+                or (added["value"] == target["value"]) != bool(edit.subject_id)
+            ):
+                raise _review()
+            if edit.subject_id:
+                if (
+                    prior
+                    or len(records) != 1
+                    or target["valid_to"] is not None
+                    or added.get("entity_refs") != [edit.subject_id]
+                ):
+                    raise _review()
+            else:
+                if added["surface_ref"] != target["surface_ref"]:
+                    raise denied()
+                for field in ("active", "lifecycle", "valid_to", "ended_at", "superseded_by"):
+                    added[field] = target[field]
+                if prior:
+                    prior["superseded_by"] = successor
+            _withdraw(target, observed)
     intervals: Row = {}
     for key, row in records.items():
         if original[key] == row:

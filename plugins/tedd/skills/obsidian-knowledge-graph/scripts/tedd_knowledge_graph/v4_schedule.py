@@ -33,15 +33,19 @@ def _original_interval(
     for _ in range(64):
         if revision == 1:
             # A middle occurrence can have been created already superseded.
-            # Follow the reviewed postponement back to its original interval.
+            # Follow the reviewed postponement or correction to the original interval.
             earlier = connection.execute(
                 """
                 SELECT old.record_id,old.revision FROM mutation_changes n
                 JOIN mutations m ON m.watermark=n.watermark
                 JOIN mutation_changes old ON old.watermark=n.watermark
-                  AND old.record_id=json_extract(m.details_json,'$.schedule_change.target_id')
+                  AND old.record_id=CASE
+                    WHEN json_extract(m.details_json,'$.schedule_change.action')='reschedule'
+                      THEN json_extract(m.details_json,'$.schedule_change.target_id')
+                    WHEN json_extract(m.details_json,'$.fact_change.action')='correct'
+                      THEN json_extract(m.details_json,'$.fact_change.target_id')
+                  END
                 WHERE n.record_id=? AND n.revision=1
-                  AND json_extract(m.details_json,'$.schedule_change.action')='reschedule'
                 """,
                 (key,),
             ).fetchone()
@@ -81,8 +85,10 @@ def _original_interval(
                 """
                 SELECT 1 FROM mutation_changes c JOIN mutations m ON m.watermark=c.watermark
                 WHERE c.record_id=? AND c.revision=?
-                  AND json_extract(m.details_json,'$.schedule_change.target_id')=c.record_id
-                  AND json_extract(m.details_json,'$.schedule_change.action')='undo'
+                  AND ((json_extract(m.details_json,'$.schedule_change.target_id')=c.record_id
+                       AND json_extract(m.details_json,'$.schedule_change.action')='undo')
+                   OR (json_extract(m.details_json,'$.fact_change.target_id')=c.record_id
+                       AND json_extract(m.details_json,'$.fact_change.action')='undo'))
                 """,
                 (key, revision + 1),
             ).fetchone()

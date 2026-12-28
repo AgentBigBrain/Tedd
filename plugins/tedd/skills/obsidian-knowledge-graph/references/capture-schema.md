@@ -470,6 +470,39 @@ For an explicit undo, use a fresh statement, `"action": "undo"`, the
 Preview again. Undo adds revisions while the affected history is intact.
 It cannot silently displace a later report.
 
+### Correct a value or end a condition
+
+First separate what was **reported** from what is **supported for a date**.
+Use the subject's exact scope. A dated source and its original revision
+can show what someone said in March, if still authorized and available.
+A later correction can change which value is now supported for March.
+Check the effective interval and any disputes. The start is inclusive and
+the end exclusive. A later confirmation date does not change the start.
+Current context alone may omit the old report. Never widen a search to
+recover hidden or withdrawn evidence.
+
+Use the [same reviewed packet](#correct-the-person-on-one-fact) and omit
+`subject_id` for the following edits to a person's directly supported fact.
+
+- If the original value was wrong, use `"action": "correct"` and put the
+  corrected value in `source.excerpt`. For instance, correct June 8 to
+  July 8 without adding a year, age or reminder. The new assertion takes
+  the original interval. Review any predecessor link and the later value
+  that stays in force. Independent corroboration needs separate review.
+- If a role ended at the statement time, use `"action": "end"`. This sets
+  the end of that open fact to `source.observed_at`. Include the actual
+  time zone offset. A separate role remains unchanged. If the end is
+  unknown or differs from that time, do not invent a date or backdate
+  evidence to use this action.
+- To reverse either edit use `"action": "undo"`, a new statement and the
+  original target's latest revision. Stop if affected records changed.
+
+For a **real change**, capture a new dated claim on the existing surface
+with the supported start and reviewed replacement policy. Keep unresolved
+disagreements visible. Give a temporary exception its own explicit limits
+and keep the default separate. Neither a correction nor expiry is a
+request to erase evidence.
+
 ### Change one pending schedule
 
 For a v4 graph, use a separate reviewed capture packet for one explicit

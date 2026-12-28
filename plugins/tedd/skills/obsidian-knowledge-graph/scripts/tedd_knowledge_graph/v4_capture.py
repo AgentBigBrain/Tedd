@@ -1188,6 +1188,9 @@ def _edit_plan(
         change = v4_fact_change.revise(
             store.connection, edit, members, revisions, items, source, now
         )
+        result["claim_outcomes"] = {
+            row["id"]: row["lifecycle"] for row in items if row["id"] == change["successor"]
+        }
         deadline = None
     else:
         change, deadline = v4_schedule.revise(
@@ -1322,14 +1325,17 @@ def _normalize_capture(
     producer: dict[str, object],
     edit: v4_reviewed_edit.ReviewedEdit | None,
 ) -> dict[str, object]:
-    """Validate the destination before generic capture can merge or replace a fact."""
-    if (
-        isinstance(edit, v4_reviewed_edit.FactChange)
-        and edit.action == "reassign"
-        and len(_graph_records(graph, "claim_surfaces")) != 1
-    ):
-        raise V4CLIError("Review the destination history", code="review_required")
-    return _object_dict(
+    """Normalize a replacement without letting it change later claims."""
+    # Build a replacement through ordinary normalization without letting the
+    # generic conflict policy change later claims. Rejoin the full signed
+    # history before checking the requested interval and validating the diff.
+    history = None
+    if isinstance(edit, v4_reviewed_edit.FactChange) and raw_packet.get("claims"):
+        if edit.action == "reassign" and len(_graph_records(graph, "claim_surfaces")) != 1:
+            raise V4CLIError("Review the destination's existing history", code="review_required")
+        history = _graph_records(graph, "claims")
+        graph["claims"] = []
+    result = _object_dict(
         _legacy().capture_packet(
             graph,
             raw_packet,
@@ -1342,6 +1348,9 @@ def _normalize_capture(
         ),
         label="Capture result",
     )
+    if history is not None:
+        _graph_records(graph, "claims").extend(history)
+    return result
 
 
 def _execute_capture(
