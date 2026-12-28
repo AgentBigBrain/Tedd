@@ -19,6 +19,17 @@ An older projector may label a future value current or overwrite a local
 edit. After rollback, keep refresh disabled on older builds. Verify dates
 against stored evidence and resume refresh only with a compatible writer.
 
+Use the v4 entity overview and timeline to find a record. Each overview row
+counts additional distinct records visible in that row before folding. On
+partial pages, search the graph for omissions. Follow links to check the
+subject, date, status and evidence. **Current** concerns the subject.
+**Mentioned here** supplies context only. Keep canceled statements in
+history and check the recorded owner of open work.
+Leave an unconfirmed plan separate from a promise. For a focused view,
+suggest the dashboard's **Graph views** filters or a depth-one local graph.
+Leave settings to the owner. Sort a separate copy of a Base outside the
+generated folder to keep the signed file intact.
+
 ```bash
 python3 -B scripts/knowledge_graph.py project --mode review_safe
 ```

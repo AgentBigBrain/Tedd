@@ -11,6 +11,7 @@ from importlib import import_module
 from typing import Protocol, cast
 from unittest import mock
 
+from tests.knowledge_graph.outcome_support import NOW, SCOPE, USER, OutcomeFixture, graph, v4
 from tests.support.paths import GRAPH_SCRIPTS as SCRIPT_DIRECTORY
 
 SCRIPT = SCRIPT_DIRECTORY / "knowledge_graph.py"
@@ -325,6 +326,195 @@ def dashboard_section(content: str, heading: str) -> str:
     return content[start:] if end < 0 else content[start:end]
 
 
+class SignedSubjectTests(OutcomeFixture):
+    def _signed_notes(self) -> dict[str, str]:
+        return {
+            path.relative_to(self.root / "vault" / "Notes").as_posix(): data.decode()
+            for path, data in self.signed_pages().items()
+        }
+
+    def test_current_overview_counts_visible_facts_for_each_entity_kind(self) -> None:
+        """A signed page links the first eligible fact and counts the other two."""
+        kinds = ("person", "client", "project", "site", "repository", "service")
+        subjects = {kind: f"entity_overview_{kind}" for kind in kinds}
+        self.save(
+            {
+                **self.packet(tier=USER),
+                "entities": [
+                    {"id": key, "name": f"Sample {kind}", "type": kind, "namespace": "studio"}
+                    for kind, key in subjects.items()
+                ],
+            },
+            ceiling=USER,
+        )
+        claims = [
+            self.claim(
+                field,
+                f"{kind} {field}",
+                family="configuration",
+                surface_id=f"surface_{kind}_{field}",
+                subject_refs=[key],
+                entity_refs=[key],
+            )
+            for kind, key in subjects.items()
+            for field in ("region", "language", "format")
+        ]
+        self.save({**self.packet(tier=USER), "claims": claims}, ceiling=USER)
+        notes = self._signed_notes()
+        self.assertTrue(self.read("validate", full=True)["valid"])
+        for kind, key in subjects.items():
+            with self.subTest(kind=kind):
+                _, page = note_for(notes, key)
+                current = dashboard_section(page, "What Tedd remembers")
+                self.assertIn("### Current", current)
+                targets = internal_link_targets(current)
+                self.assertEqual(len(set(targets)), 3)
+                self.assertIn("## At a glance", page)
+                head = dashboard_section(page, "At a glance")
+                self.assertEqual(internal_link_targets(head), [targets[0]])
+                self.assertIn("**Now**", head)
+                self.assertIn("2 more in this view", head)
+
+    def test_overview_counts_distinct_records_before_folding(self) -> None:
+        """One record can point to a page twice or appear in two different rows."""
+        site = "entity_project"
+        self.save(
+            {
+                **self.packet(tier=USER),
+                "relations": [{"source": site, "target": site, "type": "mirrors"}],
+                "decisions": [self.decision(f"decision_choice_{i}") for i in range(3)],
+                "open_loops": [
+                    self.loop(f"loop_follow_up_{i}", owner_refs=[site]) for i in range(2)
+                ],
+                "observations": [self.note(f"item_{i}", f"Observation {i}") for i in range(26)],
+            },
+            ceiling=USER,
+        )
+        _, page = note_for(self._signed_notes(), site)
+        self.assertEqual(dashboard_section(page, "Relationships").count("mirrors"), 1)
+        self.assertIn("## At a glance", page)
+        head = dashboard_section(page, "At a glance")
+        rows = {row.split("**")[1]: row for row in head.splitlines() if row.startswith("- **")}
+        self.assertNotIn("more in this view", rows["Role"])
+        self.assertIn("2 more in this view", rows["Agreed"])
+        self.assertIn("1 more in this view", rows["Open"])
+        self.assertIn("30 more in this view", rows["Last recorded"])
+        self.assertNotIn("Now", rows)
+        self.save(
+            {
+                **self.packet(tier=USER, observed_at=NOW),
+                "claims": [self.claim("private", "Private fact", sensitive=True)],
+                "decisions": [self.decision("decision_private", decided_at=NOW, sensitive=True)],
+                "open_loops": [self.loop("loop_private", created_at=NOW, sensitive=True)],
+                "observations": [self.note("private", "Private note", sensitive=True)],
+            },
+            ceiling=USER,
+        )
+        _, after = note_for(self._signed_notes(), site)
+        self.assertEqual(head, dashboard_section(after, "At a glance"))
+        self.assertTrue(self.read("validate", full=True)["valid"])
+
+    def test_duplicate_visible_context_does_not_resolve_a_namesake(self) -> None:
+        packet = self.packet(tier=USER)
+        packet["entities"] = [
+            {"id": "entity_east", "type": "project", "namespace": "east", "name": "River Centre"},
+            {"id": "entity_west", "type": "project", "namespace": "west", "name": "River Centre"},
+            {"id": "entity_a", "type": "person", "namespace": "entity_east", "name": "Daria Lake"},
+            {"id": "entity_b", "type": "person", "namespace": "entity_west", "name": "Daria Lake"},
+        ]
+        self.save(packet, ceiling=USER)
+        page = self.signed_pages()[self.root / "vault" / "Notes" / "00 Dashboard.md"].decode()
+        choices = dashboard_section(page, "People and projects")
+        self.assertEqual(choices.count("|Daria Lake]] (River Centre) (Check identity)"), 2)
+        self.assertEqual(choices.count("|River Centre]] (Check identity)"), 2)
+        self.assertNotIn("entity_east", choices)
+        self.assertNotIn("entity_west", choices)
+
+    def test_canceled_claim_note_keeps_history_and_labels_it_in_the_body(self) -> None:
+        with (
+            mock.patch.object(graph, "utc_now", return_value=NOW),
+            mock.patch.object(v4, "utc_now", return_value=NOW),
+        ):
+            self.subscribe()
+            pending = self.claim(
+                "finish",
+                "Blue seal",
+                valid_from="2099-03-05T00:00:00Z",
+                entity_refs=["entity_project"],
+            )
+            result = self.save({**self.packet(tier=USER), "claims": [pending]}, ceiling=USER)
+            key = next(iter(result["claim_outcomes"]))
+            change = {
+                "subscription_id": SCOPE,
+                "target_id": key,
+                "expected_revision": self.read("get_record", key)["revision"],
+                "action": "cancel",
+            }
+            self.save(
+                {**self.packet(tier=USER, observed_at=NOW), "schedule_change": change}, ceiling=USER
+            )
+            notes = {str(path): data.decode() for path, data in self.signed_pages().items()}
+            body = note_for(notes, key)[1].split("\n---\n", 1)[1]
+            self.assertIn("Blue seal", body)
+            self.assertIn("Canceled", body.split("## Value")[0])
+            self.assertNotIn("Blue seal", note_for(notes, "entity_project")[1])
+
+    def test_namesake_mentioned_as_context_does_not_inherit_the_fact(self) -> None:
+        first, other = "entity_first", "entity_second"
+        with (
+            mock.patch.object(graph, "utc_now", return_value=NOW),
+            mock.patch.object(v4, "utc_now", return_value=NOW),
+        ):
+            packet = self.packet(tier=USER)
+            packet["entities"] = [
+                {"id": key, "name": "Léa Park", "type": "person", "namespace": group}
+                for key, group in ((first, "studio"), (other, "catalog"))
+            ]
+            self.save(packet, ceiling=USER)
+            self.subscribe(first)
+            claims = [
+                self.claim(key, value, family="personal", subject_refs=[owner], entity_refs=refs)
+                for key, value, owner, refs in (
+                    ("friend_of", "Rowan", first, [first]),
+                    ("sister_of", "Rowan", first, [first]),
+                    ("birthday", "July 8", first, [first, other]),
+                    ("desk_color", "Indigo", other, [other]),
+                )
+            ]
+            self.save({**self.packet(tier=USER), "claims": claims}, ceiling=USER)
+            state = self.read("state")
+            notes = self._signed_notes()
+            self.assertEqual(notes, self._signed_notes())
+            self.assertEqual(state, self.read("state"))
+            self.assertTrue(self.read("validate", full=True)["valid"])
+            self.assertNotIn("Indigo", json.dumps(self.context()))
+
+        path, page = note_for(notes, first)
+        other_path, other_page = note_for(notes, other)
+        self.assertNotEqual(path, other_path)
+        dashboard = dashboard_section(notes["00 Dashboard.md"], "People and projects")
+        self.assertEqual(dashboard.count("|Léa Park]] (Check identity)"), 2)
+        self.assertNotIn("catalog", dashboard)
+        self.assertNotIn("studio", dashboard)
+        self.assertNotIn("Indigo", page)
+        self.assertIn("Indigo", other_page)
+        self.assertNotIn("July 8", other_page.split("### Mentioned here")[0])
+        self.assertIn("|July 8]]", other_page.split("### Mentioned here")[1])
+        self.assertIn("applies from January 3, 2026", dashboard_section(page, "At a glance"))
+        self.assertIn("2 more in this view", dashboard_section(page, "At a glance"))
+        self.assertNotIn("more in this view", dashboard_section(other_page, "At a glance"))
+        for field in ("Friend of", "Sister of", "Birthday"):
+            self.assertIn(f"- {field} · [[", page)
+        birthday = next(
+            text
+            for name, text in notes.items()
+            if name.startswith("11 Claims/") and 'claim_key: "birthday"' in text
+        )
+        self.assertIn(path.removesuffix(".md"), dashboard_section(birthday, "About"))
+        self.assertNotIn(other_path.removesuffix(".md"), birthday.split("## Also mentioned")[0])
+        self.assertIn(other_path.removesuffix(".md"), dashboard_section(birthday, "Also mentioned"))
+
+
 class ReadableConnectionsTests(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("yaml"), "PyYAML not installed")
     def test_every_generated_markdown_note_has_constant_reading_class(self) -> None:
@@ -467,6 +657,191 @@ class ReadableConnectionsTests(unittest.TestCase):
             path, _ = note_for(notes, str(item["id"]))
             self.assertIn(str(item["id"]), original_paths)
             self.assertEqual(path, original_paths[str(item["id"])])
+
+    def test_owner_overview_shows_scoped_roles_promises_and_recorded_history(self) -> None:
+        data = readable_graph(extra_relations=2, extra_activity=26)
+        data["projection_hot_set"] = {"complete": True}
+        data["claim_periods"] = {
+            c["id"]: "effective" for c in cast(list[dict[str, str]], data["claims"])
+        }
+        entities = cast(list[dict[str, str]], data["entities"])
+        projects = {r["namespace"]: r["id"] for r in entities if r["type"] in ("person", "project")}
+        northstar = next(e["id"] for e in entities if e["name"] == "Northstar")
+        for person in entities:
+            if person["type"] == "person":
+                person["namespace"] = (
+                    northstar if person["namespace"] == "vendors" else projects["projects"]
+                )
+        notes = kg.build_projection_notes(data, "review_safe", "Work (été) 2")
+        dashboard = notes["00 Dashboard.md"]
+        for title in ("People", "Active work", "Timeline", "Evidence"):
+            self.assertIn(title, dashboard.split("## Graph views")[1])
+        self.assertIn("Work", dashboard.split("## Graph views")[1])
+        choices = dashboard_section(dashboard, "People and projects")
+        self.assertIn("|Mira]] (Harbor)", choices)
+        self.assertIn("|Mira]] (Northstar)", choices)
+        self.assertNotIn("Tedd Knowledge/", dashboard)
+        _, harbor = note_for(notes, projects["projects"])
+        head = harbor.split("## At a glance", 1)[1].split("## What Tedd remembers", 1)[0]
+        self.assertIn("Finish the Harbor review", head)
+        self.assertIn("Mira", head)
+        self.assertNotIn("Send the already archived draft", head)
+        self.assertIn("Review the Harbor draft", head)
+        self.assertIn("Draft prepared", head)
+        self.assertNotIn("Draft receipt", head)
+        self.assertNotIn("Consider another reviewer", head)
+        tables = harbor.split("## Details by topic", 1)[1]
+        for header in ("| Role |", "| Decision |", "| Follow-up |"):
+            self.assertIn(header, tables)
+        self.assertIn("Mira]] (Harbor)", tables)
+        self.assertIn("Mira]] (Northstar)", tables)
+        for target in internal_link_targets(
+            tables.split("## Relationships", 1)[0].replace(r"\|", "|")
+        ):
+            path = target.removeprefix("Work (été) 2/")
+            self.assertIn(path if path.endswith(".base") else path + ".md", notes)
+        self.assertEqual(tables.split("| Decision |")[0].count("\n| [["), 5)
+        self.assertIn(r"\|Mira]] (Northstar)", tables)
+        self.assertIn("## Timeline", harbor)
+        self.assertIn("30 Bases/events.base", harbor)
+        self.assertNotIn("Finish the Harbor review", note_for(notes, projects["vendors"])[1])
+        self.assertIn("Finish the Harbor review", note_for(notes, projects["people"])[1])
+        self.assertEqual(notes, kg.build_projection_notes(data, "review_safe", "Work (été) 2"))
+
+    def test_overview_keeps_mentions_out_of_personal_facts_and_caps_visible_owners(self) -> None:
+        data = readable_graph(extra_relations=6)
+        data["projection_hot_set"] = {"complete": True}
+        claim = cast(list[dict[str, str]], data["claims"])[0]
+        data["claim_periods"] = {claim["id"]: "effective"}
+        entities = cast(list[dict[str, object]], data["entities"])
+        project = next(str(e["id"]) for e in entities if e["namespace"] == "projects")
+        person = next(str(e["id"]) for e in entities if e["namespace"] == "people")
+        surface = cast(list[dict[str, object]], data["claim_surfaces"])[0]
+        surface["subject_refs"] = [project]
+        hidden = [e for e in entities if str(e["name"]).startswith("Service")][:5]
+        self.assertEqual(len(hidden), 5)
+        for owner in hidden:
+            owner["sensitive"] = True
+        loop = next(
+            r for r in cast(list[dict[str, object]], data["open_loops"]) if r["status"] == "open"
+        )
+        loop["owner_refs"] = [e["id"] for e in hidden] + [person]
+        cast(list[dict[str, str]], data["decisions"])[1]["status"] = "withdrawn"
+        notes = kg.build_projection_notes(data, "review_safe", "Tedd Knowledge")
+        _, harbor = note_for(notes, project)
+        self.assertIn("**Now**", dashboard_section(harbor, "At a glance"))
+        self.assertNotIn("**Now**", dashboard_section(note_for(notes, person)[1], "At a glance"))
+        tables = dashboard_section(harbor, "Details by topic")
+        self.assertIn("withdrawn", tables)
+        self.assertIn("Mira", tables.split("| Follow-up |")[1])
+        self.assertNotIn("Unavailable", tables)
+        self.assertIn("Check identity", tables)
+        self.assertNotIn("Service 01", tables)
+
+    def test_partial_overview_does_not_promote_uncertainty_or_omitted_facts(self) -> None:
+        data = readable_graph()
+        data["projection_hot_set"] = {"complete": False}
+        claim = cast(list[dict[str, str]], data["claims"])[0]
+        project = next(
+            e["id"] for e in cast(list[dict[str, str]], data["entities"]) if e["type"] == "project"
+        )
+        for period in ("contested", "checking", "historical", "upcoming", None):
+            with self.subTest(period=period):
+                data["claim_periods"] = {claim["id"]: period} if period else {}
+                notes = kg.build_projection_notes(data, "review_safe", "Notes")
+                page = note_for(notes, project)[1]
+                self.assertLess(page.index("partial view"), page.index("## At a glance"))
+                head = dashboard_section(page, "At a glance")
+                self.assertNotIn("**Now**", head)
+                self.assertIn("**Open**", head)
+                self.assertIn("**Agreed**", head)
+                self.assertNotIn("11 Claims/", dashboard_section(page, "Timeline"))
+
+    def test_partial_overview_counts_only_visible_records_and_endpoints(self) -> None:
+        data = readable_graph(extra_relations=2)
+        data["projection_hot_set"] = {"complete": False}
+        entities = cast(list[dict[str, object]], data["entities"])
+        project = next(str(e["id"]) for e in entities if e["type"] == "project")
+        services = [e for e in entities if str(e["name"]).startswith("Service ")]
+        services[0]["sensitive"] = True
+        edges = cast(list[dict[str, object]], data["relations"])
+        next(r for r in edges if r["target_entity_id"] == services[1]["id"])["sensitive"] = True
+        notes = kg.build_projection_notes(data, "review_safe", "Notes")
+        page = note_for(notes, project)[1]
+        head = dashboard_section(page, "At a glance")
+        self.assertIn("partial view", page)
+        self.assertIn("3 more in this view", head)
+        self.assertNotIn("Service ", head)
+        for entity in services:
+            self.assertNotIn("## At a glance", note_for(notes, str(entity["id"]))[1])
+        # A sensitive endpoint and a sensitive edge have the same effect as no edge.
+        visible = readable_graph()
+        visible["projection_hot_set"] = {"complete": False}
+        other = kg.build_projection_notes(visible, "review_safe", "Notes")
+        self.assertEqual(head, dashboard_section(note_for(other, project)[1], "At a glance"))
+
+    def test_owner_preview_signals_only_an_additional_visible_owner(self) -> None:
+        data = readable_graph(extra_relations=7)
+        data["projection_hot_set"] = {"complete": True}
+        entities = cast(list[dict[str, object]], data["entities"])
+        owners = sorted(
+            (e for e in entities if str(e["name"]).startswith("Service ")),
+            key=lambda e: str(e["name"]),
+        )
+        self.assertEqual(len(owners), 7)
+        owners[5]["sensitive"] = True
+        project = next(str(e["id"]) for e in entities if e["type"] == "project")
+        loop = next(
+            r for r in cast(list[dict[str, object]], data["open_loops"]) if r["status"] == "open"
+        )
+
+        def preview(count: int) -> tuple[str, str]:
+            loop["owner_refs"] = [owner["id"] for owner in owners[:count]]
+            notes = kg.build_projection_notes(data, "review_safe", "Notes")
+            page = note_for(notes, project)[1]
+            if count == 7:
+                full = note_for(notes, str(loop["id"]))[1]
+                self.assertIn("|Service 06]]", full)
+                self.assertNotIn("Service 05", full)
+            return dashboard_section(page, "At a glance"), dashboard_section(
+                page, "Details by topic"
+            ).split("| Follow-up |")[1]
+
+        first = preview(5)
+        self.assertEqual(first, preview(6))
+        for before, after in zip(first, preview(7), strict=True):
+            self.assertNotIn("more owners", before)
+            self.assertEqual(after.replace(" · more owners", ""), before)
+            self.assertEqual(after.count(" · more owners"), 1)
+            self.assertLess(after.index("Service 00"), after.index("Service 04"))
+            self.assertNotIn("Service 05", after)
+            self.assertNotIn("Service 06", after)
+
+    def test_table_boundaries_keep_links_navigable_and_preserve_full_details(self) -> None:
+        for count in (5, 6, 25, 26):
+            with self.subTest(count=count):
+                data = readable_graph(extra_relations=count - 4)
+                data["projection_hot_set"] = {"complete": True}
+                decision = cast(list[dict[str, str]], data["decisions"])[0]
+                decision["title"] = "Proof | été [[decoy]]"
+                notes = kg.build_projection_notes(data, "review_safe", "Team 2.0")
+                page = next(
+                    text for path, text in notes.items() if path.startswith("10 Entities/Harbor ")
+                )
+                tables = dashboard_section(page, "Details by topic")
+                head = dashboard_section(page, "At a glance")
+                role = next(row for row in head.splitlines() if "**Role**" in row)
+                self.assertIn(f"{count - 1} more in this view", role)
+                self.assertNotIn("[[decoy]]", head)
+                self.assertEqual(tables.split("| Decision |")[0].count("\n| [["), 5)
+                self.assertIn(r"Proof \| été \[\[decoy\]\]", tables)
+                self.assertNotIn("[[decoy]]", tables)
+                self.assertEqual(dashboard_section(page, "Relationships").count("status:"), count)
+                timeline = dashboard_section(page, "Timeline")
+                self.assertEqual(timeline.count("\n- [["), 5)
+                self.assertEqual(timeline.count("### 2026-09-18"), 1)
+                for target in internal_link_targets(head + tables.replace(r"\|", "|")):
+                    self.assertIn(target.removeprefix("Team 2.0/") + ".md", notes)
 
     def test_entity_note_explains_connections_and_preserves_every_relationship_link(self) -> None:
         graph = readable_graph(extra_relations=30)
@@ -636,6 +1011,16 @@ class ReadableConnectionsTests(unittest.TestCase):
             "Assistant-only commitment",
             commitments.split("### Proposed or needs checking", 1)[1],
         )
+
+        graph["projection_hot_set"] = {"complete": True}
+        updated = kg.build_projection_notes(graph, "review_safe", "Tedd Knowledge")
+        page = note_for(updated, harbor_id)[1]
+        tables = dashboard_section(page, "Details by topic")
+        self.assertIn("needs checking", tables)
+        self.assertNotIn("Assistant-only commitment", tables)
+        for line in dashboard_section(page, "At a glance").splitlines():
+            if "**Open**" in line or "**Agreed**" in line:
+                self.assertNotIn("Assistant-only", line)
 
     @unittest.skipUnless(importlib.util.find_spec("yaml"), "PyYAML not installed")
     def test_candidate_conflict_and_quarantine_keep_both_warnings_visible(self) -> None:

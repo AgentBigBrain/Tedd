@@ -66,7 +66,7 @@ class ScheduledEventTests(OutcomeFixture):
         sheet = self.read("current_state", SCOPE, now=at)
         return {item["key"]: item["value"] for item in sheet["items"]}
 
-    def pending(self, at: str) -> str:
+    def owner_note(self, at: str) -> str:
         vault = self.root / "vault"
         vault.mkdir(exist_ok=True, mode=0o700)
         set_private_path_mode(vault, 0o700)
@@ -93,6 +93,10 @@ class ScheduledEventTests(OutcomeFixture):
             if path.startswith("10 Entities/") and b'kg_id: "entity_maya"' in content
         )
         self.assertIn("## Awaiting confirmation", note)
+        return note
+
+    def pending(self, at: str) -> str:
+        note = self.owner_note(at)
         return note.split("## Awaiting confirmation", 1)[1].split("## ", 1)[0]
 
     def test_scheduled_move_needs_confirmation(self) -> None:
@@ -262,7 +266,12 @@ with v4.open_store(Path(sys.argv[2]), readonly=True) as store:
             ),
             ceiling=USER,
         )
-        notes = self.pending(LATER)
+        note = self.owner_note(LATER)
+        timeline = note.split("## Timeline", 1)[1].split("\n## ", 1)[0]
+        canceled = next(row for row in timeline.splitlines() if "Denver" in row)
+        self.assertIn("current status canceled", canceled)
+        self.assertIn("last observation January 2, 2099", canceled)
+        notes = note.split("## Awaiting confirmation", 1)[1].split("\n## ", 1)[0]
         self.assertIn("March 2099", notes)
         self.assertIn("2098-12-05", notes)
         self.assertIn("2099-01-02", notes)

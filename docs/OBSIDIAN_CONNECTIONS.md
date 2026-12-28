@@ -37,11 +37,45 @@ configured folder if it differs.
 Existing `Codex Knowledge` and custom folder names remain unchanged on upgrade.
 Setup does not move generated notes or rename your live folder.
 
-Each person or project note groups the records Tedd has connected to it:
+Look for **At a glance** on refreshed v4 entity pages, including people,
+clients, projects, sites and repositories. Only rows with something to show
+appear. Collapse **Properties** if you need more space.
+
+- **Role** shows a relationship in its recorded direction, with its status.
+- **Now** links to the first **Current** fact about this subject. Check its
+  source and dates. **Upcoming**, **Contested** and historical facts stay
+  separate. **Mentioned here** points to facts about a different subject.
+- **Last recorded** links to a recent event, decision, observation or
+  commitment. A plan can remain unconfirmed after its proposed date.
+- **Agreed** shows an accepted decision. See **Decisions** for proposals.
+- **Open** shows a follow-up and its recorded owners when visible. Follow
+  each person's link to check their identity, especially for namesakes.
+  If you see **more owners**, open the follow-up for the remaining names.
+
+For example, **Now** (2 more in this view) on a site page means the row
+shows one of three visible current facts. Open **What Tedd remembers**
+to see the list. Counts use distinct records before folding or shortening
+the lists. A decision can also be the latest activity, so read counts
+row by row. On a partial page, search the graph for omitted records.
+
+For namesakes, the dashboard shows visible context when available. If you
+see **Check identity**, confirm who the evidence describes before acting.
+On a statement, **About** lists the subjects and **Also mentioned** keeps
+context separate. A **Canceled** statement remains available as history.
+
+**Details by topic** previews up to five relationships, decisions and open
+follow-ups per table. **Timeline** groups up to five recent activities by
+date. The status beside an activity reflects this snapshot, so a plan can
+appear under the day it was reported with a later cancellation. Use the
+sections below for more history. The previews work without enabling Bases.
+Copy a Base outside the generated folder before sorting or filtering it.
+Sorting a shared table can change the file and affect every note using it.
+
+Below the overview, follow these links to inspect the records.
 
 - **What Tedd remembers** separates current statements, items that need checking,
   and historical or replaced statements. If none are selected, the page says so
-  without implying that the person or project has no other saved records.
+  without implying that the subject has no other saved records.
 - **Relationships** explains the direction and status of each saved connection,
   how it was recorded, and its evidence. Tedd does not infer the reverse connection.
 - **Decisions** groups choices by status. A `candidate` authority flag always
@@ -90,7 +124,7 @@ contract can be effective while a newer one is upcoming. If two supported
 statements overlap, check the contested entries and follow their evidence.
 For a planned move, look for confirmation that the person moved.
 
-When a large graph is only partly shown, the dashboard, person and project
+When a large graph is only partly shown, the dashboard, entity
 notes, and Claims table say **partial view**. Search the graph before
 concluding that a missing fact has no supporting evidence.
 
@@ -170,8 +204,21 @@ and hosts may differ; the notes and tables work without the snippet.
 
 ## Focus the native graph without changing memory
 
+On the v4 dashboard, go to **Graph views**. Copy the filter under **People**,
+**Active work**, **Timeline** or **Evidence**. Open Graph view, expand
+**Filters** and paste the query in the search field. The query already uses
+your configured folder. Replace the search text to switch views or clear it
+to undo the filter. The links next to the queries open related tables.
+
+To add colors, create one group per filter under **Color key** in the
+graph's **Groups** panel. Pick a contrasting color for each group in your
+theme. Remove the groups to undo this setup. Names, roles and status stay
+readable as text. Check the search field after switching workspaces or
+restarting. In a Windows walkthrough, loading a saved layout kept the last
+filter in the search field. Paste the desired query again if needed.
+
 For a quieter visual graph, open a person or project note and choose Obsidian's
-local graph. Set a small link depth first. If receipts or the dashboard dominate
+local graph. Start at depth 1. If receipts or the dashboard dominate
 that particular view, add filters like these and replace `<generated root>` with
 the folder shown by your configured dashboard:
 

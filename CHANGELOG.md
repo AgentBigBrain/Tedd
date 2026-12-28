@@ -7,6 +7,15 @@ for source and installation status; older entries retain their original test lim
 Tedd commit identifiers from before the public repository was created refer to records
 in the maintainers' private archive and are kept as historical references.
 
+## Unreleased
+
+- Refreshed [v4 entity pages in Obsidian](docs/OBSIDIAN_CONNECTIONS.md#start-with-a-person-or-project)
+  now summarize visible facts, roles, decisions, recent activity and open
+  promises, including on site and repository pages. Each row shows one
+  item and counts any others in this view. **Current** and **Mentioned here**
+  separate facts about the subject from context. The dashboard adds filters
+  you can copy into Graph view. The store format and six Bases are unchanged.
+
 ## 2026-12-26: Repository updates
 
 - The Codex and Claude Code setup guides now select the
