@@ -467,8 +467,11 @@ now. For a move, put the unchanged value in `source.excerpt`.
 
 Use [preview and apply](capture-and-correction.md) with
 `--allow-replace` and `--authority-ceiling explicit_user_statement`.
-Check the people, value, evidence, dates and effects in `fact_change.intervals`,
-the expected revisions and every changed ID. Apply the same packet with
+Check the actual people and claim IDs, values, dates and effects in
+`fact_change.intervals`, the expected revisions and every changed ID.
+In `review_safe`, evidence references are masked. Separately verify the
+supporting evidence with an authorized read before applying. Stop if the
+evidence cannot be verified. Apply the same packet with
 the reviewed fingerprint and plan. Verify each person's current facts and
 refresh the managed pages. An exact authorized retry returns a receipt.
 
