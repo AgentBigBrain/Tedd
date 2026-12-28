@@ -468,6 +468,124 @@ class ReadableConnectionsTests(unittest.TestCase):
             self.assertIn(str(item["id"]), original_paths)
             self.assertEqual(path, original_paths[str(item["id"])])
 
+    def test_owner_overview_shows_scoped_roles_promises_and_recorded_history(self) -> None:
+        data = readable_graph(extra_relations=2, extra_activity=26)
+        data["projection_hot_set"] = {"complete": True}
+        data["claim_periods"] = {
+            c["id"]: "effective" for c in cast(list[dict[str, str]], data["claims"])
+        }
+        entities = cast(list[dict[str, str]], data["entities"])
+        projects = {r["namespace"]: r["id"] for r in entities if r["type"] in ("person", "project")}
+        northstar = next(e["id"] for e in entities if e["name"] == "Northstar")
+        for person in entities:
+            if person["type"] == "person":
+                person["namespace"] = (
+                    northstar if person["namespace"] == "vendors" else projects["projects"]
+                )
+        notes = kg.build_projection_notes(data, "review_safe", "Work (été) 2")
+        dashboard = notes["00 Dashboard.md"]
+        for title in ("People", "Active work", "Timeline", "Evidence"):
+            self.assertIn(title, dashboard.split("## Graph views")[1])
+        self.assertIn("Work", dashboard.split("## Graph views")[1])
+        self.assertNotIn("Tedd Knowledge/", dashboard)
+        _, harbor = note_for(notes, projects["projects"])
+        head = harbor.split("## At a glance", 1)[1].split("## What Tedd remembers", 1)[0]
+        self.assertIn("Finish the Harbor review", head)
+        self.assertIn("Mira", head)
+        self.assertNotIn("Send the already archived draft", head)
+        self.assertIn("Review the Harbor draft", head)
+        self.assertIn("Draft prepared", head)
+        self.assertNotIn("Draft receipt", head)
+        self.assertNotIn("Consider another reviewer", head)
+        tables = harbor.split("## Details by topic", 1)[1]
+        for header in ("| Role |", "| Decision |", "| Follow-up |"):
+            self.assertIn(header, tables)
+        self.assertIn("Mira]] (Harbor)", tables)
+        self.assertIn("Mira]] (Northstar)", tables)
+        for target in internal_link_targets(
+            tables.split("## Relationships", 1)[0].replace(r"\|", "|")
+        ):
+            path = target.removeprefix("Work (été) 2/")
+            self.assertIn(path if path.endswith(".base") else path + ".md", notes)
+        self.assertEqual(tables.split("| Decision |")[0].count("\n| [["), 5)
+        self.assertIn(r"\|Mira]] (Northstar)", tables)
+        self.assertIn("## Timeline", harbor)
+        self.assertIn("30 Bases/events.base", harbor)
+        self.assertNotIn("Finish the Harbor review", note_for(notes, projects["vendors"])[1])
+        self.assertIn("Finish the Harbor review", note_for(notes, projects["people"])[1])
+        self.assertEqual(notes, kg.build_projection_notes(data, "review_safe", "Work (été) 2"))
+
+    def test_overview_keeps_mentions_out_of_personal_facts_and_caps_visible_owners(self) -> None:
+        data = readable_graph(extra_relations=6)
+        data["projection_hot_set"] = {"complete": True}
+        claim = cast(list[dict[str, str]], data["claims"])[0]
+        data["claim_periods"] = {claim["id"]: "effective"}
+        entities = cast(list[dict[str, object]], data["entities"])
+        project = next(str(e["id"]) for e in entities if e["namespace"] == "projects")
+        person = next(str(e["id"]) for e in entities if e["namespace"] == "people")
+        surface = cast(list[dict[str, object]], data["claim_surfaces"])[0]
+        surface["subject_refs"] = [project]
+        hidden = [e for e in entities if str(e["name"]).startswith("Service")][:5]
+        self.assertEqual(len(hidden), 5)
+        for owner in hidden:
+            owner["sensitive"] = True
+        loop = next(
+            r for r in cast(list[dict[str, object]], data["open_loops"]) if r["status"] == "open"
+        )
+        loop["owner_refs"] = [e["id"] for e in hidden] + [person]
+        cast(list[dict[str, str]], data["decisions"])[1]["status"] = "withdrawn"
+        notes = kg.build_projection_notes(data, "review_safe", "Tedd Knowledge")
+        _, harbor = note_for(notes, project)
+        self.assertIn("**Now**", dashboard_section(harbor, "At a glance"))
+        self.assertNotIn("**Now**", dashboard_section(note_for(notes, person)[1], "At a glance"))
+        tables = dashboard_section(harbor, "Details by topic")
+        self.assertIn("withdrawn", tables)
+        self.assertIn("Mira", tables.split("| Follow-up |")[1])
+        self.assertNotIn("Unavailable", tables)
+        self.assertIn("Check identity", tables)
+        self.assertNotIn("Service 01", tables)
+
+    def test_partial_overview_does_not_promote_uncertainty_or_omitted_facts(self) -> None:
+        data = readable_graph()
+        data["projection_hot_set"] = {"complete": False}
+        claim = cast(list[dict[str, str]], data["claims"])[0]
+        project = next(
+            e["id"] for e in cast(list[dict[str, str]], data["entities"]) if e["type"] == "project"
+        )
+        for period in ("contested", "checking", "historical", "upcoming", None):
+            with self.subTest(period=period):
+                data["claim_periods"] = {claim["id"]: period} if period else {}
+                notes = kg.build_projection_notes(data, "review_safe", "Notes")
+                page = note_for(notes, project)[1]
+                self.assertLess(page.index("partial view"), page.index("## At a glance"))
+                head = dashboard_section(page, "At a glance")
+                self.assertNotIn("**Now**", head)
+                self.assertIn("**Open**", head)
+                self.assertIn("**Agreed**", head)
+                self.assertNotIn("11 Claims/", dashboard_section(page, "Timeline"))
+
+    def test_table_boundaries_keep_links_navigable_and_preserve_full_details(self) -> None:
+        for count in (5, 6, 25, 26):
+            with self.subTest(count=count):
+                data = readable_graph(extra_relations=count - 4)
+                data["projection_hot_set"] = {"complete": True}
+                decision = cast(list[dict[str, str]], data["decisions"])[0]
+                decision["title"] = "Proof | été [[decoy]]"
+                notes = kg.build_projection_notes(data, "review_safe", "Team 2.0")
+                page = next(
+                    text for path, text in notes.items() if path.startswith("10 Entities/Harbor ")
+                )
+                tables = dashboard_section(page, "Details by topic")
+                self.assertEqual(tables.split("| Decision |")[0].count("\n| [["), 5)
+                self.assertIn(r"Proof \| été \[\[decoy\]\]", tables)
+                self.assertNotIn("[[decoy]]", tables)
+                self.assertEqual(dashboard_section(page, "Relationships").count("status:"), count)
+                timeline = dashboard_section(page, "Timeline")
+                self.assertEqual(timeline.count("\n- [["), 5)
+                self.assertEqual(timeline.count("### 2026-09-18"), 1)
+                for target in internal_link_targets(tables.replace(r"\|", "|")):
+                    self.assertIn(target.removeprefix("Team 2.0/") + ".md", notes)
+
     def test_entity_note_explains_connections_and_preserves_every_relationship_link(self) -> None:
         graph = readable_graph(extra_relations=30)
         entities = cast(list[dict[str, object]], graph["entities"])
@@ -636,6 +754,16 @@ class ReadableConnectionsTests(unittest.TestCase):
             "Assistant-only commitment",
             commitments.split("### Proposed or needs checking", 1)[1],
         )
+
+        graph["projection_hot_set"] = {"complete": True}
+        updated = kg.build_projection_notes(graph, "review_safe", "Tedd Knowledge")
+        page = note_for(updated, harbor_id)[1]
+        tables = dashboard_section(page, "Details by topic")
+        self.assertIn("needs checking", tables)
+        self.assertNotIn("Assistant-only commitment", tables)
+        for line in dashboard_section(page, "At a glance").splitlines():
+            if "**Open**" in line or "**Agreed**" in line:
+                self.assertNotIn("Assistant-only", line)
 
     @unittest.skipUnless(importlib.util.find_spec("yaml"), "PyYAML not installed")
     def test_candidate_conflict_and_quarantine_keep_both_warnings_visible(self) -> None:

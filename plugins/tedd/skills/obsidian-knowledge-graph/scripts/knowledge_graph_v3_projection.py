@@ -1267,6 +1267,53 @@ def _dashboard_claims(
     )
 
 
+def _graph_views(context: _ProjectionContext) -> list[str]:
+    """Give each v4 snapshot its own graph presets without changing vault settings."""
+    if "projection_hot_set" not in context.graph:
+        return []
+    root = re.escape(context.root_name).replace("/", r"\/")
+
+    def folder(directory: str) -> str:
+        return f"path:/^{root}\\/{re.escape(directory)}\\//"
+
+    people = folder("10 Entities")
+    loops = folder("13 Open Loops")
+    events = folder("12 Incidents and Events")
+    decisions = folder("14 Decisions")
+    presets = (
+        ("People", f"{people} [entity_type:person]", "entities", "People and projects"),
+        (
+            "Active work",
+            f"({people} [entity_type:project] OR {loops} [status:open])",
+            "open_loops",
+            "Commitments",
+        ),
+        ("Timeline", f"({events} OR {decisions} OR {folder('15 Releases')})", "events", "Events"),
+        ("Evidence", folder("20 Evidence"), "observations", "Saved observations"),
+    )
+    lines = [
+        "## Graph views",
+        "Open Graph view and paste a filter below. For one person, open their note "
+        "and choose Local graph with depth 1. Use the tables for dates and status.",
+        "",
+    ]
+    for title, query, table, label in presets:
+        link = context.hooks.wiki(f"{context.root_name}/30 Bases/{table}.base", label)
+        lines.extend([f"### {title}", link, "", f"    {query}", ""])
+    lines.append("### Color key")
+    lines.append(
+        "For optional colors, add these filters under Groups. Use the labels in either theme."
+    )
+    for label, color, query in (
+        ("People", "blue", presets[0][1]),
+        ("Projects", "violet", f"{people} [entity_type:project]"),
+        ("Decisions", "teal", decisions),
+        ("Follow-ups", "orange", loops),
+    ):
+        lines.extend(["", f"**{label}** · {color}", "", f"    {query}"])
+    return [*lines, ""]
+
+
 def _render_dashboard(context: _ProjectionContext) -> None:
     """Add the dashboard note ``00 Dashboard.md`` to ``context.notes``.
 
@@ -1403,6 +1450,7 @@ def _render_dashboard(context: _ProjectionContext) -> None:
             "## Recently Resolved Loops",
             hooks.bullet([hooks.wiki("30 Bases/open_loops.base", "Completed work table")]),
             "",
+            *_graph_views(context),
             "## How to read this view",
             READING_HELP,
             "",
@@ -1690,6 +1738,198 @@ def _legacy_entity_claim_lines(
     return lines
 
 
+def _note_table(headers: tuple[str, ...], rows: list[tuple[str, ...]]) -> list[str]:
+    """Keep each row on one line and escape Obsidian link separators inside cells."""
+    if not rows:
+        return []
+
+    def row(values: tuple[str, ...]) -> str:
+        cells = [re.sub(r"(?<!\\)\|", r"\\|", " ".join(v.splitlines())) for v in values]
+        return "| " + " | ".join(cells) + " |"
+
+    return [row(headers), row(tuple("---" for _ in headers)), *map(row, rows), ""]
+
+
+def _named_link(context: _ProjectionContext, key: str) -> str:
+    """Identify an eligible person or project using its visible namespace when available."""
+    if key not in context.navigable_entity_paths:
+        return "Unavailable"
+    link = _link_to_record(context, key)
+    if not link:
+        return "Unavailable"
+    name = _entity_display_context(context, context.entities[key])
+    if name == "Context not shown" and context.entities[key].get("type") == "person":
+        return f"{link} (Check identity)"
+    if name in ("global", "Context not shown", ""):
+        return link
+    return f"{link} ({context.hooks.markdown_literal(name)})"
+
+
+def _visible_owners(context: _ProjectionContext, item: ProjectionRecord) -> str:
+    """Limit visible owners after removing unavailable names."""
+    owners = []
+    for key in item.get("owner_refs", []):
+        if key in context.navigable_entity_paths:
+            owners.append(_named_link(context, key))
+        if len(owners) == FOLD_VISIBLE_LIMIT:
+            break
+    return ", ".join(owners) or "No owner shown"
+
+
+def _role_rows(
+    context: _ProjectionContext, relations: list[ProjectionRecord]
+) -> list[tuple[str, ...]]:
+    """Preserve the direction and recorded status of each approved relationship."""
+
+    def includes_person(relation: ProjectionRecord) -> bool:
+        return any(
+            context.entities[k].get("type") == "person"
+            for k in (relation["source_entity_id"], relation["target_entity_id"])
+        )
+
+    rows: list[tuple[str, ...]] = []
+    for relation in sorted(relations, key=includes_person, reverse=True)[:FOLD_VISIBLE_LIMIT]:
+        source = _named_link(context, relation["source_entity_id"])
+        target = _named_link(context, relation["target_entity_id"])
+        kind = context.hooks.projection_value(relation, relation.get("type"), context.mode)
+        phrase = RELATION_PHRASES.get(kind, context.hooks.markdown_literal(kind.replace("_", " ")))
+        status = _projected_literal(context, relation, relation.get("status"))
+        rows.append((f"{source} {phrase} {target}", status))
+    return rows
+
+
+def _recorded_status(context: _ProjectionContext, record: ProjectionRecord) -> str:
+    """Show the precise saved status without treating a candidate as accepted."""
+    status = _projected_literal(
+        context, record, record.get("status") or record.get("lifecycle") or "recorded"
+    )
+    if record.get("authority_state") == "candidate":
+        return f"{status} (needs checking)"
+    return status
+
+
+def _activity_status(context: _ProjectionContext, record: ProjectionRecord) -> str:
+    """Separate the status at projection time from the original date and authority."""
+    tier = _source_tier_label(record, context.hooks, context.mode)
+    status = _recorded_status(context, record)
+    later = _parse_timestamp(record.get("last_observed_at"))
+    original = _parse_timestamp(_record_timestamp(record))
+    if later and original and later > original:
+        status += " · last observation " + _display_timestamp(record.get("last_observed_at"), "")
+    return f"current status {status} · {context.hooks.markdown_literal(tier)}"
+
+
+def _timeline(context: _ProjectionContext, records: list[ProjectionRecord]) -> list[str]:
+    """Group recent recorded activity by date. Keep full history in linked notes."""
+    if not records:
+        return []
+    lines = [
+        "## Timeline",
+        "Up to five recent activities by date. Status is shown as of this snapshot.",
+    ]
+    last = ""
+    for record in records[:FOLD_VISIBLE_LIMIT]:
+        parsed = _parse_timestamp(_record_timestamp(record))
+        day = parsed.date().isoformat() if parsed else "Date unavailable"
+        if day != last:
+            lines.extend(["", f"### {day}"])
+            last = day
+        status = _activity_status(context, record)
+        lines.append(f"- {_link_to_record(context, record['id'])} · {status}")
+    lines.extend(
+        [
+            "",
+            context.hooks.wiki(f"{context.root_name}/30 Bases/events.base", "Incidents and events"),
+            "",
+        ]
+    )
+    return lines
+
+
+def _owner_sections(
+    context: _ProjectionContext,
+    entity: ProjectionRecord,
+    grouped: dict[str, list[ProjectionRecord]],
+    relations: list[ProjectionRecord],
+) -> tuple[list[str], list[str]]:
+    """Build short v4 previews solely from the same navigable records as the details."""
+    if "projection_hot_set" not in context.graph or entity.get("type") not in (
+        "person",
+        "project",
+        "client",
+    ):
+        return [], []
+    visible = {k: _navigable_records(context, records) for k, records in grouped.items()}
+    current = [
+        row
+        for row in visible.get("claims", [])
+        if _claim_bucket(context, row) == "current"
+        and (surface := context.records.get(str(row.get("surface_ref"))))
+        and entity["id"] in surface.get("subject_refs", [])
+    ]
+    decisions = visible.get("decisions", [])
+    accepted = [row for row in decisions if _decision_bucket(row) == "accepted"]
+    open_work = [row for row in visible.get("open_loops", []) if _commitment_bucket(row) == "open"]
+    history = sorted(
+        (
+            row
+            for key in ("events", "decisions", "observations", "open_loops")
+            for row in visible.get(key, [])
+        ),
+        key=_recent_sort_key,
+    )
+    roles = _role_rows(context, relations)
+    lines = ["## At a glance"]
+    if roles:
+        lines.append(f"- **Role** · {roles[0][0]} · {roles[0][1]}")
+    for label, rows in (
+        ("Now", current),
+        ("Last recorded", history),
+        ("Agreed", accepted),
+        ("Open", open_work),
+    ):
+        if rows:
+            item = rows[0]
+            when = item.get("valid_from") if label == "Now" else _record_timestamp(item)
+            detail = _display_timestamp(when, "Date unavailable")
+            if label == "Last recorded":
+                detail += " · " + _activity_status(context, item)
+            if label == "Open":
+                detail = _visible_owners(context, item)
+            lines.append(f"- **{label}** · {_link_to_record(context, item['id'])} · {detail}")
+    if len(lines) == 1:
+        return [], []
+    tables = [
+        *_note_table(("Role", "Status"), roles),
+        *_note_table(
+            ("Decision", "Status"),
+            [
+                (_link_to_record(context, r["id"]) or "", _recorded_status(context, r))
+                for r in decisions[:FOLD_VISIBLE_LIMIT]
+            ],
+        ),
+        *_note_table(
+            ("Follow-up", "Owner"),
+            [
+                (_link_to_record(context, r["id"]) or "", _visible_owners(context, r))
+                for r in open_work[:FOLD_VISIBLE_LIMIT]
+            ],
+        ),
+    ]
+    details = (
+        [
+            "## Details by topic",
+            "",
+            "First five in each group. Follow the links for details and evidence.",
+            "",
+            *tables,
+        ]
+        if tables
+        else []
+    )
+    return [*lines, ""], [*details, *_timeline(context, history)]
+
+
 def _pending_intentions(
     context: _ProjectionContext, events: Iterable[ProjectionRecord]
 ) -> list[str]:
@@ -1800,16 +2040,21 @@ def _render_entity_notes(context: _ProjectionContext) -> None:
                 ]
             )
             continue
+        overview, tables = _owner_sections(
+            context, entity, grouped, relations_by_entity.get(entity["id"], [])
+        )
         context.notes[context.entity_paths[entity["id"]]] = "\n".join(
             [
                 metadata,
                 title,
                 "",
                 *_selection_notice(context),
+                *overview,
                 "## What Tedd remembers",
                 claim_section,
                 "",
                 *_pending_intentions(context, grouped.get("events", [])),
+                *tables,
                 "## Relationships",
                 _folded_bullets(
                     context,
