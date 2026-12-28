@@ -51,7 +51,8 @@ It links separate procedures for setup and recovery, recall, capture and
 correction, and projection, keeping each operation's prerequisites with its steps.
 Its [capture schema](../plugins/tedd/skills/obsidian-knowledge-graph/references/capture-schema.md)
 includes a [complete packet](../plugins/tedd/skills/obsidian-knowledge-graph/references/capture-schema.md#complete-example)
-and explains how [preference claims](../plugins/tedd/skills/obsidian-knowledge-graph/references/capture-schema.md#preferences)
+and explains how to [correct a fact attributed to the wrong person](../plugins/tedd/skills/obsidian-knowledge-graph/references/capture-schema.md#correct-the-person-on-one-fact).
+It also covers how [preference claims](../plugins/tedd/skills/obsidian-knowledge-graph/references/capture-schema.md#preferences)
 from assistant reports are handled. See [corrections and forgetting](../plugins/tedd/skills/obsidian-knowledge-graph/references/capture-and-correction.md#corrections-and-forgetting)
 for how withdrawing a note affects saved summaries and pending suggestions.
 The [managed-page withdrawal guide](../plugins/tedd/skills/obsidian-knowledge-graph/references/projection.md#withdrawal)
