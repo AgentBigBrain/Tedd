@@ -7,6 +7,13 @@ for source and installation status; older entries retain their original test lim
 Tedd commit identifiers from before the public repository was created refer to records
 in the maintainers' private archive and are kept as historical references.
 
+## Unreleased
+
+- Open a [person or project in Obsidian](docs/OBSIDIAN_CONNECTIONS.md#start-with-a-person-or-project)
+  to follow recorded roles, decisions and open promises to their evidence.
+  Refreshed v4 pages distinguish a person mentioned in a statement from its
+  subject. The dashboard includes filters you can copy into Graph view.
+
 ## 2026-12-26: Repository updates
 
 - The Codex and Claude Code setup guides now select the
