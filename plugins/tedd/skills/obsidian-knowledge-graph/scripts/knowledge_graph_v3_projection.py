@@ -1825,7 +1825,7 @@ def _named_link(context: _ProjectionContext, key: str, *, ambiguous: bool = Fals
 
 def _visible_owners(context: _ProjectionContext, item: ProjectionRecord) -> str:
     """Limit visible owners after removing unavailable names."""
-    owners = []
+    owners: list[str] = []
     for key in item.get("owner_refs", []):
         if key not in context.navigable_entity_paths:
             continue
