@@ -1,0 +1,288 @@
+"""Bounded corrections of a single person's directly supported fact.
+
+Use the ordinary capture normalizer for a new subject. Keep the
+old claim ID with its original value and compensate through new revisions.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Callable, Mapping
+from typing import cast
+
+from .v4_claim_dates import CONFIRMING_TIERS, instant
+from .v4_cli_contracts import V4CLIError
+from .v4_contracts import time_value
+from .v4_reviewed_edit import MAX_MEMBERS, FactChange, denied, previous
+
+Row = dict[str, object]
+
+
+def _review() -> V4CLIError:
+    return V4CLIError("Review the affected fact and its dependencies again", code="review_required")
+
+
+def select(
+    connection: sqlite3.Connection,
+    edit: FactChange,
+    members: set[str],
+    digest: Callable[[object], str],
+) -> set[str]:
+    """Bind the second person and slot on a transfer, undo or authorized retry.
+
+    The source and destination subjects must already be in the task. Refuse
+    additional dependents rather than revising a summary or another surface.
+    """
+    selected = set(members)
+    if edit.subject_id:
+        selected.add(edit.subject_id)
+        slot = connection.execute(
+            """SELECT s.surface_id FROM records r JOIN record_revision_payloads p
+               ON p.record_id=r.record_id AND p.revision=r.current_revision
+               JOIN claim_surface_constraints s
+               ON s.family=json_extract(p.payload_json,'$.family')
+               AND s.key_name=json_extract(p.payload_json,'$.key')
+               WHERE r.record_id=? AND s.subject_signature=?""",
+            (edit.target_id, digest([edit.subject_id])),
+        ).fetchone()
+        if slot:
+            selected.add(str(slot[0]))
+            rows = connection.execute(
+                """SELECT r.record_id FROM revision_refs rr JOIN records r
+                   ON r.record_id=rr.record_id AND r.current_revision=rr.revision
+                   WHERE rr.target_record_id=? AND rr.ref_kind='surface' LIMIT 2""",
+                (slot[0],),
+            ).fetchall()
+            if len(rows) != 1:
+                raise denied()
+            members.add(str(rows[0][0]))
+            selected.update(members)
+    if len(members) > MAX_MEMBERS:
+        raise denied()
+    marks = ",".join("?" for _ in members)
+    if connection.execute(
+        f"""SELECT 1 FROM revision_refs rr JOIN records r
+            ON r.record_id=rr.record_id AND r.current_revision=rr.revision
+            WHERE rr.target_record_id IN ({marks}) AND rr.record_id NOT IN ({marks}) LIMIT 1""",
+        (*members, *members),
+    ).fetchone():
+        raise _review()
+    return selected
+
+
+def require_people(
+    edit: FactChange,
+    target: Row,
+    entities: list[Row],
+    surfaces: list[Row],
+    claims: list[Row],
+) -> None:
+    """Check the original and destination identities before any write or receipt."""
+    people = {
+        str(e["id"]): e
+        for e in entities
+        if e.get("type") == "person" and e.get("source_tier") in CONFIRMING_TIERS
+    }
+    surface = next((s for s in surfaces if s["id"] == target.get("surface_ref")), None)
+    refs = target.get("entity_refs")
+    if (
+        not surface
+        or surface.get("lifecycle") != "active"
+        or target.get("family") != "personal"
+        or not isinstance(refs, list)
+        or len(refs) != 1
+        or refs != surface.get("subject_refs")
+        or refs[0] not in people
+        or target.get("observation_refs")
+        or target.get("source_tier") not in CONFIRMING_TIERS
+    ):
+        raise denied()
+    person = refs[0]
+    if edit.subject_id:
+        second = people.get(edit.subject_id)
+        if (
+            not second
+            or edit.subject_id == person
+            or not second.get("namespace")
+            or second["namespace"] != people[person].get("namespace")
+        ):
+            raise denied()
+    for item in claims:
+        if (
+            item.get("source_tier") not in CONFIRMING_TIERS
+            or item.get("observation_refs")
+            or not isinstance(item.get("evidence_refs"), list)
+        ):
+            raise denied()
+        if item["surface_ref"] == surface["id"]:
+            if item.get("entity_refs") != refs:
+                raise denied()
+        elif not edit.subject_id or item.get("entity_refs") != [edit.subject_id]:
+            raise denied()
+
+
+def prepare(
+    edit: FactChange, packet: Row, target: Row, stable_id: Callable[[str, object], str]
+) -> None:
+    """Build one replacement using the ordinary claim normalizer and redaction rules."""
+    if edit.action != "reassign":
+        return
+    source = cast(Row, packet["source"])
+    value = source.get("excerpt")
+    if not isinstance(value, str) or not value.strip():
+        raise V4CLIError(
+            "Supply the exact corrected value in source.excerpt", code="invalid_request"
+        )
+    subject = edit.subject_id
+    raw: Row = {
+        "family": "personal",
+        "key": target["key"],
+        "value": value,
+        "subject_refs": [subject],
+        "entity_refs": [subject],
+        "valid_from": target["valid_from"],
+    }
+    raw["surface_id"] = stable_id(
+        "surface", {"family": "personal", "key": target["key"], "subject_refs": [subject]}
+    )
+    packet["claims"] = [raw]
+
+
+def _window(item: Row) -> Row:
+    return {
+        k: item.get(k)
+        for k in (
+            "entity_refs",
+            "key",
+            "value",
+            "evidence_refs",
+            "lifecycle",
+            "valid_from",
+            "valid_to",
+            "superseded_by",
+        )
+    }
+
+
+def _withdraw(row: Row, observed: str) -> None:
+    row.update(
+        active=False,
+        lifecycle="canceled",
+        valid_to=row["valid_from"],
+        ended_at=observed,
+        superseded_by=None,
+    )
+
+
+def _undo(
+    connection: sqlite3.Connection,
+    edit: FactChange,
+    records: dict[str, Row],
+    revisions: Mapping[str, int],
+    observed: str,
+) -> None:
+    """Undo only an intact prior correction on these same people and revisions."""
+    changes = connection.execute(
+        """SELECT c.record_id,c.revision,m.details_json,m.watermark
+           FROM mutation_changes t JOIN mutations m ON m.watermark=t.watermark
+           JOIN mutation_changes c ON c.watermark=m.watermark
+           WHERE t.record_id=? AND t.revision=? AND c.collection='claims' LIMIT 4""",
+        (edit.target_id, edit.expected_revision),
+    ).fetchall()
+    if len(changes) != 2:
+        raise _review()
+    details = json.loads(changes[0]["details_json"] or "{}").get("fact_change", {})
+    if details.get("action") != "reassign" or details.get("target_id") != edit.target_id:
+        raise _review()
+    marks = ",".join("?" for _ in records)
+    if connection.execute(
+        f"SELECT 1 FROM records WHERE record_id IN ({marks}) AND last_watermark>? LIMIT 1",
+        (*records, changes[0]["watermark"]),
+    ).fetchone():
+        raise _review()
+    for row in changes:
+        key = str(row["record_id"])
+        revision = int(row["revision"])
+        if key not in records or revisions.get(key) != revision:
+            raise _review()
+        if revision == 1:
+            _withdraw(records[key], observed)
+        else:
+            restored = previous(connection, key, revision)
+            if restored.get("entity_refs") != records[key].get("entity_refs"):
+                raise denied()
+            records[key] = restored
+
+
+def revise(
+    connection: sqlite3.Connection,
+    edit: FactChange,
+    members: set[str],
+    revisions: Mapping[str, int],
+    items: list[Row],
+    source: Row,
+    now: str,
+) -> Row:
+    """Limit edits to the signed history. Preserve each independent later fact."""
+    target_id = edit.target_id
+    observed = str(source["observed_at"])
+    if (
+        revisions.get(target_id) != edit.expected_revision
+        or time_value(observed) > time_value(now)
+        or source.get("source_tier") != "explicit_user_statement"
+    ):
+        raise _review()
+    original = {str(row["id"]): row for row in items if row["id"] in members}
+    if set(original) != members:
+        raise denied()
+    records = {k: dict(row) for k, row in original.items()}
+    target = records[target_id]
+    successor = None
+    if edit.action == "undo":
+        _undo(connection, edit, records, revisions, observed)
+    else:
+        additions = [row for row in items if row["id"] not in members]
+        if (
+            len(records) != 1
+            or len(additions) != 1
+            or len(cast(list[str], target["evidence_refs"])) != 1
+        ):
+            raise _review()
+        added = additions[0]
+        if (
+            target["lifecycle"] != "current"
+            or target.get("active") is not True
+            or target.get("superseded_by")
+            or target.get("valid_to") is not None
+            or not instant(target.get("valid_from"))
+            or time_value(str(target["valid_from"])) > time_value(observed)
+            or added.get("lifecycle") != "current"
+            or added["valid_from"] != target["valid_from"]
+            or source.get("excerpt") != target["value"]
+            or added["value"] != target["value"]
+            or added.get("entity_refs") != [edit.subject_id]
+        ):
+            raise _review()
+        successor = str(added["id"])
+        _withdraw(target, observed)
+    intervals: Row = {}
+    for key, row in records.items():
+        if original[key] == row:
+            continue
+        refs = row.get("evidence_refs")
+        if not isinstance(refs, list):
+            raise denied()
+        if key == target_id:
+            row["evidence_refs"] = [*refs, source["id"]]
+        intervals[key] = {"before": _window(original[key]), "after": _window(row)}
+        original[key].update(row)
+    if successor:
+        intervals[successor] = {"before": None, "after": _window(added)}
+    return {
+        "action": edit.action,
+        "target_id": target_id,
+        "intervals": intervals,
+        "observed_at": observed,
+        "successor": successor,
+    }

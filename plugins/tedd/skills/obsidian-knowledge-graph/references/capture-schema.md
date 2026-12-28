@@ -416,6 +416,60 @@ alone cannot establish which plan an event fulfills. If the link is
 unclear, leave the plan open. Change the residence claim only when the
 evidence supports that fact and its effective date.
 
+### Correct the person on one fact
+
+If the user says “I meant the other Maya”, identify both people from the
+current task and ask which fact they meant if there is any doubt. A shared
+name cannot settle identity. Check the original statement. A correction
+keeps the original effective date. A new situation needs its own dated
+statement.
+
+In v4, use one separate capture packet. Replace the illustrative fields
+with the active subscription covering both people, the original claim ID
+and revision, the intended person's exact ID and the actual correction.
+Use a fresh statement later than the evidence on file and no later than
+now. For a move, put the unchanged value in `source.excerpt`.
+
+```json
+{
+  "source": {
+    "kind": "chat",
+    "role": "user",
+    "title": "The tea belongs with Maya Chen",
+    "excerpt": "Chai",
+    "observed_at": "2026-04-07T11:00:00Z",
+    "source_tier": "explicit_user_statement"
+  },
+  "fact_change": {
+    "subscription_id": "scope_alpha",
+    "target_id": "claim_drink",
+    "expected_revision": 1,
+    "action": "reassign",
+    "subject_id": "entity_colleague"
+  }
+}
+```
+
+Use [preview and apply](capture-and-correction.md) with
+`--allow-replace` and `--authority-ceiling explicit_user_statement`.
+Check the people, value, evidence, dates and effects in `fact_change.intervals`,
+the expected revisions and every changed ID. Apply the same packet with
+the reviewed fingerprint and plan. Verify each person's current facts and
+refresh the managed pages. An exact authorized retry returns a receipt.
+
+The move cancels the original assertion and creates a claim for the second
+person. It preserves the original report and leaves both identities intact.
+Use it only for one open `personal` fact supported directly by a single
+source, between people in the same namespace with an unused destination
+for that key. A hidden dependency, multiple accounts or a stale review
+requires resolving the uncertainty first. Never grant access to complete
+a correction.
+
+For an explicit undo, use a fresh statement, `"action": "undo"`, the
+**original** claim ID at its latest revision and the same second person.
+Preview again. Undo adds revisions while the affected history is intact.
+It cannot silently displace a later report.
+
 ### Change one pending schedule
 
 For a v4 graph, use a separate reviewed capture packet for one explicit
