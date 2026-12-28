@@ -153,6 +153,21 @@ An entity `id` is its immutable canonical identity. Explicit IDs are bounded opa
 
 `identity_keys` is an optional list of structured, durable identity assertions. Each key has a nonempty caller-chosen `scheme`, a `namespace` (defaulting to the entity namespace), and a nonempty `value`; scheme and namespace are case-normalized, while the opaque value is Unicode-normalized and trimmed but preserves case. Together the three fields must resolve to only one canonical entity. Prefer provider-assigned IDs, repository IDs, task IDs, or other stable non-secret identifiers over names. Never place an API key, token, account secret, private URL, or other credential in an identity key. Identity keys may be added with adequate evidence, but an existing key cannot be reassigned to another entity.
 
+Two sisters, one name or overlapping roles can leave several candidates.
+Use an exact supported ID in the current scope. If it matters, ask one
+question that separates the candidates using only details visible there.
+An unresolved casual remark can stay unsaved. For a rename use the same
+person's ID and supported keys. Keep a friend relationship when a separate
+client role ends. Update just that directed relation and its status with
+a dated source. Its observation dates tell you when it was reported.
+Do not infer a start, end or recurring reminder from those dates.
+
+A relation can be visible from **either** endpoint. Record one only when
+that shared link is authorized. If Alpha alone says Maple provides its
+printing, keep that statement on Alpha with its evidence. Read it through
+Alpha's subscription. No provider link, access to Maple's work for another
+client, or permission to disclose Alpha's information follows from it.
+
 When two existing IDs are verified to denote the same entity, preserve both records and add an explicit redirect rather than copying claims or destructively rekeying history:
 
 ```json
