@@ -475,18 +475,37 @@ evidence cannot be verified. Apply the same packet with
 the reviewed fingerprint and plan. Verify each person's current facts and
 refresh the managed pages. An exact authorized retry returns a receipt.
 
-The move cancels the original assertion and creates a claim for the second
+The move cancels the original assertion and records a claim for the second
 person. It preserves the original report and leaves both identities intact.
 Use it only for one open `personal` fact supported directly by a single
-source, between people in the same namespace with an unused destination
-for that key. A hidden dependency, multiple accounts or a stale review
-requires resolving the uncertainty first. Never grant access to complete
-a correction.
+report, between people in the same namespace. The destination must be
+unused for that key or still reflect the undo of that same move.
 
 For an explicit undo, use a fresh statement, `"action": "undo"`, the
 **original** claim ID at its latest revision and the same second person.
 Preview again. Undo adds revisions while the affected history is intact.
 It cannot silently displace a later report.
+
+For example, a move can take the original claim from revision 1 to 2.
+Undo at revision 2 restores the fact in revision 3. If the user then
+confirms the move, read the latest revisions and preview a new statement
+against revision 3. Check the destination's canceled revision and the
+proposed value before applying. Both histories remain available. Use an
+exact retry only to recover the receipt of the same operation.
+
+For a refused edit, check the CLI's `error_code` when present.
+
+- `stale_approval` means the reviewed revision changed. Read it again
+  and make a fresh preview. Discard a stale plan or mismatched fingerprint.
+- `independent_support` requires review of all supporting statements.
+  A verified end or undo alone does not count as corroboration.
+- `affected_dependencies` requires reviewing dependent records together.
+  For `conflicting_history`, compare dates and later or disputed reports.
+- `unsupported_record_type` limits this operation to a directly supported
+  personal fact. For `unchanged_value`, keep the fact unless the user
+  supplies a different value.
+- `scope_denied` does not establish that a record exists. Stop without
+  widening access.
 
 ### Correct a value or end a condition
 

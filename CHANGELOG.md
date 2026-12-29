@@ -11,8 +11,9 @@ in the maintainers' private archive and are kept as historical references.
 
 - Correct one [personal fact](plugins/tedd/skills/obsidian-knowledge-graph/references/capture-schema.md#correct-the-person-on-one-fact)
   on a v4 graph, including a fact attributed to the wrong person. Review the
-  people, value and dates first. An undo records another revision and requires
-  the affected history to remain intact.
+  people, value and dates first. Undo adds a revision. You can then preview
+  a fresh edit, even a move to the same person, if the history still supports
+  it. The CLI explains refusals when the scope permits.
 - Refreshed [v4 entity pages in Obsidian](docs/OBSIDIAN_CONNECTIONS.md#start-with-a-person-or-project)
   now summarize visible facts, roles, decisions, recent activity and open
   promises, including on site and repository pages. Each row shows one
