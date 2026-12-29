@@ -479,7 +479,9 @@ The move cancels the original assertion and records a claim for the second
 person. It preserves the original report and leaves both identities intact.
 Use it only for one open `personal` fact supported directly by a single
 report, between people in the same namespace. The destination must be
-unused for that key or still reflect the undo of that same move.
+unused for that key or have a verified cancellation from the same move
+history. A return uses the existing field on the original person, even
+when that field has a custom ID. Check both people again.
 
 For an explicit undo, use a fresh statement, `"action": "undo"`, the
 **original** claim ID at its latest revision and the same second person.
@@ -493,12 +495,22 @@ against revision 3. Check the destination's canceled revision and the
 proposed value before applying. Both histories remain available. Use an
 exact retry only to recover the receipt of the same operation.
 
+If one statement ends two facts or reverses two edits, track each target
+separately. Review and verify the first operation before attempting the
+second. The same evidence cannot authorize a second edit. Report which
+change succeeded and which remains pending. If the first result is
+uncertain, recover its receipt and verify the saved state. Never reword or
+retime evidence to create another statement.
+
 For a refused edit, check the CLI's `error_code` when present.
 
 - `stale_approval` means the reviewed revision changed. Read it again
   and make a fresh preview. Discard a stale plan or mismatched fingerprint.
 - `independent_support` requires review of all supporting statements.
   A verified end or undo alone does not count as corroboration.
+- `fresh_evidence_required` leaves this target unchanged. Check earlier
+  results separately. Wait for a fresh, explicit statement for this target
+  before making a new preview.
 - `affected_dependencies` requires reviewing dependent records together.
   For `conflicting_history`, compare dates and later or disputed reports.
 - `unsupported_record_type` limits this operation to a directly supported
@@ -532,7 +544,16 @@ Use the [same reviewed packet](#correct-the-person-on-one-fact) and omit
   unknown or differs from that time, do not invent a date or backdate
   evidence to use this action.
 - To reverse either edit use `"action": "undo"`, a new statement and the
-  original target's latest revision. Stop if affected records changed.
+  original target's latest revision. Check that every intervening edit
+  was fully reversed. Stop if any affected revision cannot be verified.
+
+Suppose a role was corrected from reviewer to editor, then to coordinator.
+To correct it back to editor, preview the coordinator claim with fresh
+evidence. The editor claim gains a revision for the same dates. To undo
+both corrections instead, undo the edit on the editor claim first. Read
+the latest revision of the original reviewer claim and preview its undo
+separately. Each step preserves the earlier reports. Check the dates and
+any later role that must remain in force.
 
 For a **real change**, capture a new dated claim on the existing surface
 with the supported start and reviewed replacement policy. Keep unresolved

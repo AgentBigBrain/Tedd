@@ -481,21 +481,26 @@ class FactHistoryTests(PeopleFixture):
             self.assertEqual(previous, store.get_record("claim_previous")["payload"])
 
     def test_corrected_predecessor_still_allows_a_later_cancellation(self):
-        for key, undo in (("drink", False), ("dessert", True)):
-            with self.subTest(undo=undo):
+        for key, action in (("drink", None), ("dessert", "undo"), ("dish", "correct")):
+            with self.subTest(action=action):
                 first = self.remember(key, "Original", at=EARLY)
                 pending = self.remember(key, "Later", at=LATER, effective="2026-06-01T00:00:00Z")
-                self.save(self.change(first, "correct", f"Corrected {key}", at=MARCH), ceiling=USER)
-                if undo:
+                result = self.save(
+                    self.change(first, "correct", f"Corrected {key}", at=MARCH), ceiling=USER
+                )
+                if action == "undo":
                     self.save(
                         self.change(first, "undo", "Original confirmed", at=APRIL), ceiling=USER
                     )
+                if action == "correct":
+                    corrected = result["fact_change"]["successor"]
+                    self.save(self.change(corrected, action, "Original", at=APRIL), ceiling=USER)
                 change = self.change(pending, "cancel", f"Cancel the June {key} change", at=MAY)
                 change["schedule_change"] = change.pop("fact_change")
                 self.save(change, ceiling=USER)
                 facts = self.read("current_state", SCOPE, now="2026-07-03T12:00:00Z")["items"]
                 self.assertEqual(
-                    ["Original" if undo else f"Corrected {key}"],
+                    ["Original" if action else f"Corrected {key}"],
                     [r["value"] for r in facts if r["key"] == key],
                 )
 
@@ -559,8 +564,15 @@ class FactHistoryTests(PeopleFixture):
         first = self.remember("role", "Review")
         change = self.change(first, "correct", "Editing", at=MARCH)
         correction = self.save(change, ceiling=USER)["fact_change"]["successor"]
-        with self.assertRaises(V4CLIError):
-            self.preview(self.change(correction, "correct", "Review"), ceiling=USER)
+        fresh = self.change(correction, "correct", "Review")
+        plan = self.preview(fresh, ceiling=USER)
+        self.assertEqual(first, plan["fact_change"]["successor"])
+        back = dataclasses.replace(
+            self._request(fresh, USER),
+            dry_run=False,
+            plan_token=plan["plan_token"],
+            expected_fingerprint=plan["fingerprint"],
+        )
         undo = self.change(first, "undo", "Reverse the correction.")
         preview = self.preview(undo, ceiling=USER)
         req = dataclasses.replace(
@@ -571,8 +583,11 @@ class FactHistoryTests(PeopleFixture):
         )
         self.remember("role", "Design", at="2026-03-20T13:00:00Z")
         with v4.open_store(self.store_path, plan_hmac_key=PLAN_KEY) as store:
-            with self.assertRaises(V4CLIError):
-                capture.execute_capture(store, req)
+            initial = store.state()
+            for approval in (req, back):
+                with self.assertRaises(V4CLIError):
+                    capture.execute_capture(store, approval)
+                self.assertEqual(initial, store.state())
         self.assertEqual({"Editing"}, self.values(MARCH))
         self.assertEqual({"Design"}, self.values(MAY))
         self.assertTrue(self.read("validate", full=True)["valid"])

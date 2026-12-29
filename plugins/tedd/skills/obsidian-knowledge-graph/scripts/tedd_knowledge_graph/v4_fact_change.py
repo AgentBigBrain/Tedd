@@ -14,17 +14,17 @@ from typing import cast
 from .v4_claim_dates import CONFIRMING_TIERS, instant
 from .v4_cli_contracts import EditRefusal, V4CLIError
 from .v4_contracts import time_value
-from .v4_fact_history import corrected_predecessor, single_report, undone_successor
+from .v4_fact_history import (
+    cancel_claim,
+    replaced_by,
+    single_report,
+    undo_revisions,
+    undone_successor,
+)
+from .v4_fact_history import conflicting_history as _review
 from .v4_reviewed_edit import MAX_MEMBERS, FactChange, denied, previous
 
 Row = dict[str, object]
-
-
-def _review() -> EditRefusal:
-    return EditRefusal(
-        "Review the conflicting history and dates. Keep later or disputed reports intact.",
-        code="conflicting_history",
-    )
 
 
 def select(
@@ -144,9 +144,18 @@ def require_people(
             or second["namespace"] != people[person].get("namespace")
         ):
             raise denied()
+    slots = {s["id"]: s for s in surfaces}
     for item in claims:
+        slot = slots.get(item.get("surface_ref"))
         if (
-            item.get("source_tier") not in CONFIRMING_TIERS
+            not slot
+            or slot.get("lifecycle") != "active"
+            or slot.get("family") != "personal"
+            or item.get("family") != "personal"
+            or slot.get("key") != target["key"]
+            or item.get("key") != target["key"]
+            or slot.get("subject_refs") != item.get("entity_refs")
+            or item.get("source_tier") not in CONFIRMING_TIERS
             or item.get("observation_refs")
             or not isinstance(item.get("evidence_refs"), list)
         ):
@@ -183,17 +192,17 @@ def prepare(
         "entity_refs": [subject],
         "valid_from": target["valid_from"],
     }
+    # select() resolves the unique occupied slot. Its original ID can be explicit.
+    existing = [s["id"] for s in surfaces if s["subject_refs"] == [subject]]
+    if len(existing) > 1:
+        raise _review()
     raw["surface_id"] = (
-        stable_id(
+        existing[0]
+        if existing
+        else stable_id(
             "surface", {"family": "personal", "key": target["key"], "subject_refs": [subject]}
         )
-        if edit.subject_id
-        else target["surface_ref"]
     )
-    if edit.subject_id and any(
-        s["id"] not in (target["surface_ref"], raw["surface_id"]) for s in surfaces
-    ):
-        raise _review()
     packet["claims"] = [raw]
 
 
@@ -211,16 +220,6 @@ def _window(item: Row) -> Row:
             "superseded_by",
         )
     }
-
-
-def _withdraw(row: Row, observed: str) -> None:
-    row.update(
-        active=False,
-        lifecycle="canceled",
-        valid_to=row["valid_from"],
-        ended_at=observed,
-        superseded_by=None,
-    )
 
 
 def _check_chain(target: Row, records: dict[str, Row], observed: str) -> Row | None:
@@ -292,40 +291,38 @@ def _undo(
     observed: str,
 ) -> None:
     """Undo only an intact prior correction on these same people and revisions."""
-    changes = connection.execute(
-        """SELECT c.record_id,c.revision,m.details_json,m.watermark
-           FROM mutation_changes t JOIN mutations m ON m.watermark=t.watermark
-           JOIN mutation_changes c ON c.watermark=m.watermark
-           WHERE t.record_id=? AND t.revision=? AND c.collection='claims' LIMIT 4""",
-        (edit.target_id, edit.expected_revision),
-    ).fetchall()
-    if not changes or len(changes) > 3:
-        raise _review()
-    details = json.loads(changes[0]["details_json"] or "{}").get("fact_change", {})
-    if (
-        details.get("action") not in ("correct", "reassign", "end")
-        or details.get("target_id") != edit.target_id
-        or (details["action"] == "reassign") != bool(edit.subject_id)
-    ):
-        raise _review()
-    marks = ",".join("?" for _ in records)
-    if connection.execute(
-        f"SELECT 1 FROM records WHERE record_id IN ({marks}) AND last_watermark>? LIMIT 1",
-        (*records, changes[0]["watermark"]),
-    ).fetchone():
-        raise _review()
-    for row in changes:
-        key = str(row["record_id"])
-        revision = int(row["revision"])
-        if key not in records or revisions.get(key) != revision:
-            raise _review()
+    changes = undo_revisions(connection, edit, {k: revisions[k] for k in records})
+    for key, revision in changes.items():
         if revision == 1:
-            _withdraw(records[key], observed)
+            cancel_claim(records[key], observed)
         else:
             restored = previous(connection, key, revision)
             if restored.get("entity_refs") != records[key].get("entity_refs"):
                 raise denied()
             records[key] = restored
+
+
+def _check_move_history(
+    connection: sqlite3.Connection,
+    records: dict[str, Row],
+    revisions: Mapping[str, int],
+    target: Row,
+    successor: str,
+) -> None:
+    """Only leave cancellations belonging to the same fact on each person's surface."""
+    for key, row in records.items():
+        if key in (target["id"], successor):
+            continue
+        owner = target if row["surface_ref"] == target["surface_ref"] else records.get(successor)
+        if not owner or row["lifecycle"] != "canceled":
+            raise _review()
+        parent = str(owner["id"])
+        refs = cast(list[str], owner["evidence_refs"])
+        if not refs or not (
+            undone_successor(connection, parent, key, revisions[key])
+            or replaced_by(connection, key, revisions[key], parent, refs[0], "correct")
+        ):
+            raise _review()
 
 
 def _replacement(
@@ -340,7 +337,8 @@ def _replacement(
     """Replace just the reviewed interval, preserving independent history on both people."""
     target = records[edit.target_id]
     successor = str(added["id"])
-    if not single_report(connection, edit, cast(list[str], target["evidence_refs"])):
+    refs = cast(list[str], target["evidence_refs"])
+    if not single_report(connection, edit, refs):
         raise EditRefusal(
             "Review all supporting statements. A single edit cannot replace independent evidence.",
             code="independent_support",
@@ -358,8 +356,11 @@ def _replacement(
     ):
         raise _review()
     if successor in records:
-        if records[successor]["lifecycle"] != "canceled" or not undone_successor(
-            connection, edit, successor, revisions[successor]
+        if records[successor]["lifecycle"] != "canceled" or not (
+            undone_successor(connection, edit.target_id, successor, revisions[successor])
+            or replaced_by(
+                connection, successor, revisions[successor], edit.target_id, refs[0], edit.action
+            )
         ):
             raise _review()
     elif len(records) >= MAX_MEMBERS:
@@ -371,16 +372,7 @@ def _replacement(
             or added.get("entity_refs") != [edit.subject_id]
         ):
             raise _review()
-        for key, row in records.items():
-            if key in (edit.target_id, successor):
-                continue
-            if row["lifecycle"] != "canceled" or row["surface_ref"] != target["surface_ref"]:
-                raise _review()
-            if not (
-                undone_successor(connection, edit, key, revisions[key])
-                or corrected_predecessor(connection, key, revisions, edit.target_id)
-            ):
-                raise _review()
+        _check_move_history(connection, records, revisions, target, successor)
     else:
         if added["surface_ref"] != target["surface_ref"]:
             raise denied()
@@ -430,7 +422,7 @@ def revise(
             )
         else:
             successor = _replacement(connection, edit, records, revisions, items[0], prior, source)
-            _withdraw(target, observed)
+            cancel_claim(target, observed)
     intervals: Row = {}
     for key, row in records.items():
         before = original.get(key)
