@@ -24,6 +24,7 @@ from .legacy_dispatch_contracts import (
     V4Bindings,
 )
 from .legacy_store import MissingGraphConfig, MissingGraphStore
+from .v4_cli_contracts import EditRefusal
 
 _capture_response = _mutation_commands.capture_response
 _mutation_response = _mutation_commands.mutation_response
@@ -407,8 +408,8 @@ def run_cli(
         RecursionError,
         RuntimeError,
     ) as error:
-        print(
-            json.dumps({"status": "error", "error": str(error)}, indent=2),
-            file=sys.stderr,
-        )
+        failure = {"status": "error", "error": str(error)}
+        if isinstance(error, EditRefusal) and error.code:
+            failure["error_code"] = error.code
+        print(json.dumps(failure, indent=2), file=sys.stderr)
         return 1

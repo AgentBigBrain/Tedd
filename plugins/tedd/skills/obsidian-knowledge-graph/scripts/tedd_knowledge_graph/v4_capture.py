@@ -28,7 +28,7 @@ from tedd_knowledge_graph.handoff_receipts import validate_prompt_id
 from tedd_knowledge_graph.preferences import is_preference_scope, validate_preference_record
 from tedd_knowledge_graph.v4_capture_hints import capture_suggestions
 from tedd_knowledge_graph.v4_claim_dates import CONFIRMING_TIERS
-from tedd_knowledge_graph.v4_cli_contracts import CaptureRequest, V4CLIError
+from tedd_knowledge_graph.v4_cli_contracts import CaptureRequest, EditRefusal, V4CLIError
 from tedd_knowledge_graph.v4_queries import entity_label_ids
 from tedd_knowledge_graph.v4_read_snapshot import read_snapshot
 
@@ -1174,6 +1174,13 @@ def _edit_plan(
     result: dict[str, object],
 ) -> Callable[[], None]:
     """Recheck authorization before exposing a receipt and time before any fresh commit."""
+    if (
+        isinstance(edit, v4_reviewed_edit.FactChange)
+        and before[edit.target_id]["revision"] != edit.expected_revision
+    ):
+        raise EditRefusal(
+            "Read the latest revision and preview the change again.", code="stale_approval"
+        )
     if result.get("redactions") or result.get("policy_adjustments"):
         raise V4CLIError("Review the edit evidence again", code="review_required")
     source_id = _graph_records(graph, "journal")[-1]["source_ref"]
@@ -1185,8 +1192,9 @@ def _edit_plan(
     revisions = {k: v["revision"] for k, v in before.items()}
     now = _legacy().utc_now()
     if isinstance(edit, v4_reviewed_edit.FactChange):
+        original = {key: before[key]["payload"] for key in members}
         change = v4_fact_change.revise(
-            store.connection, edit, members, revisions, items, source, now
+            store.connection, edit, original, revisions, items, source, now
         )
         result["claim_outcomes"] = {
             row["id"]: row["lifecycle"] for row in items if row["id"] == change["successor"]
@@ -1245,16 +1253,20 @@ def _editable_snapshot(
         ):
             raise v4_reviewed_edit.denied()
     if isinstance(edit, v4_reviewed_edit.FactChange):
+        surfaces = _graph_records(graph, "claim_surfaces")
         v4_fact_change.require_people(
             edit,
             before[edit.target_id]["payload"],
             _graph_records(graph, "entities"),
-            _graph_records(graph, "claim_surfaces"),
+            surfaces,
             _graph_records(graph, "claims"),
         )
+        if {row["id"] for row in _graph_records(graph, "claims")} != members:
+            raise v4_reviewed_edit.denied()
+        v4_fact_change.check_dependencies(store.connection, members, subjects)
         if packet is not None:
             v4_fact_change.prepare(
-                edit, packet, before[edit.target_id]["payload"], _legacy().stable_id
+                edit, packet, before[edit.target_id]["payload"], surfaces, _legacy().stable_id
             )
     return members, graph, before
 
@@ -1326,16 +1338,11 @@ def _normalize_capture(
     edit: v4_reviewed_edit.ReviewedEdit | None,
 ) -> dict[str, object]:
     """Normalize a replacement without letting it change later claims."""
-    # Build a replacement through ordinary normalization without letting the
-    # generic conflict policy change later claims. Rejoin the full signed
-    # history before checking the requested interval and validating the diff.
-    history = None
-    if isinstance(edit, v4_reviewed_edit.FactChange) and raw_packet.get("claims"):
-        if edit.action == "reassign" and len(_graph_records(graph, "claim_surfaces")) != 1:
-            raise V4CLIError("Review the destination's existing history", code="review_required")
-        history = _graph_records(graph, "claims")
+    # Normalize only the proposed claim. The edit planner rejoins it with the
+    # signed originals, including any earlier revision of that same claim ID.
+    if isinstance(edit, v4_reviewed_edit.FactChange):
         graph["claims"] = []
-    result = _object_dict(
+    return _object_dict(
         _legacy().capture_packet(
             graph,
             raw_packet,
@@ -1348,9 +1355,6 @@ def _normalize_capture(
         ),
         label="Capture result",
     )
-    if history is not None:
-        _graph_records(graph, "claims").extend(history)
-    return result
 
 
 def _execute_capture(

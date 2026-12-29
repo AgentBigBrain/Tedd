@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass
 from typing import cast
 
 from .v4_claim_dates import CONFIRMING_TIERS, instant
-from .v4_cli_contracts import CaptureRequest, V4CLIError
+from .v4_cli_contracts import CaptureRequest, EditRefusal, V4CLIError
 from .v4_contracts import time_value
 from .v4_coordination import current_record_predicate
 from .v4_feed import Selector
@@ -144,7 +144,7 @@ def decode(
 
 def denied() -> V4CLIError:
     """Return a scope_denied error without revealing whether a record exists."""
-    return V4CLIError("The edit is unavailable in this scope", code="scope_denied")
+    return EditRefusal("The edit is unavailable in this scope", code="scope_denied")
 
 
 def scope(
