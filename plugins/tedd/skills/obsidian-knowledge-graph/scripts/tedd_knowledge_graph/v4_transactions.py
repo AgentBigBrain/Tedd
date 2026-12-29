@@ -605,11 +605,13 @@ def _prepare_mutation(
     current = _current_revisions(request.changes, dependencies=dependencies)
     plan_ids = {item["record_id"] for item in plan["read_set"]} if plan else set()
     # A newly discovered predecessor may have a valid revision yet be absent
-    # from the signed preview. Require the same closed set for schedule edits.
-    if request.details and "schedule_change" in request.details:
+    # from the signed preview. Require the same closed set for reviewed edits.
+    if request.details and (
+        "fact_change" in request.details or "schedule_change" in request.details
+    ):
         if plan is None or request.expectations.keys() != plan_ids:
             raise dependencies.concurrency_conflict_type(
-                "The schedule dependencies changed. Preview again."
+                "The edit dependencies changed. Preview again."
             )
     payloads: dict[str, CanonicalJsonObject] = {}
     revisions: dict[str, int] = {}

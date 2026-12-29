@@ -31,6 +31,16 @@ JsonObject: TypeAlias = dict[str, JsonValue]
 # File transport is bounded separately from the 16 KiB command-line token limit.
 MAX_CAPTURE_PLAN_BYTES = 2 * 1024 * 1024
 
+EditCode = Literal[
+    "unsupported_record_type",
+    "independent_support",
+    "affected_dependencies",
+    "conflicting_history",
+    "stale_approval",
+    "unchanged_value",
+    "scope_denied",
+]
+
 
 class V4CLIError(ValueError):
     """A private CLI diagnostic. Only an explicitly classified refusal has a public tool code."""
@@ -44,13 +54,20 @@ class V4CLIError(ValueError):
             "review_required",
             "source_unavailable",
             "privacy_rejected",
-            "scope_denied",
             "limit_exceeded",
         ]
+        | EditCode
         | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
+
+
+class EditRefusal(V4CLIError):
+    """A reviewed edit's public CLI reason with no private identifiers."""
+
+    def __init__(self, message: str, *, code: EditCode) -> None:
+        super().__init__(message, code=code)
 
 
 @dataclass(frozen=True)

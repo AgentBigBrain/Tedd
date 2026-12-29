@@ -153,6 +153,21 @@ An entity `id` is its immutable canonical identity. Explicit IDs are bounded opa
 
 `identity_keys` is an optional list of structured, durable identity assertions. Each key has a nonempty caller-chosen `scheme`, a `namespace` (defaulting to the entity namespace), and a nonempty `value`; scheme and namespace are case-normalized, while the opaque value is Unicode-normalized and trimmed but preserves case. Together the three fields must resolve to only one canonical entity. Prefer provider-assigned IDs, repository IDs, task IDs, or other stable non-secret identifiers over names. Never place an API key, token, account secret, private URL, or other credential in an identity key. Identity keys may be added with adequate evidence, but an existing key cannot be reassigned to another entity.
 
+Two sisters, one name or overlapping roles can leave several candidates.
+Use an exact supported ID in the current scope. If it matters, ask one
+question that separates the candidates using only details visible there.
+An unresolved casual remark can stay unsaved. For a rename use the same
+person's ID and supported keys. Keep a friend relationship when a separate
+client role ends. Update just that directed relation and its status with
+a dated source. Its observation dates tell you when it was reported.
+Do not infer a start, end or recurring reminder from those dates.
+
+A relation can be visible from **either** endpoint. Record one only when
+that shared link is authorized. If Alpha alone says Maple provides its
+printing, keep that statement on Alpha with its evidence. Read it through
+Alpha's subscription. No provider link, access to Maple's work for another
+client, or permission to disclose Alpha's information follows from it.
+
 When two existing IDs are verified to denote the same entity, preserve both records and add an explicit redirect rather than copying claims or destructively rekeying history:
 
 ```json
@@ -415,6 +430,115 @@ the outcome and cite the confirmation for both records. Sharing a source
 alone cannot establish which plan an event fulfills. If the link is
 unclear, leave the plan open. Change the residence claim only when the
 evidence supports that fact and its effective date.
+
+### Correct the person on one fact
+
+If the user says “I meant the other Maya”, identify both people from the
+current task and ask which fact they meant if there is any doubt. A shared
+name cannot settle identity. Check the original statement. A correction
+keeps the original effective date. A new situation needs its own dated
+statement.
+
+In v4, use one separate capture packet. Replace the illustrative fields
+with the active subscription covering both people, the original claim ID
+and revision, the intended person's exact ID and the actual correction.
+Use a fresh statement later than the evidence on file and no later than
+now. For a move, put the unchanged value in `source.excerpt`.
+
+```json
+{
+  "source": {
+    "kind": "chat",
+    "role": "user",
+    "title": "The tea belongs with Maya Chen",
+    "excerpt": "Chai",
+    "observed_at": "2026-04-07T11:00:00Z",
+    "source_tier": "explicit_user_statement"
+  },
+  "fact_change": {
+    "subscription_id": "scope_alpha",
+    "target_id": "claim_drink",
+    "expected_revision": 1,
+    "action": "reassign",
+    "subject_id": "entity_colleague"
+  }
+}
+```
+
+Use [preview and apply](capture-and-correction.md) with
+`--allow-replace` and `--authority-ceiling explicit_user_statement`.
+Check the actual people and claim IDs, values, dates and effects in
+`fact_change.intervals`, the expected revisions and every changed ID.
+In `review_safe`, evidence references are masked. Separately verify the
+supporting evidence with an authorized read before applying. Stop if the
+evidence cannot be verified. Apply the same packet with
+the reviewed fingerprint and plan. Verify each person's current facts and
+refresh the managed pages. An exact authorized retry returns a receipt.
+
+The move cancels the original assertion and records a claim for the second
+person. It preserves the original report and leaves both identities intact.
+Use it only for one open `personal` fact supported directly by a single
+report, between people in the same namespace. The destination must be
+unused for that key or still reflect the undo of that same move.
+
+For an explicit undo, use a fresh statement, `"action": "undo"`, the
+**original** claim ID at its latest revision and the same second person.
+Preview again. Undo adds revisions while the affected history is intact.
+It cannot silently displace a later report.
+
+For example, a move can take the original claim from revision 1 to 2.
+Undo at revision 2 restores the fact in revision 3. If the user then
+confirms the move, read the latest revisions and preview a new statement
+against revision 3. Check the destination's canceled revision and the
+proposed value before applying. Both histories remain available. Use an
+exact retry only to recover the receipt of the same operation.
+
+For a refused edit, check the CLI's `error_code` when present.
+
+- `stale_approval` means the reviewed revision changed. Read it again
+  and make a fresh preview. Discard a stale plan or mismatched fingerprint.
+- `independent_support` requires review of all supporting statements.
+  A verified end or undo alone does not count as corroboration.
+- `affected_dependencies` requires reviewing dependent records together.
+  For `conflicting_history`, compare dates and later or disputed reports.
+- `unsupported_record_type` limits this operation to a directly supported
+  personal fact. For `unchanged_value`, keep the fact unless the user
+  supplies a different value.
+- `scope_denied` does not establish that a record exists. Stop without
+  widening access.
+
+### Correct a value or end a condition
+
+First separate what was **reported** from what is **supported for a date**.
+Use the subject's exact scope. A dated source and its original revision
+can show what someone said in March, if still authorized and available.
+A later correction can change which value is now supported for March.
+Check the effective interval and any disputes. The start is inclusive and
+the end exclusive. A later confirmation date does not change the start.
+Current context alone may omit the old report. Never widen a search to
+recover hidden or withdrawn evidence.
+
+Use the [same reviewed packet](#correct-the-person-on-one-fact) and omit
+`subject_id` for the following edits to a person's directly supported fact.
+
+- If the original value was wrong, use `"action": "correct"` and put the
+  corrected value in `source.excerpt`. For instance, correct June 8 to
+  July 8 without adding a year, age or reminder. The new assertion takes
+  the original interval. Review any predecessor link and the later value
+  that stays in force. Independent corroboration needs separate review.
+- If a role ended at the statement time, use `"action": "end"`. This sets
+  the end of that open fact to `source.observed_at`. Include the actual
+  time zone offset. A separate role remains unchanged. If the end is
+  unknown or differs from that time, do not invent a date or backdate
+  evidence to use this action.
+- To reverse either edit use `"action": "undo"`, a new statement and the
+  original target's latest revision. Stop if affected records changed.
+
+For a **real change**, capture a new dated claim on the existing surface
+with the supported start and reviewed replacement policy. Keep unresolved
+disagreements visible. Give a temporary exception its own explicit limits
+and keep the default separate. Neither a correction nor expiry is a
+request to erase evidence.
 
 ### Change one pending schedule
 

@@ -141,6 +141,11 @@ or path-safety failures. Report pending memory separately from verified work.
 
 ## Corrections and forgetting
 
+For a [personal fact on v4](references/capture-schema.md#correct-the-person-on-one-fact),
+confirm the exact person and statement in scope. A shared name alone
+cannot identify someone. Preview a correction separately from a new
+dated change. Keep the original report available in authorized history.
+
 Use [correction and redaction](references/capture-and-correction.md#corrections-and-forgetting)
 for successor claims, identity redirects, graph redaction and verified loop
 resolution. Whole-source forgetting uses the separate [source maintenance procedure](../tedd/references/source-viewing-and-maintenance.md).

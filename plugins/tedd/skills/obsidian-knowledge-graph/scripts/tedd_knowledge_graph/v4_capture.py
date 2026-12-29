@@ -21,14 +21,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Protocol, TypedDict, cast
 
-from tedd_knowledge_graph import v4_schedule
+from tedd_knowledge_graph import v4_fact_change, v4_reviewed_edit, v4_schedule
 from tedd_knowledge_graph.capture_slice import CaptureSlice
 from tedd_knowledge_graph.entity_identity import derived_entity_id, identity_key_signature
 from tedd_knowledge_graph.handoff_receipts import validate_prompt_id
 from tedd_knowledge_graph.preferences import is_preference_scope, validate_preference_record
 from tedd_knowledge_graph.v4_capture_hints import capture_suggestions
 from tedd_knowledge_graph.v4_claim_dates import CONFIRMING_TIERS
-from tedd_knowledge_graph.v4_cli_contracts import CaptureRequest, V4CLIError
+from tedd_knowledge_graph.v4_cli_contracts import CaptureRequest, EditRefusal, V4CLIError
 from tedd_knowledge_graph.v4_queries import entity_label_ids
 from tedd_knowledge_graph.v4_read_snapshot import read_snapshot
 
@@ -1163,10 +1163,10 @@ def _validate_capture_graph(graph: dict[str, object]) -> dict[str, object]:
     return validation
 
 
-def _schedule_plan(
+def _edit_plan(
     store: CaptureStore,
     request: CaptureRequest,
-    edit: v4_schedule.ScheduleChange,
+    edit: v4_reviewed_edit.ReviewedEdit,
     graph: dict[str, object],
     before: Mapping[str, PriorRecord],
     members: set[str],
@@ -1174,23 +1174,37 @@ def _schedule_plan(
     result: dict[str, object],
 ) -> Callable[[], None]:
     """Recheck authorization before exposing a receipt and time before any fresh commit."""
+    if (
+        isinstance(edit, v4_reviewed_edit.FactChange)
+        and before[edit.target_id]["revision"] != edit.expected_revision
+    ):
+        raise EditRefusal(
+            "Read the latest revision and preview the change again.", code="stale_approval"
+        )
+    if result.get("redactions") or result.get("policy_adjustments"):
+        raise V4CLIError("Review the edit evidence again", code="review_required")
     source_id = _graph_records(graph, "journal")[-1]["source_ref"]
     source = next(row for row in _graph_records(graph, "sources") if row["id"] == source_id)
     if store.connection.execute("SELECT 1 FROM records WHERE record_id=?", (source_id,)).fetchone():
-        raise V4CLIError("Use fresh evidence for a schedule change", code="review_required")
-    v4_schedule.require_newer_source(source, _graph_records(graph, "sources"))
+        raise V4CLIError("Use fresh evidence for an edit", code="review_required")
+    v4_reviewed_edit.require_newer_source(source, _graph_records(graph, "sources"))
     items = _graph_records(graph, before[edit.target_id]["collection"])
-    change, deadline = v4_schedule.revise(
-        store.connection,
-        edit,
-        members,
-        {k: v["revision"] for k, v in before.items()},
-        items,
-        source,
-        _legacy().stable_id,
-        _legacy().utc_now(),
-    )
-    result["schedule_change"] = change
+    revisions = {k: v["revision"] for k, v in before.items()}
+    now = _legacy().utc_now()
+    if isinstance(edit, v4_reviewed_edit.FactChange):
+        original = {key: before[key]["payload"] for key in members}
+        change = v4_fact_change.revise(
+            store.connection, edit, original, revisions, items, source, now
+        )
+        result["claim_outcomes"] = {
+            row["id"]: row["lifecycle"] for row in items if row["id"] == change["successor"]
+        }
+        deadline = None
+    else:
+        change, deadline = v4_schedule.revise(
+            store.connection, edit, members, revisions, items, source, _legacy().stable_id, now
+        )
+    result[edit.field] = change
 
     def recheck() -> None:
         _require_capture_context(store, request)
@@ -1198,21 +1212,29 @@ def _schedule_plan(
         if _existing_fingerprint(store, fingerprint):
             return
         if current != members:
-            raise _storage().ConcurrencyConflict("The schedule changed. Preview again.")
-        v4_schedule.require_eligible_time(source, deadline, _legacy().utc_now())
+            raise _storage().ConcurrencyConflict("The edit changed. Preview again.")
+        v4_reviewed_edit.require_eligible_time(source, deadline, _legacy().utc_now())
 
     return recheck
 
 
 def _editable_snapshot(
-    store: CaptureStore, edit: v4_schedule.ScheduleChange, consumer: str
+    store: CaptureStore,
+    edit: v4_reviewed_edit.ReviewedEdit,
+    consumer: str,
+    *,
+    packet: dict[str, object] | None = None,
 ) -> tuple[set[str], CaptureSlice, dict[str, PriorRecord]]:
     """Follow the signed read dependencies without returning inaccessible IDs."""
-    members, subjects = v4_schedule.scope(store.connection, edit, consumer)
-    selected = set(members)
+    members, subjects = v4_reviewed_edit.scope(store.connection, edit, consumer)
+    selected = (
+        v4_fact_change.select(store.connection, edit, members, _storage().stable_hash)
+        if isinstance(edit, v4_reviewed_edit.FactChange)
+        else set(members)
+    )
     graph, before = _slice_graph(store, selected)
     if len(before) != len(selected):
-        raise V4CLIError("The schedule is unavailable in this scope", code="scope_denied")
+        raise v4_reviewed_edit.denied()
     for key, record in before.items():
         payload = record["payload"]
         if (
@@ -1229,7 +1251,23 @@ def _editable_snapshot(
             or str(payload.get("uri", "")).casefold().startswith("tedd-source")
             or payload.get("lifecycle") in ("redacted", "tombstoned", "redirected")
         ):
-            raise V4CLIError("The schedule is unavailable in this scope", code="scope_denied")
+            raise v4_reviewed_edit.denied()
+    if isinstance(edit, v4_reviewed_edit.FactChange):
+        surfaces = _graph_records(graph, "claim_surfaces")
+        v4_fact_change.require_people(
+            edit,
+            before[edit.target_id]["payload"],
+            _graph_records(graph, "entities"),
+            surfaces,
+            _graph_records(graph, "claims"),
+        )
+        if {row["id"] for row in _graph_records(graph, "claims")} != members:
+            raise v4_reviewed_edit.denied()
+        v4_fact_change.check_dependencies(store.connection, members, subjects)
+        if packet is not None:
+            v4_fact_change.prepare(
+                edit, packet, before[edit.target_id]["payload"], surfaces, _legacy().stable_id
+            )
     return members, graph, before
 
 
@@ -1238,7 +1276,7 @@ def _plan_fingerprint(
     request: CaptureRequest,
     raw_packet: dict[str, object],
     producer: dict[str, object],
-    edit: v4_schedule.ScheduleChange | None,
+    edit: v4_reviewed_edit.ReviewedEdit | None,
 ) -> tuple[str, dict[str, object] | None]:
     """Normalize the source, check the current owner and identify any prior outcome."""
     fingerprint_graph = _object_dict(_legacy().blank_graph(), label="Fingerprint graph")
@@ -1270,7 +1308,7 @@ def _plan_fingerprint(
             or cleaned != raw_packet["source"]
             or fingerprint_result.get("policy_adjustments")
         ):
-            raise V4CLIError("Review the schedule evidence again", code="review_required")
+            raise V4CLIError("Review the edit evidence again", code="review_required")
         preliminary_fingerprint = edit.fingerprint(
             preliminary_fingerprint, request.consumer_id, _storage().stable_hash
         )
@@ -1292,6 +1330,33 @@ def _plan_fingerprint(
     return preliminary_fingerprint, duplicate
 
 
+def _normalize_capture(
+    graph: CaptureSlice,
+    raw_packet: dict[str, object],
+    request: CaptureRequest,
+    producer: dict[str, object],
+    edit: v4_reviewed_edit.ReviewedEdit | None,
+) -> dict[str, object]:
+    """Normalize a replacement without letting it change later claims."""
+    # Normalize only the proposed claim. The edit planner rejoins it with the
+    # signed originals, including any earlier revision of that same claim ID.
+    if isinstance(edit, v4_reviewed_edit.FactChange):
+        graph["claims"] = []
+    return _object_dict(
+        _legacy().capture_packet(
+            graph,
+            raw_packet,
+            authority_ceiling=request.authority_ceiling,
+            allow_replace=request.allow_replace,
+            allow_redirect=request.allow_redirect,
+            producer=producer,
+            based_on_watermark=request.envelope.based_on_watermark,
+            discovery_kind=request.envelope.discovery_kind,
+        ),
+        label="Capture result",
+    )
+
+
 def _execute_capture(
     store: object,
     request: CaptureRequest,
@@ -1304,7 +1369,7 @@ def _execute_capture(
         validate_prompt_id(request.handoff_prompt_id)
     _require_capture_context(capture_store, request)
     raw_packet = _validated_packet(request)
-    edit = v4_schedule.decode(raw_packet, request, _legacy().SAFE_RECORD_ID)
+    edit = v4_reviewed_edit.decode(raw_packet, request, _legacy().SAFE_RECORD_ID)
     # The reserved archive scheme needs exact current authorization even on an
     # idempotent replay. Ordinary sources do not open configuration or archives.
     source = raw_packet.get("source")
@@ -1323,7 +1388,9 @@ def _execute_capture(
     with read_snapshot(capture_store.connection) if edit else nullcontext():
         if edit:
             _require_capture_context(capture_store, request)
-            members, graph, before = _editable_snapshot(capture_store, edit, request.consumer_id)
+            members, graph, before = _editable_snapshot(
+                capture_store, edit, request.consumer_id, packet=raw_packet
+            )
         preliminary_fingerprint, duplicate = _plan_fingerprint(
             capture_store, request, raw_packet, producer, edit
         )
@@ -1333,30 +1400,18 @@ def _execute_capture(
             identities: dict[tuple[str, str], str] = {}
         else:
             graph, before, identities = _build_capture_slice(capture_store, raw_packet)
-        result = _object_dict(
-            _legacy().capture_packet(
-                graph,
-                raw_packet,
-                authority_ceiling=request.authority_ceiling,
-                allow_replace=request.allow_replace,
-                allow_redirect=request.allow_redirect,
-                producer=producer,
-                based_on_watermark=request.envelope.based_on_watermark,
-                discovery_kind=request.envelope.discovery_kind,
-            ),
-            label="Capture result",
-        )
+        result = _normalize_capture(graph, raw_packet, request, producer, edit)
         fingerprint_value = result.get("fingerprint")
         if not isinstance(fingerprint_value, str) or not fingerprint_value:
             raise ValueError("Capture result fingerprint must be a nonempty string")
         fingerprint = fingerprint_value
-        schedule_check = None
+        edit_check = None
         if edit:
             fingerprint = edit.fingerprint(
                 fingerprint_value, request.consumer_id, _storage().stable_hash
             )
             result["fingerprint"] = fingerprint
-            schedule_check = _schedule_plan(
+            edit_check = _edit_plan(
                 capture_store, request, edit, graph, before, members, fingerprint, result
             )
         if fingerprint != preliminary_fingerprint:
@@ -1434,7 +1489,7 @@ def _execute_capture(
     if isinstance(result.get("coverage"), Mapping):
         mutation_details["coverage"] = result["coverage"]
     if edit:
-        mutation_details["schedule_change"] = {"action": edit.action, "target_id": edit.target_id}
+        mutation_details[edit.field] = {"action": edit.action, "target_id": edit.target_id}
     if archived_source:
         _validate_source_binding(store, raw_packet, request, changes=changes)
     reserve = _dependencies().source_commit_reservation
@@ -1462,7 +1517,7 @@ def _execute_capture(
                 )
             )
             if archived_source
-            else schedule_check,
+            else edit_check,
         )
     if edit and applied.get("status") == "duplicate":
         # The winner's receipt is authoritative. Discard this caller's stale preview.

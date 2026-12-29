@@ -40,7 +40,7 @@ After applying the packet, query the exact mutation or record IDs and rerun the 
 5. Give durable entities external `identity_keys` when a stable provider, repository, task, account, or other non-secret key exists. Reuse the canonical entity ID for an evidence-backed rename; the former name is retained as an alias.
 6. Give every important claim an explicit `surface_id` and `subject_refs`. The surface, not incidental context in `entity_refs`, defines which singular current value a successor may replace.
 7. Choose the caller-controlled authority ceiling. Use the default for inference, `validated_structured_candidate` for evidence you personally verified through tools, and `explicit_user_statement` only for a direct statement from the user.
-8. For claims, add `--allow-replace` only after verifying a genuine successor on the same explicit surface. Otherwise the CLI downgrades `replace` to `preserve`. A [schedule edit](capture-schema.md#change-one-pending-schedule) requires this flag for each action. Verify the user's direct instruction and the exact pending change before previewing it.
+8. For claims, add `--allow-replace` only after verifying a genuine successor on the same explicit surface. Otherwise the CLI downgrades `replace` to `preserve`. Each [schedule edit](capture-schema.md#change-one-pending-schedule) and [personal fact correction](capture-schema.md#correct-the-person-on-one-fact) also requires this flag. Verify the user's direct instruction and the exact change before previewing it.
    After a dispute, verify the saved start and [confirm any gap or overlap](capture-schema.md#editing-a-confirmed-change-after-a-dispute). Never choose a previously disputed setting for the user.
 9. Classify the durable result with `--discovery-kind`; do not persist working chatter.
 10. Run a dry capture with `--plan-output` naming a new file in a private local directory. Review the packet and returned summary, including `policy_adjustments`, relevant record revisions, uniqueness predicates, and changed IDs. When the summary carries [`suggestions`](capture-schema.md#dry-run-suggestions), decide whether an existing claim slot or label fits better; a changed packet needs a fresh dry run. Default `review_safe` output hides the signed token; the private plan file carries it without printing it. A `duplicate` result needs no new plan or apply: verify the existing capture instead.
@@ -300,6 +300,7 @@ the notes disagree with current state that can be checked; verify first.
 
 Do not edit generated notes as a way to change canonical knowledge.
 
+- For one fact attached to the wrong person, [review the two IDs and reassign only that fact](capture-schema.md#correct-the-person-on-one-fact). Leave both identities intact.
 - For a corrected current value, capture a higher-authority successor claim with `conflict_policy: replace` and reference the corrected source.
 - For uncertain disagreement, use `conflict_policy: preserve`; retain both claims as conflicting.
 - For a rename of the same real entity, reuse its canonical `id`, immutable namespace and type, and stable `identity_keys`; adequate non-backdated authority updates the display name and preserves the old name as an alias.
