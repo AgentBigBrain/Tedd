@@ -32,8 +32,6 @@ jobs:
           - os: ubuntu-latest
             python-version: "3.14"
           - os: windows-latest
-            python-version: "3.10"
-          - os: windows-latest
             python-version: "3.14"
             quality: true
           - os: macos-26-intel
@@ -42,7 +40,8 @@ jobs:
             python-version: "3.14"
             quality: true
     steps:
-      - name: Check out repository
+      - &full-checkout
+        name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -63,7 +62,8 @@ jobs:
         if: runner.os != 'Windows'
         run: ./scripts/verify-release.sh --expected-python "${{ matrix.python-version }}" ${{ matrix.quality && '--quality' || '' }}
 
-      - name: Check Windows handoff transport before the full suite
+      - &windows-handoff
+        name: Check Windows handoff transport before the full suite
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -87,6 +87,55 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: .\scripts\verify-release.ps1 --expected-python "${{ matrix.python-version }}" ${{ matrix.quality && '--quality' || '' }}
+
+  windows-first:
+    name: Windows Python 3.10 / first part
+    runs-on: windows-latest
+    timeout-minutes: 45
+    outputs:
+      receipt: ${{ steps.suite.outputs.receipt }}
+    steps:
+      - *full-checkout
+      - &windows-python
+        name: Set up Python 3.10
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.10"
+      - *windows-handoff
+      - id: suite
+        shell: pwsh
+        run: .\scripts\verify-release.ps1 --expected-python "3.10" --windows-part first
+
+  windows-second:
+    name: Windows Python 3.10 / second part
+    runs-on: windows-latest
+    timeout-minutes: 45
+    outputs:
+      receipt: ${{ steps.suite.outputs.receipt }}
+    steps:
+      - *full-checkout
+      - *windows-python
+      - id: suite
+        shell: pwsh
+        run: .\scripts\verify-release.ps1 --expected-python "3.10" --windows-part second
+
+  windows-310:
+    name: windows-latest / Python 3.10
+    needs: [windows-first, windows-second]
+    if: always()
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - *full-checkout
+      - *windows-python
+      - name: Reconcile both results against ordinary test discovery
+        shell: pwsh
+        env:
+          FIRST_STATUS: ${{ needs.windows-first.result }}
+          FIRST_RECEIPT: ${{ needs.windows-first.outputs.receipt }}
+          SECOND_STATUS: ${{ needs.windows-second.result }}
+          SECOND_RECEIPT: ${{ needs.windows-second.outputs.receipt }}
+        run: .\scripts\verify-release.ps1 --expected-python "3.10" --windows-part audit
 
   dev-environment:
     name: Developer dependencies / ${{ matrix.os }} / Python ${{ matrix.python-version }}
