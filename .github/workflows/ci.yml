@@ -219,11 +219,59 @@ jobs:
           $msi = Join-Path $env:RUNNER_TEMP 'LibreOffice_26.8.4_Win_x86-64.msi'
           $install = Start-Process -FilePath msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -WindowStyle Hidden -Wait -PassThru
           if ($install.ExitCode -notin 0,3010) { throw "LibreOffice installation failed ($($install.ExitCode))" }
-          $version = & "${env:ProgramFiles}\LibreOffice\program\soffice.com" --version
-          if ($LASTEXITCODE -ne 0 -or @($version).Count -ne 1 -or $version -cnotmatch '^LibreOffice 26\.8\.4\.1(?:\s|$)') {
-              throw 'Expected LibreOffice 26.8.4.1'
+          function Get-VersionLines([string]$text) {
+              $reader = [IO.StringReader]::new($text)
+              while ($null -ne ($line = $reader.ReadLine())) { $line }
           }
-          Write-Host $version
+
+          function Assert-LibreOfficeVersion($probe, $code, [string[]]$stdout, [string[]]$stderr) {
+              $lines = @($stdout -match '\S')
+              $warnings = @($stderr -match '\S')
+              $detected = 'unknown'
+              if ($lines.Count -eq 1 -and $lines[0] -cmatch '\ALibreOffice ([0-9]{1,3}(?:\.[0-9]{1,3}){3})(?= |\z)') {
+                  $detected = $Matches[1]
+              }
+              $result = if ($probe -ne 'read') { $probe }
+              elseif ($code -ne 0) { 'exit-code' }
+              elseif ($warnings.Count) { 'unexpected-stderr' }
+              elseif ($lines.Count -ne 1) { 'stdout-line-count' }
+              elseif ($detected -cne '26.8.4.1') { 'release-identity' }
+              elseif ($lines[0] -cnotmatch '\ALibreOffice 26\.8\.4\.1(?: [0-9A-Fa-f]{40})?\z') { 'release-format' }
+              else { 'ok' }
+
+              Write-Host "LibreOffice probe=$probe exit=$code stdout=$($stdout.Count) nonblank=$($lines.Count) stderr=$($stderr.Count) warnings=$($warnings.Count) version=$detected result=$result"
+              if ($result -ne 'ok') { throw "LibreOffice version check failed ($result)" }
+          }
+
+          $converter = "${env:ProgramFiles}\LibreOffice\program\soffice.com"
+          $probe = 'missing'
+          $code = 'unavailable'
+          $stdout = $stderr = @()
+          if (Test-Path -LiteralPath $converter -PathType Leaf) {
+              $process = [Diagnostics.Process]::new()
+              try {
+                  $process.StartInfo.FileName = $converter
+                  $process.StartInfo.Arguments = '--version'
+                  $process.StartInfo.UseShellExecute = $false
+                  $process.StartInfo.CreateNoWindow = $true
+                  $process.StartInfo.RedirectStandardOutput = $true
+                  $process.StartInfo.RedirectStandardError = $true
+                  if (!$process.Start()) { throw 'Version probe did not start' }
+                  # Drain both streams concurrently before waiting for the process.
+                  $outTask = $process.StandardOutput.ReadToEndAsync()
+                  $errTask = $process.StandardError.ReadToEndAsync()
+                  $process.WaitForExit()
+                  $code = $process.ExitCode
+                  $stdout = @(Get-VersionLines ($outTask.GetAwaiter().GetResult()))
+                  $stderr = @(Get-VersionLines ($errTask.GetAwaiter().GetResult()))
+                  $probe = 'read'
+              } catch {
+                  $probe = 'probe-failed'
+              } finally {
+                  $process.Dispose()
+              }
+          }
+          Assert-LibreOfficeVersion $probe $code $stdout $stderr
           choco install poppler --version=26.9.0 --yes --no-progress
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install --disable-pip-version-check openpyxl==3.1.5 python-pptx==1.0.2 Pillow==12.3.0 python-docx==1.2.0 pdfplumber==0.11.9 pypdf==6.10.0
