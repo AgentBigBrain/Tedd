@@ -33,7 +33,7 @@ Every entry and every other name for it, in alphabetical order. A name followed 
 
 **E** embedded image (see [Standalone image](#standalone-image)); enabled (see [Status claims](#status-claims)); `end_turn` (see [Hook](#hook)); endpoint (see [MCP server](#mcp-server)); enrollment file (see [Isolated Mac reader](#isolated-mac-reader)); [Entity](#entity); [Event](#event); [Evidence](#evidence); [Evidence check](#evidence-check); [Exclusion](#exclusion); `explicit_user_statement` (see [Source tier](#source-tier))
 
-**F** [Fact](#fact); [Fact sheet](#fact-sheet); feed (see [Change inbox](#change-inbox)); File mode (see [General technical words](#general-technical-words)); [Fingerprint](#fingerprint); [Flag array](#flag-array); flag-array form (see [Flag array](#flag-array)); [Fold](#fold); [Forget](#forget); fresh task (see [Task](#task)); FTS5 (see [General technical words](#general-technical-words))
+**F** [Fact](#fact); [Fact sheet](#fact-sheet); feed (see [Change inbox](#change-inbox)); File mode (see [General technical words](#general-technical-words)); [Fingerprint](#fingerprint); [Flag array](#flag-array); flag-array form (see [Flag array](#flag-array)); [Fold](#fold); [Forget](#forget); `fresh_evidence_required` (see [Results and refusals](#results-and-refusals)); fresh task (see [Task](#task)); FTS5 (see [General technical words](#general-technical-words))
 
 **G** generated notes (see [Obsidian view](#obsidian-view)); [Generation](#generation); global preference (see [Preference](#preference)); [Google connection](#google-connection); grant (see [Google connection](#google-connection)); graph (see [Knowledge graph](#knowledge-graph)); [Graph configuration](#graph-configuration); graph memory (see [Memory](#memory)); graph record (see [Memory](#memory)); [Graph steward](#graph-steward); `graph.sqlite3` (see [Knowledge graph](#knowledge-graph)); `graph.store_id` (see [Store ID](#store-id)); `graph.watermark` (see [Watermark](#watermark))
 
@@ -846,6 +846,7 @@ A saved original can exist beside a failed memory link, so read the status, the 
 | --- | --- |
 | `invalid_request` | The call was filled in wrongly: a missing, unknown or badly typed input. |
 | `review_required` | The save needs a fresh preview. Review it and use its plan and fingerprint to save. |
+| `fresh_evidence_required` | This personal fact was left unchanged. Verify earlier results separately. A new edit needs a fresh statement from the user. |
 | `scope_denied` | The task is not allowed to do this. Do not widen its scope to retry. |
 | `privacy_rejected` | A private file or folder failed its privacy checks. |
 | `capability_unavailable` | The host lacks a tool or connection this operation needs. |

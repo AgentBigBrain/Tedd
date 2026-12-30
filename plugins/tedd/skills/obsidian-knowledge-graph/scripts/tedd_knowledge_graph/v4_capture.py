@@ -1186,6 +1186,12 @@ def _edit_plan(
     source_id = _graph_records(graph, "journal")[-1]["source_ref"]
     source = next(row for row in _graph_records(graph, "sources") if row["id"] == source_id)
     if store.connection.execute("SELECT 1 FROM records WHERE record_id=?", (source_id,)).fetchone():
+        if isinstance(edit, v4_reviewed_edit.FactChange):
+            raise EditRefusal(
+                "No change for this target. Verify any earlier result separately. "
+                "A new edit needs a fresh statement from the user.",
+                code="fresh_evidence_required",
+            )
         raise V4CLIError("Use fresh evidence for an edit", code="review_required")
     v4_reviewed_edit.require_newer_source(source, _graph_records(graph, "sources"))
     items = _graph_records(graph, before[edit.target_id]["collection"])

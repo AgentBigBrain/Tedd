@@ -38,6 +38,7 @@ EditCode = Literal[
     "conflicting_history",
     "stale_approval",
     "unchanged_value",
+    "fresh_evidence_required",
     "scope_denied",
 ]
 

@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping
 from .v4_claim_dates import claim_period, instant
 from .v4_cli_contracts import V4CLIError
 from .v4_contracts import time_value
+from .v4_fact_history import corrected_interval
 from .v4_reviewed_edit import MAX_MEMBERS, ScheduleChange, require_eligible_time
 from .v4_reviewed_edit import denied as _denied
 from .v4_reviewed_edit import previous as _previous
@@ -79,8 +80,12 @@ def _original_interval(
                 return disputed, end
             break
         if prior.get("lifecycle") == "canceled":
-            # A restored interval can cross a cancellation only when its next
-            # revision is the signed undo of that exact occurrence.
+            # A fresh correction inherits its target's interval. Only an
+            # undo can recover this slot's own earlier occurrence.
+            corrected = corrected_interval(connection, key, revision + 1)
+            if corrected and corrected[0] in records:
+                key, revision = corrected
+                continue
             restored = connection.execute(
                 """
                 SELECT 1 FROM mutation_changes c JOIN mutations m ON m.watermark=c.watermark
