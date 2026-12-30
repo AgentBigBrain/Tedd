@@ -508,7 +508,7 @@ class VerifyReleaseTests(unittest.TestCase):
         )
 
     def test_main_runs_every_dependency_free_repository_check(self) -> None:
-        parsed = argparse.Namespace(require_bash=False, expected_python=None, quality=False)
+        parsed = verify_release.parser().parse_args([])
         fake_parser = mock.Mock()
         fake_parser.parse_args.return_value = parsed
         with (
@@ -534,7 +534,7 @@ class VerifyReleaseTests(unittest.TestCase):
         self.assertFalse(tests.call_args.kwargs["with_coverage"])
 
     def test_main_quality_path_enables_coverage(self) -> None:
-        parsed = argparse.Namespace(require_bash=False, expected_python=None, quality=True)
+        parsed = verify_release.parser().parse_args(["--quality"])
         fake_parser = mock.Mock()
         fake_parser.parse_args.return_value = parsed
         with (

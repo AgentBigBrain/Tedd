@@ -598,10 +598,16 @@ def parser() -> argparse.ArgumentParser:
         metavar="MAJOR.MINOR",
         help="fail unless the running interpreter has this major and minor version",
     )
-    result.add_argument(
+    mode = result.add_mutually_exclusive_group()
+    mode.add_argument(
         "--quality",
         action="store_true",
         help="require the dev dependency group and run lint, format, types, and branch coverage",
+    )
+    mode.add_argument(
+        "--windows-part",
+        choices=("first", "second", "audit"),
+        help="Windows Python 3.10 CI only: run one part or audit both parts",
     )
     return result
 
@@ -611,6 +617,8 @@ def main() -> int:
 
     args = parser().parse_args()
     validate_python_version(args.expected_python)
+    if args.windows_part and (sys.platform != "win32" or sys.version_info[:2] != (3, 10)):
+        raise SystemExit("Split verification requires Windows Python 3.10")
     env = os.environ.copy()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
 
@@ -624,6 +632,11 @@ def main() -> int:
     if args.quality:
         run_quality_checks(env=env)
     with isolated_test_environment(env) as test_env:
+        if args.windows_part:
+            test_env["PYTHONWARNINGS"] = STRICT_TEST_WARNINGS
+            run((sys.executable, "scripts/windows_suite.py", args.windows_part), env=test_env)
+            print(f"Windows Python 3.10 CI step passed ({args.windows_part}).")
+            return 0
         run_tests(env=test_env, with_coverage=args.quality)
     print("Tedd release verification passed.")
     return 0
