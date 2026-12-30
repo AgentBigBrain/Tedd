@@ -142,11 +142,88 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Verify pinned LibreOffice for Windows
+        shell: pwsh
+        run: |
+          $msi = Join-Path $env:RUNNER_TEMP 'LibreOffice_26.8.4_Win_x86-64.msi'
+          $url = "https://download.documentfoundation.org/libreoffice/stable/26.8.4/win/x86_64/$(Split-Path -Leaf $msi)"
+          $sha256 = 'EE44CBDB322E78EB730CCC4F6A3363443F71918B8AC7970DD3297A44DA4588DB'
+          $length = 376360960
+          if (Test-Path -LiteralPath $msi) { throw 'Unexpected existing installer' }
+
+          # Accept only HTTPS mirrors TDF lists for the pinned x64 package.
+          $index = curl.exe -q --fail --silent --show-error --max-time 30 --max-filesize 524288 "$url.meta4"
+          if ($LASTEXITCODE -ne 0) { throw 'TDF Metalink unavailable' }
+          $file = ([xml]($index -join [char]10)).metalink.file
+          $digest = ($file.hash | Where-Object type -eq 'sha-256').'#text'
+          if (@($file).Count -ne 1 -or $file.name -cne (Split-Path -Leaf $msi) -or
+              $file.size -ne $length -or @($digest).Count -ne 1 -or $digest -ne $sha256) {
+              throw 'Unexpected LibreOffice release metadata'
+          }
+          $mirrors = @($file.url.'#text' | Where-Object {
+              $_ -cne $url -and $_ -cmatch '^https://[a-zA-Z0-9.-]+/[a-zA-Z0-9_./-]+/LibreOffice_26\.8\.4_Win_x86-64\.msi$'
+          })
+          $source = $url
+          $usedAlternate = $false
+          while ($true) {
+              $result = curl.exe -q --fail --silent --show-error --proto '=https' --connect-timeout 20 `
+                  --max-time 450 --max-filesize $length --output $msi `
+                  --write-out '%{response_code} %{size_download} %{redirect_url}' $source
+              $code = $LASTEXITCODE
+              $status, $bytes, $redirect = $result -split ' ', 3
+              Write-Host "LibreOffice download from $(([uri]$source).Host) returned HTTP $status, curl $code, $bytes bytes"
+              if ($code -eq 0 -and $status -eq '200') { break }
+              if ($code -eq 0 -and $source -ceq $url -and $status -in 301,302,303,307,308 -and
+                  $redirect -cin $mirrors) {
+                  $source = $redirect
+                  continue
+              }
+              # One different mirror only for a failed connection or a temporary HTTP error before any bytes.
+              $transport = $code -in 6,7,28 -or ($code -eq 22 -and $status -in 404,408,429,500,502,503,504)
+              $alternate = $mirrors | Where-Object { $_ -cne $source } | Select-Object -First 1
+              if (!$transport -or $bytes -ne '0' -or $usedAlternate -or !$alternate) {
+                  throw "LibreOffice download stopped (curl $code, HTTP $status)"
+              }
+              $source = $alternate
+              $usedAlternate = $true
+          }
+          if ((Get-Item -LiteralPath $msi).Length -ne $length -or
+              (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash -cne $sha256) {
+              throw 'LibreOffice installer integrity check failed'
+          }
+          # Require Windows to trust the Authenticode chain and check the signing identity.
+          $signature = Get-AuthenticodeSignature -LiteralPath $msi
+          if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or
+              $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -cne 'The Document Foundation') {
+              throw 'Untrusted LibreOffice signature or publisher'
+          }
+
+          # Open the signed MSI database read-only. No install actions run in this step.
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $db = $installer.OpenDatabase($msi, 0)
+          $view = $db.OpenView('SELECT `Property`, `Value` FROM `Property`')
+          $view.Execute()
+          $properties = @{}
+          while ($null -ne ($record = $view.Fetch())) { $properties[$record.StringData(1)] = $record.StringData(2) }
+          $template = $db.SummaryInformation(0).Property(7)
+          Write-Host "MSI $($properties.ProductCode), version $($properties.ProductVersion), template $template"
+          if ($properties.ProductCode -ne '{7B904AE8-D9DD-40F2-8FC6-B4CEBE8A8F7B}' -or
+              $properties.ProductVersion -cne '26.8.4.1' -or $template -cnotmatch '^x64;') {
+              throw 'Unexpected LibreOffice product, version or architecture'
+          }
+          Write-Host "Verified LibreOffice 26.8.4.1 x64, The Document Foundation, SHA-256 $sha256"
+
       - name: Install pinned synthetic-test readers
         shell: pwsh
         run: |
-          choco install libreoffice-fresh --version=26.2.6 --yes --no-progress
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $msi = Join-Path $env:RUNNER_TEMP 'LibreOffice_26.8.4_Win_x86-64.msi'
+          $install = Start-Process -FilePath msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -WindowStyle Hidden -Wait -PassThru
+          if ($install.ExitCode -notin 0,3010) { throw "LibreOffice installation failed ($($install.ExitCode))" }
+          $version = & "${env:ProgramFiles}\LibreOffice\program\soffice.com" --version
+          if ($LASTEXITCODE -ne 0 -or @($version).Count -ne 1 -or $version -cnotmatch '^LibreOffice 26\.8\.4\.1(?:\s|$)') {
+              throw 'Expected LibreOffice 26.8.4.1'
+          }
+          Write-Host $version
           choco install poppler --version=26.9.0 --yes --no-progress
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install --disable-pip-version-check openpyxl==3.1.5 python-pptx==1.0.2 Pillow==12.3.0 python-docx==1.2.0 pdfplumber==0.11.9 pypdf==6.10.0
