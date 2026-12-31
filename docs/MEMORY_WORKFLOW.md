@@ -27,8 +27,14 @@ If either is unclear, reopen the connected project or
 [review its setup](../plugins/tedd/skills/obsidian-knowledge-graph/references/setup-and-recovery.md#check-an-existing-session).
 You should never have to copy internal identifiers into chat. The new check
 does not authenticate a host, create a registration or expand access.
-Whether a particular assistant chooses to look up memory still depends on
-the host and model.
+With this workflow in Codex or Claude Code, Tedd checks project access,
+health and the change inbox together. It reviews pending changes before
+recall. If recent context leaves a question open, Tedd can request one
+matching record with room for its evidence.
+
+This procedure depends on the host and assistant following it. The same
+connection still offers global diagnostics for maintenance. It does not lock
+every call to one project or guarantee a lookup.
 
 ## What a task can see
 
@@ -494,7 +500,8 @@ word. `harbor*` could find both `harborstudio` and `harborside`; that does not
 make them the same client. Try another relevant literal query if needed, while
 preserving the project's scope and the meaning of the question.
 
-When a page is full, ask Tedd to continue the same search. On servers that
+If a page contains records and more evidence is needed, ask Tedd to
+continue the same search. On servers that
 offer `offset`<!-- mcp:graph.search_memory -->, Tedd can skip up to 100 results already shown.
 For a change of plan, check the original decision and its replacement,
 including their dates and reasons. If the record only says what changed,
@@ -506,12 +513,14 @@ The search result preserves that distinction. Sensitive records, records removed
 by privacy controls, and records whose current content is unavailable are excluded;
 the remaining output follows the graph's review-safe disclosure rules.
 
-By default, a response contains at most 10 records and 12,000 characters of
-result-list JSON. `result_count` is the number returned. `truncated: true` means
-the count or character limit left out matching results; a very small character
-budget can leave the list empty. Ask Tedd to check those limits or try fewer or
-different words when a result is missing. Even an empty, untruncated result does
-not prove that a memory never existed.
+The server defaults to at most 10 records and 12,000 characters of
+result-list JSON. The unreleased first scoped search requests one record
+with up to 1,500 characters for that list. `result_count` counts records
+returned. If `truncated: true`, a limit withheld matches. When this leaves
+the list empty, Tedd should report that the match did not fit and stop
+without retrying. An empty, untruncated result only tells you what this
+search found. Even a match on every word may mention the topic without
+answering the question.
 
 Search does not save memories or mark inbox changes as read. The
 [agent search reference](../plugins/tedd/skills/obsidian-knowledge-graph/references/recall.md#on-demand-mcp-search)

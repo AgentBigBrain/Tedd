@@ -1,7 +1,8 @@
 # Recall scoped graph context
 
 In a connected project start with [the first scoped read](../../tedd/SKILL.md#use-relevant-memory).
-Reuse sufficient current evidence. For one missing detail use
+Reuse current intake for health and inbox readiness. Review pending changes
+before recall. Stop on sufficient current evidence. For one missing detail use
 [scoped search](#on-demand-mcp-search) if available. Keep the same subscription,
 consumer, agent, task and run. Preserve exclusions and surface any missing
 evidence. Neither an empty result nor a refusal permits global recall.
@@ -365,22 +366,12 @@ cannot change the subscription's selection rules or create another subscription.
 
 ### Request and matching
 
-This is an MCP argument object, not a shell command. Replace the placeholders
-with the verified identifiers. An optional `run_id`<!-- mcp:graph.search_memory --> records the run, but grants
-no authority.
-
-<!-- mcp:graph.search_memory -->
-```json
-{
-  "subscription_id": "<active-subscription-id>",
-  "consumer_id": "<registered-consumer-id>",
-  "agent_id": "<registered-agent-id>",
-  "task_id": "<registered-task-id>",
-  "query": "logo approved",
-  "limit": 10,
-  "max_chars": 12000
-}
-```
+Use the [connected examples](../../tedd/SKILL.md#first-read-in-a-connected-project)
+with verified identifiers. Keep the current `run_id`<!-- mcp:graph.search_memory -->
+for provenance even though the tool accepts requests without it. It grants
+no authority. The first search requests one result with a 1,500-character
+list budget. The table below gives the server defaults. Allow separately
+for metadata and both response forms.
 
 Start with literal words or an exact canonical record ID. Text matching is
 case-insensitive and uses SQLite's Unicode word tokenizer. Quotes do not enable
@@ -422,8 +413,8 @@ both periods. Compare the dates and evidence for each change.
 
 A partial match is a lead, not an answer. A record that matched `logo` but not
 `approved` does not show that anything was approved. Compare `matched_terms`
-with `considered_terms`, read the record's own status, and search again with
-the record's wording when the missing term matters.
+with `considered_terms` and read the record's status. Report what the
+evidence leaves open.
 
 The optional `match`<!-- mcp:graph.search_memory --> argument selects this behavior:
 
@@ -458,15 +449,18 @@ the subscription. Ordinary text searches can still match words copied to
 an older index when a claim was saved. Those words alone cannot identify
 the person.
 
-For a truncated word search, check that the tool offers
+If a truncated page is empty, a match did not fit. Report the limit and
+stop without retrying or skipping the match. If a nonempty page leaves
+evidence missing and the read budget allows, check that the tool offers
 `offset`<!-- mcp:graph.search_memory -->. Repeat the same query, matching mode
 and order, skipping the cumulative number of results actually shown. If four
-records fit and then three more fit, the next offset is seven. Restart on a
-changed watermark or when a fact crosses its effective date. A date can pass
+records fit and then three more fit, the next offset is seven. Stop on a
+changed watermark or when a fact crosses its effective date. Recheck before
+starting a fresh lookup. A date can pass
 unseen between pages, so a result can move, repeat or be missed. For a
 time-sensitive decision, recheck the applicable facts together in one read.
-If a page fits no record or the next offset exceeds 100, stop paging and
-narrow the query. Reset the offset when the query, mode or order changes.
+Stop paging if the next offset exceeds 100. Reset the offset when the
+query, mode or order changes.
 
 Check that the connected `search_memory`<!-- mcp:graph --> tool lists `match`<!-- mcp:graph.search_memory --> before relying on
 partial matches or sending the argument. A build without it requires every term,
@@ -474,8 +468,9 @@ returns an empty list when one is missing, and refuses `match`<!-- mcp:graph.sea
 `invalid_request`.
 
 Matching compares whole words, so `approved` does not match `approval` in either
-pass. When word endings may explain a missing or partial match, try one
-deliberate prefix broadening within the same subscription. For example, retry
+pass. If an untruncated miss or partial match suggests a different word ending,
+the remaining budget may allow one deliberate prefix search in the same
+subscription. For example, try
 `logo approved` as `logo approv*`, keeping the other terms. A prefix is an
 unquoted word that normalizes to at least four ASCII letters or digits, followed
 by one trailing `*`. `approv*` matches `approved` and `approval`; `approved*`
@@ -484,11 +479,9 @@ does not match `approval`. `harbor*` can match both `harborstudio` and
 A prefix counts as one term in both passes. Short, quoted, punctuated, leading,
 embedded or repeated wildcards return `invalid_request`, not broader results.
 
-The one-retry limit applies to prefix broadening, not every search attempt.
-Different relevant literal words, such as `palette approved` and then
-`teal approved`, remain appropriate within the same scope and budgets. Do not
-repeatedly shorten prefixes, drop the question's constraints or change scope to
-force a match. An empty result is not proof that the event never happened.
+Keep any further literal queries within the same scope and budget.
+Never repeatedly shorten prefixes, drop constraints or change scope
+to force a match.
 
 | Argument | Default | Accepted range |
 | --- | --- | --- |
@@ -517,11 +510,11 @@ Compare `matched_terms` with `considered_terms` and the original query.
 Report any missing terms when describing a partial match.
 
 `result_count` counts returned records only. `truncated: true` means a count or
-character limit withheld matching results. An empty truncated list may need a
-larger character budget; an empty untruncated list may need fewer or different
-query words. Neither proves that no memory exists. A scope or ownership refusal
-is an error, not a no-match result; resolve the exact registration rather than
-widening the read.
+character limit withheld matching results. An empty untruncated list means
+no result was returned for that request. Even a full word match can be a
+passing mention. Verify the subject, date, status and source before using
+the record. Leave unsupported details unknown. On a scope or ownership
+refusal, stop and review the connection without widening the read.
 
 Results retain record IDs, revisions, watermarks and their disclosed payloads.
 An incomplete-index warning means search coverage is uncertain. Tedd can

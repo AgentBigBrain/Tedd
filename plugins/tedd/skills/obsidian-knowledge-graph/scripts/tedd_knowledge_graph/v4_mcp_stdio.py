@@ -83,7 +83,10 @@ def _schema(properties: JsonObject, required: list[str]) -> JsonObject:
 TOOLS: tuple[JsonObject, ...] = (
     {
         "name": "brain_status",
-        "description": "Inspect read-only graph health; no graph records are returned.",
+        "description": (
+            "Global health and store metadata for explicit maintenance. No records. "
+            "Skip for project recall. Verified intake already checks health and inbox."
+        ),
         "inputSchema": _schema(
             {"consumer_id": {"type": "string", "maxLength": 512}},
             [],
@@ -93,11 +96,13 @@ TOOLS: tuple[JsonObject, ...] = (
     {
         "name": "recall_context",
         "description": (
-            "Read the approved subscription's facts dated by evidence or assertion, preferences, "
+            "After verified intake and inbox review, start with max_items 12 and max_chars "
+            "2200 for the approved subscription's "
+            "facts dated by evidence or assertion, preferences, "
             "waiting counts for accepted work, proposals and unfolded notes, overdue details "
             "and recent records. In a crowded single-subject view up to three successful "
             "checks can give way to earlier accepted decisions and at most one overdue "
-            "reminder. Look up specific receipts separately. Omitted details may still exist. Read-only."
+            "reminder. Look up missing receipts separately. Check omissions. Read-only."
         ),
         "inputSchema": _schema(
             {
@@ -116,26 +121,24 @@ TOOLS: tuple[JsonObject, ...] = (
     {
         "name": "search_memory",
         "description": (
-            "Find saved memories in an existing exact subscription. Supplement recent context; "
-            "use specific words, not FTS operators. An unquoted ASCII word "
-            "of at least four letters/digits may end with one * for explicit prefix matching. "
-            "Exact IDs lead all_terms matches. A whole nickname can also find its entity. "
-            "Verify identity in subject mode, then search the name and topic for older mentions. "
-            "By default, favor current evidence in ties, including open commitments and accepted decisions. "
-            "For past decisions or replaced facts use order history on a topic search. "
-            "Both orders can return a mix. Check claim_period, status and authority. "
-            "On truncation repeat the same query with offset equal to the total already shown "
-            "(up to 100). Stop on an empty page. Restart if the watermark or effective date changes. "
-            "On a miss, a query with multiple distinct terms falls back to any_terms if any remain "
-            "after dropping common function words and single characters. That mode ranks "
-            "by distinct terms matched and lists matched_terms on each result. Set match "
-            "to all for strict search or any to rank by matched terms directly. A partial result "
-            "supports only the terms it matched. In subject mode, query is one exact current "
-            "name or nickname. Omit facet to find the entity, or give an exact fact key such "
-            "as drink for effective facts. Ask when an ambiguous or unconfirmed identity matters. "
-            "Check for conflicts and truncation before choosing a value. "
-            "Results retain authority/lifecycle; no matches do not prove no memory. "
-            "Read-only: no source bytes, acknowledgement or scope expansion."
+            "For missing evidence, use the same verified scope. Start with limit 1, max_chars "
+            "1500 and a whole name, title or precise words. Check what the record says. "
+            "A full match may only mention the topic. An empty truncated page means a match "
+            "did not fit. Report the limit and stop without retry. An empty search cannot "
+            "prove absence. For more pages within budget, offset by total shown (up to 100). "
+            "Stop on watermark or effective date changes. "
+            "Use literal words. A single trailing * on an unquoted ASCII word with at least "
+            "four letters or digits matches prefixes. Exact IDs lead all_terms matches. "
+            "Auto can fall back to any_terms on a multi-term miss, omitting common function "
+            "words and single characters. Set match all for strict search or any to rank "
+            "by distinct terms matched. Partial results support only matched_terms. "
+            "Current order favors current evidence in ties. For past decisions or replaced "
+            "facts use history on a topic search. Both orders can mix periods. Check "
+            "claim_period, status, authority, conflicts and omissions. "
+            "In subject mode use one full current name or nickname. Omit facet to find the "
+            "entity or give an exact fact key for effective facts. Clarify ambiguous or "
+            "unconfirmed identities. Search the name and topic for older mentions. "
+            "Read-only. No source bytes, acknowledgement or scope expansion."
         ),
         "inputSchema": _schema(
             {
@@ -158,7 +161,7 @@ TOOLS: tuple[JsonObject, ...] = (
     },
     {
         "name": "pull_changes",
-        "description": "Read an existing subscription inbox without acknowledgement.",
+        "description": "Review pending changes in the verified subscription without acknowledgement.",
         "inputSchema": _schema(
             {
                 "subscription_id": {"type": "string", "maxLength": 512},
@@ -346,7 +349,10 @@ class McpServer(McpLifecycle):
     def __init__(self, service: GraphReadOperations) -> None:
         super().__init__(
             name="tedd-graph",
-            instructions="read-only local graph access; tools never acknowledge or modify graph state.",
+            instructions=(
+                "For project reads use verified intake, scoped context and search for gaps. "
+                "Global status is for maintenance. Tools are read-only and never acknowledge changes."
+            ),
             tools=TOOLS,
         )
         self._service = service
