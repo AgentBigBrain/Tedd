@@ -663,6 +663,144 @@ enabled = false
         self.assertTrue((self.home / "config.toml").is_file())
         self.assertFalse((self.profile.parent / "project-bindings.json").exists())
 
+    def _approved_consumer(self, *, start: int | None = None) -> SetupRequest:
+        request = self.request()
+        apply_setup(request, preview_setup(request)["fingerprint"])
+        session = session_binding(request, "active", "run")
+        with storage.open_store(self.store_path) as store:
+            store.register_consumer(
+                "claude:active", agent_id=str(session["agent_id"]), task_id="active"
+            )
+            store.subscribe(
+                "claude:active",
+                {"record_ids": ["entity_alpha"], "entity_ids": ["entity_alpha"]},
+                subscription_id="approved",
+                start_watermark=start,
+            )
+        return request
+
+    def test_intake_verifies_the_existing_subscription_without_acknowledging(self) -> None:
+        request = self._approved_consumer()
+        before = self.store_path.read_bytes()
+        session = session_binding(request, "active", "run")
+        result = session_binding(request, "active", "run", intake="approved")
+        self.assertEqual(result.pop("intake"), {"healthy": True, "inbox": "current", "since": 1})
+        self.assertEqual(result, session)
+        self.assertEqual(before, self.store_path.read_bytes())
+
+    def test_unread_changes_require_review_and_never_enter_setup_output(self) -> None:
+        request = self._approved_consumer(start=0)
+        before = self.store_path.read_bytes()
+        result = session_binding(request, "active", "run", intake="approved")
+        self.assertEqual(result["intake"], {"healthy": True, "inbox": "review", "since": 0})
+        self.assertNotIn("Alpha project", json.dumps(result))
+        self.assertNotIn("ack_token", json.dumps(result))
+        self.assertEqual(before, self.store_path.read_bytes())
+
+    def test_intake_rejects_a_health_warning_and_an_unsigned_boundary(self) -> None:
+        request = self._approved_consumer()
+        wrong_operator = replace(request, operator_id="another_operator")
+        with self.assertRaises(ValueError):
+            session_binding(wrong_operator, "active", "run", intake="approved")
+        with mock.patch.object(
+            storage.KnowledgeGraphV4,
+            "validate",
+            autospec=True,
+            return_value={"valid": True, "warnings": ["warning"]},
+        ):
+            with self.assertRaises(setup.SetupStateError):
+                session_binding(request, "active", "run", intake="approved")
+        with mock.patch.object(
+            storage.KnowledgeGraphV4, "_require_token_key", side_effect=storage.PlanTokenError()
+        ):
+            with self.assertRaises(setup.SetupStateError):
+                session_binding(request, "active", "run", intake="approved")
+
+    def _session_arguments(self) -> list[str]:
+        return [
+            "--host",
+            "claude",
+            "--graph-config",
+            str(self.config),
+            "--profile",
+            str(self.profile),
+            "--project",
+            str(self.project),
+            "--run-id",
+            "run",
+        ]
+
+    def test_connected_read_includes_the_skill_intake_and_both_mcp_forms(self) -> None:
+        self._approved_consumer()
+        before = self.store_path.read_bytes()
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            args = [*self._session_arguments(), "--session-id", "active", "--intake", "approved"]
+            self.assertEqual(0, setup.main(args))
+        session = json.loads(output.getvalue())
+        self.assertEqual(session["intake"]["inbox"], "current")
+        fields = ("consumer_id", "agent_id", "task_id", "run_id")
+        scope = {key: session[key] for key in fields}
+        scope.update(subscription_id="approved", max_items=12, max_chars=2200)
+        requests: list[dict[str, object]] = [
+            {
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25", "clientInfo": {"name": "test"}},
+            },
+            {"method": "notifications/initialized"},
+            {
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "recall_context", "arguments": scope},
+            },
+        ]
+        stream = "".join(json.dumps(dict(row, jsonrpc="2.0")) + "\n" for row in requests)
+        skills = ROOT / "plugins/tedd/skills"
+        server = skills / "obsidian-knowledge-graph/scripts/tedd_graph_mcp.py"
+        run = subprocess.run(
+            [sys.executable, "-B", str(server), "--config", str(self.config)],
+            input=stream.encode(),
+            capture_output=True,
+            check=True,
+            timeout=20,
+        )
+        _, response = run.stdout.decode().splitlines(keepends=True)
+        result = json.loads(response)["result"]
+        view = result["structuredContent"]
+        self.assertEqual(view, json.loads(result["content"][0]["text"]))
+        self.assertEqual(view["subscription_id"], "approved")
+        self.assertEqual(view["watermark"], session["watermark"])
+        self.assertEqual(view["records"][0]["payload"]["name"], "Alpha project")
+        entry = (skills / "tedd/SKILL.md").read_bytes().decode()
+        self.assertLessEqual(len(entry + output.getvalue() + response), 12_000)
+        self.assertEqual(before, self.store_path.read_bytes())
+
+    def test_intake_refuses_missing_stale_or_ambiguous_scope_without_disclosure(self) -> None:
+        self._approved_consumer()
+        arguments = self._session_arguments()
+        for task, scope in (
+            ("", "approved"),
+            ("unknown", "approved"),
+            ("active", "stale"),
+            ("active", "approved"),
+        ):
+            with self.subTest(task=task, scope=scope):
+                if task == "active" and scope == "approved":
+                    with storage.open_store(self.store_path) as store:
+                        store.subscribe("claude:active", {"entity_ids": ["entity_alpha"]})
+                before = self.store_path.read_bytes()
+                output = io.StringIO()
+                session = ["--session-id", task] if task else []
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(1, setup.main([*arguments, *session, "--intake", scope]))
+                refusal = json.loads(output.getvalue())
+                self.assertEqual(refusal["status"], "refused")
+                self.assertIn("session", refusal["message"])
+                for private in ("entity_alpha", str(self.root), "approved", "stale"):
+                    self.assertNotIn(private, output.getvalue())
+                self.assertEqual(before, self.store_path.read_bytes())
+
     def test_session_reads_approval_and_requires_exact_owned_consumer_scope(self) -> None:
         request = self.request()
         apply_setup(request, preview_setup(request)["fingerprint"])

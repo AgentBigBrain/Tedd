@@ -43,11 +43,14 @@ development guidance and historical evidence.
 | [Memory evaluation protocol](../research/memory-eval-lab/PROTOCOL-V2.md) | Current public retrieval-evaluation method |
 | [Project recall protocol](../research/project-recall-lab/PROTOCOL.md) | Synthetic evaluation of reads from projects larger than one context, with its [recorded baseline](../research/project-recall-lab/BASELINE.md) |
 
-The [Tedd skill](../plugins/tedd/skills/tedd/SKILL.md) is the packaged workflow
-entry point. It links identity, development, provider, browser, and communication
-procedures. The [graph skill](../plugins/tedd/skills/obsidian-knowledge-graph/SKILL.md)
+The [Tedd skill](../plugins/tedd/skills/tedd/SKILL.md) starts with
+[a scoped read](MEMORY_WORKFLOW.md#ask-about-an-existing-project). The
+[operating guide](../plugins/tedd/skills/tedd/references/operating-guide.md)
+links identity, development, provider, browser and communication procedures.
+The [graph skill](../plugins/tedd/skills/obsidian-knowledge-graph/SKILL.md)
 owns graph initialization, scope, capture, recall, projection, and recovery.
-It links separate procedures for setup and recovery, recall, capture and
+Its [operations guide](../plugins/tedd/skills/obsidian-knowledge-graph/references/operations.md)
+links separate procedures for setup and recovery, recall, capture and
 correction, and projection, keeping each operation's prerequisites with its steps.
 Its [capture schema](../plugins/tedd/skills/obsidian-knowledge-graph/references/capture-schema.md)
 includes a [complete packet](../plugins/tedd/skills/obsidian-knowledge-graph/references/capture-schema.md#complete-example)

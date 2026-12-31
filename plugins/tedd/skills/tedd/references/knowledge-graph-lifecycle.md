@@ -8,8 +8,14 @@ Preserve read-only/no-capture boundaries and all mutation gates.
 
 ## Intake
 
-1. Read the [graph skill's essential invariants](../../obsidian-knowledge-graph/SKILL.md) and select only the operating reference needed for the task.
-2. Run its `doctor` command.
+For an ordinary read in a connected project, follow the
+[first scoped read](../SKILL.md#use-relevant-memory). Its read-only intake
+performs the v4 doctor checks, verifies the exact registered scope and checks
+the inbox. Reuse that result only while current. Follow the full procedure
+for other work.
+
+1. Read the [graph invariants](../../obsidian-knowledge-graph/references/operations.md#core-invariants) and select only the operating reference needed for the task.
+2. Run `doctor` if its checks have not already passed at this intake.
 3. For shared-brain work, inspect and resume the exact existing task/run consumer and subscriptions. Register a new consumer only when required and authorized, using verified identity and scope. Use the configured default store; never create a per-agent production store.
 4. With that scope available, pull the consumer inbox to a complete authenticated boundary, then request a bounded context pack. Do not load unrelated clients, raw evidence bodies, or global history into the task merely because they exist.
 5. Recall specific names for the client, site, repository, environment, provider, incident, stakeholders, and task when the exact scope needs expansion.

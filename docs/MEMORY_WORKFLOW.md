@@ -11,9 +11,24 @@ them. Start with [Codex setup](../README.md#quick-start) or
 knowledge. Both hosts can use the same private profile and graph on one computer.
 Each task still needs its own approved project scope and reading position.
 
-This guide describes the [RC20 prerelease](../CHANGELOG.md#120-rc20-2026-12-25).
+Except where marked, this guide describes the [RC20 prerelease](../CHANGELOG.md#120-rc20-2026-12-25).
 Check that your host loads `1.2.0-rc.20` before
 relying on dated summaries, scheduled edits or the new reminder behavior.
+
+## Ask about an existing project
+
+The **unreleased** [first scoped read](../plugins/tedd/skills/tedd/SKILL.md#use-relevant-memory)
+starts with an already connected project. Ask a question such as “Which ink
+passed the print proof?” Tedd should check the project’s saved evidence
+and give the recorded result and date. A missing detail stays unknown.
+
+This requires a current, verified session and an approved subscription.
+If either is unclear, reopen the connected project or
+[review its setup](../plugins/tedd/skills/obsidian-knowledge-graph/references/setup-and-recovery.md#check-an-existing-session).
+You should never have to copy internal identifiers into chat. The new check
+does not authenticate a host, create a registration or expand access.
+Whether a particular assistant chooses to look up memory still depends on
+the host and model.
 
 ## What a task can see
 
