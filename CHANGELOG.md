@@ -9,6 +9,12 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Start with a [scoped lookup](docs/MEMORY_WORKFLOW.md#ask-about-an-existing-project)
+  in an already connected project. The read-only `--intake` option checks
+  graph health, the existing session and its inbox before recall. It does
+  not register a task, acknowledge changes or change the store or projection
+  format.
+
 - Correct one [personal fact](plugins/tedd/skills/obsidian-knowledge-graph/references/capture-schema.md#correct-the-person-on-one-fact)
   on a v4 graph, including a fact attributed to the wrong person. Review the
   people, value and dates first. Undo adds a revision. You can then preview

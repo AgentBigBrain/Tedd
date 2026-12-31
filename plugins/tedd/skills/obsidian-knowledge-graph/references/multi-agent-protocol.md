@@ -102,10 +102,17 @@ python3 -B scripts/knowledge_graph.py subscribe \
 
 ## Start work with a bounded inbox and context pack
 
-At task start:
+Use the [first scoped read](../../tedd/SKILL.md#use-relevant-memory) for
+an ordinary lookup with an existing verified session. Reuse its successful
+health and ownership checks and complete empty inbox at the same boundary.
+If the inbox needs review, start with its first full page. Leave a missing
+session pending. Do not register or change subscriptions to complete a read.
+
+At the start of authorized coordination:
 
 1. Run `doctor` and confirm the expected `store_id` and a healthy canonical store.
-2. Register the consumer and exact subscriptions.
+2. Resume the existing consumer and exact subscriptions. Only register or
+   subscribe when separately authorized for a new task.
 3. Pull `inbox` until the returned snapshot is complete.
 4. Request a bounded `context` pack for the subscribed subjects.
 5. Inspect and prioritize overdue subscribed loops, conflicts, quarantine items, and relevant changes before planning new work.

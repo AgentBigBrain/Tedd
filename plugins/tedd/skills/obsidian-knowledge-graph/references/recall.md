@@ -1,8 +1,20 @@
 # Recall scoped graph context
 
-Use this for routine reads and memory challenges. Load the coordination procedure below only when resuming or changing consumers/subscriptions or coordinating shared-brain work. A read does not require a new registration or a closing write.
+In a connected project start with [the first scoped read](../../tedd/SKILL.md#use-relevant-memory).
+Reuse sufficient current evidence. For one missing detail use
+[scoped search](#on-demand-mcp-search) if available. Keep the same subscription,
+consumer, agent, task and run. Preserve exclusions and surface any missing
+evidence. Neither an empty result nor a refusal permits global recall.
 
-Read the [graph skill](../SKILL.md) for the shared invariants. Run command examples from the `obsidian-knowledge-graph` skill directory, using its configured store and a supported interpreter; `scripts/` paths are relative to that directory. On Windows, use `py -3 -B` or the configured Python executable with `-B` and native paths.
+For a stale or unclear session, leave recall pending and
+[review the connection](setup-and-recovery.md#guided-existing-brain-setup).
+Use the coordination procedure only for authorized coordination. A read
+requires no new registration or closing write.
+
+See the [shared invariants](operations.md#core-invariants) before other graph
+operations. Run examples from the `obsidian-knowledge-graph` skill directory
+with the configured store and a supported interpreter. On Windows use
+`py -3 -X utf8 -B` or the configured executable with `-X utf8 -B` and native paths.
 
 ## Recall workflow
 

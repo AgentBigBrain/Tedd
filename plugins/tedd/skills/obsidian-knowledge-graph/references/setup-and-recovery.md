@@ -63,7 +63,28 @@ hosts or enable sources or broader memory scope. Tool loading alone does not
 establish scoped reads, lifecycle behavior or interactive permission handling;
 verify each required path in the actual host.
 
-The read-only session check uses the same entry point:
+### Check an existing session
+
+For an ordinary question with verified inputs use
+[the first scoped read](../../tedd/SKILL.md#use-relevant-memory). On a build
+offering `--intake`, give it the already approved subscription ID along with
+the session and run. Do not add setup selectors or apply anything. Use the
+verified operator for a shared profile. The session check validates the
+profile, binding, graph identity, ownership and exact selectors. It cannot
+authenticate a host or recover missing identity.
+
+In one read-only snapshot the intake also checks store path safety, state
+and fast validation as in v4 `doctor`. It checks the first inbox page with
+a one-change limit and returns no records, cursors or tokens. A complete
+signed page with no changes returns `intake.inbox` of `current`. Compare
+`intake.since` (the last acknowledgement) with the returned watermark.
+For `review`, use [ordinary inbox paging](multi-agent-protocol.md#inbox-delivery-and-acknowledgement)
+from the start. Nothing was acknowledged. Stop the lookup on refusal.
+For a health warning, inspect `doctor` privately before continuing.
+
+The existing session check without intake remains available for setup and
+older builds. Run it from the Tedd skill directory with verified inputs.
+It does not replace `doctor` or inbox review.
 
 ```bash
 python3 -B scripts/tedd_setup.py --host claude --graph-config "/private/graph/config.json" --project "/work/example-project" --session-id "CURRENT_NATIVE_ID" --run-id "CURRENT_RUN_ID"
@@ -77,8 +98,9 @@ reviewed CLI lifecycle using those exact identities and selectors. A wrong owner
 different scope, no unique active subscription or changed brain identity requires explicit
 review or a new session; no broader fallback is permitted.
 
-For a fresh session, register and subscribe using the returned approved inputs,
-then repeat the read-only check before recall. An already registered consumer
+For separately authorized setup of a fresh session, register and subscribe
+using the returned approved inputs, then repeat the read-only check before
+recall. Never register just to complete a lookup. An already registered consumer
 with no active subscription cannot establish its prior project scope. It refuses
 automatic reuse, including after deactivation; review that coordination explicitly
 or start a new native session. Do not attach a different client simply because its

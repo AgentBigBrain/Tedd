@@ -104,12 +104,46 @@ def validated_profile(document: dict[str, object]) -> tedd_profile.ProfileDocume
         raise SetupStateError("The existing profile is invalid; repair it separately") from error
 
 
-def session_binding(request: SetupRequest, session_id: str, run_id: str) -> dict[str, object]:
+def _intake(
+    store: storage.KnowledgeGraphV4,
+    subscription_id: str,
+    watermark: int,
+    selector: dict[str, object],
+) -> dict[str, object]:
+    """Check health and an existing inbox in the binding snapshot, without returning records.
+
+    Only a complete signed empty page permits immediate recall. Other pages need
+    the ordinary scoped review, starting at the unchanged acknowledgement cursor.
+    """
+    validation = store.validate(full=False)
+    if not validation["valid"] or validation["warnings"]:
+        raise SetupStateError("Review graph health with doctor before recall")
+    try:
+        page = store.inbox(subscription_id, limit=1)
+    except storage.PlanTokenError as error:
+        raise SetupStateError("The inbox could not be authenticated") from error
+    if page["selector"] != selector:
+        raise ValueError("The inbox differs from the approved project")
+    if page["snapshot_watermark"] != watermark or (page["complete"] and not page["ack_token"]):
+        raise SetupStateError("The inbox boundary is unavailable")
+    current = page["complete"] and not page["changes"]
+    return {
+        "healthy": True,
+        "inbox": "current" if current else "review",
+        "since": page["since_watermark"],
+    }
+
+
+def session_binding(
+    request: SetupRequest, session_id: str, run_id: str, *, intake: str | None = None
+) -> dict[str, object]:
     """Check a project's saved binding and the native session's graph scope.
 
     A new consumer returns ``not_registered`` and an empty subscription list.
     An existing consumer must belong to this agent and session and have one
-    active subscription matching the binding. This check only reads graph state.
+    active subscription matching the binding. With an existing subscription ID
+    in ``intake``, require that exact match and check health and inbox readiness.
+    Caller-supplied IDs do not authenticate the host. This check only reads graph state.
     """
     if request.host not in {"codex", "claude"}:
         raise ValueError("Select Codex or Claude Code")
@@ -129,14 +163,21 @@ def session_binding(request: SetupRequest, session_id: str, run_id: str) -> dict
                 state["store_id"],
                 state["generation"],
             )
-            if binding["operator_id"] not in [item["operator_id"] for item in profile["operators"]]:
+            operators = [item["operator_id"] for item in profile["operators"]]
+            if binding["operator_id"] not in operators:
                 raise ValueError(
                     "The binding operator is not in this profile; reviewed rebind required"
                 )
+            if intake is not None and (request.operator_id is not None or len(operators) != 1):
+                if request.operator_id != binding["operator_id"]:
+                    raise ValueError("Verify the operator for this session")
             consumer_id = request.host + ":" + session_id
             agent_id = profile["agent_instance_id"]
             status = store.consumer_status(consumer_id)
             subscriptions: list[str] = []
+            result: dict[str, object] = {}
+            if intake is not None and not status["found"]:
+                raise ValueError("Resume the existing subscription for this session")
             if status["found"]:
                 owner = status["owner"]
                 if (
@@ -153,22 +194,27 @@ def session_binding(request: SetupRequest, session_id: str, run_id: str) -> dict
                     raise ValueError(
                         "No unique prior session scope; explicit review or a new session required"
                     )
-                expected = {
+                expected: dict[str, object] = {
                     "all": False,
                     "record_ids": sorted(cast(list[str], binding["record_ids"])),
                     "entity_ids": sorted(cast(list[str], binding["entity_ids"])),
                     "collections": [],
                     "discovery_kinds": [],
                 }
-                for entry in active:
-                    subscription_id = cast(str, entry["subscription_id"])
+                subscription_id = cast(str, active[0]["subscription_id"])
+                if intake is not None:
+                    if intake != subscription_id:
+                        raise ValueError("The subscription changed for this session")
+                    result["intake"] = _intake(store, intake, state["watermark"], expected)
+                else:
                     pack = store.context_pack(subscription_id, max_items=1, max_chars=1000)
                     if pack["selector"] != expected:
                         raise ValueError(
                             "This session scope differs from the approved project; start a new session or rebind"
                         )
-                    subscriptions.append(subscription_id)
+                subscriptions.append(subscription_id)
             return {
+                **result,
                 "host": request.host,
                 "consumer_id": consumer_id,
                 "agent_id": agent_id,
@@ -871,6 +917,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fingerprint")
     parser.add_argument("--session-id", help="Read only: freshly resolved native session ID")
     parser.add_argument("--run-id", help="Read only: current invocation provenance ID")
+    parser.add_argument(
+        "--intake",
+        metavar="SUBSCRIPTION_ID",
+        help="Read only: check health and inbox for the session's exact existing subscription",
+    )
     return parser
 
 
@@ -881,7 +932,9 @@ def main(argv: list[str] | None = None) -> int:
     preview is printed without its underscore keys. ``--apply`` with
     ``--fingerprint`` applies a reviewed preview. ``--session-id`` with ``--run-id``
     reads the saved binding of a session through ``session_binding``; it accepts
-    neither ``--apply`` nor selectors nor ``--include-preferences``.
+    neither ``--apply`` nor selectors nor ``--include-preferences``. The optional
+    ``--intake`` check requires that session and an existing subscription. Its
+    refusals give recovery instructions without printing private values.
 
     Returns:
         0 after printing the result. 1 after printing a refusal with ``status``
@@ -895,8 +948,8 @@ def main(argv: list[str] | None = None) -> int:
         - ``invalid_request``: another ``ValueError`` or the storage
           ``SubscriptionError``.
 
-        A ``PermissionError``, ``PathSafetyError`` or ``invalid_request`` refusal
-        carries the error's own message; the other messages are fixed text. A
+        Outside intake, a ``PermissionError``, ``PathSafetyError`` or ``invalid_request``
+        refusal carries the error's own message. Other messages are fixed text. A
         failed apply also returns 1 and prints ``status`` ``incomplete`` with
         ``possibly_changed_components`` and the ``backup`` path.
     """
@@ -918,18 +971,20 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if bool(args.apply) != bool(args.fingerprint):
             raise ValueError("Use --apply with the exact preview --fingerprint")
-        if args.session_id is not None:
+        if args.session_id is not None or args.intake is not None:
             if (
                 args.apply
+                or args.session_id is None
                 or args.run_id is None
                 or args.record_id
                 or args.entity_id
                 or args.include_preferences
+                or (args.intake is not None and args.include_descendants)
             ):
                 raise ValueError(
                     "Session checks require --run-id and read the saved selectors, without apply"
                 )
-            result = session_binding(request, args.session_id, args.run_id)
+            result = session_binding(request, args.session_id, args.run_id, intake=args.intake)
         elif args.run_id is not None:
             raise ValueError("--run-id requires --session-id")
         elif args.apply:
@@ -982,6 +1037,12 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(json.dumps(result, ensure_ascii=False))
         return 0
+    if args.intake is not None:
+        message = (
+            "Memory pending. Resume this project's verified session or review its binding."
+            if category == "invalid_request"
+            else "Memory pending. Review doctor and the configured graph before continuing."
+        )
     print(
         json.dumps(
             {"status": "refused", "category": category, "message": message, "connected": False}
