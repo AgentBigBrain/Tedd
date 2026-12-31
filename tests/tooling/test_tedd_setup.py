@@ -730,7 +730,7 @@ enabled = false
             "run",
         ]
 
-    def _connected_read(self, *, query: str | None = None) -> list[dict]:
+    def _connected_read(self, *, query: str | None = None) -> list[dict[str, object]]:
         """Run the shipped examples with the verified identifiers for this fixture."""
         self._approved_consumer()
         before = self.store_path.read_bytes()
@@ -799,7 +799,10 @@ enabled = false
 
     def test_connected_read_includes_the_skill_intake_and_both_mcp_forms(self) -> None:
         (view,) = self._connected_read()
-        self.assertEqual(view["records"][0]["payload"]["name"], "Alpha project")
+        records = view["records"]
+        if not isinstance(records, list):
+            self.fail("Expected a context record list")
+        self.assertEqual(records[0]["payload"]["name"], "Alpha project")
 
     def test_first_scoped_search_delivers_the_named_event_after_crowded_context(self) -> None:
         summary = (
@@ -809,7 +812,7 @@ enabled = false
             "The coordinator will be at the shelter until noon to accept deliveries."
         )
 
-        def event(key: str, title: str, text: str) -> dict:
+        def event(key: str, title: str, text: str) -> dict[str, object]:
             item = change(key, collection="events", name=title, value=text)
             item["payload"].update(
                 entity_refs=["entity_alpha"],
@@ -827,11 +830,15 @@ enabled = false
             applied(store, mentions, fingerprint="shifts")
 
         context, page = self._connected_read(query="Juniper Pass")
+        records = context["records"]
+        results = page["results"]
+        if not isinstance(records, list) or not isinstance(results, list):
+            self.fail("Expected context and search record lists")
         self.assertTrue(context["truncated"])
-        self.assertNotIn("crossing", [item["record_id"] for item in context["records"]])
+        self.assertNotIn("crossing", [item["record_id"] for item in records])
         self.assertTrue(page["truncated"])
-        self.assertGreater(len(json.dumps(page["results"], ensure_ascii=False)), 700)
-        (hit,) = page["results"]
+        self.assertGreater(len(json.dumps(results, ensure_ascii=False)), 700)
+        (hit,) = results
         self.assertEqual(hit["record_id"], "crossing")
         self.assertEqual(hit["payload"]["summary"], summary)
         self.assertEqual(hit["payload"]["entity_refs"], ["entity_alpha"])
