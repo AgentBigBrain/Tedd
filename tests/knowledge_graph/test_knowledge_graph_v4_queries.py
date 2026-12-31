@@ -982,6 +982,13 @@ class V4QueryConsistencyTests(V4TestCase):
                 page = search(offset=offset)
                 self.assertEqual([expected], [item["record_id"] for item in page["results"]])
                 self.assertEqual(offset < 2, page["truncated"])
+            named = note("meeting")
+            named["payload"]["source_tier"] = "explicit_user_statement"
+            applied(store, [named], fingerprint="confirmed-title")
+            page = search(limit=4)
+            self.assertEqual(
+                ["Josie", "jo", "meeting", "event"], [r["record_id"] for r in page["results"]]
+            )
 
     def test_subscription_search_literal_terms_unicode_caps_and_stable_order(self) -> None:
         with self.create_store() as store:
@@ -1017,6 +1024,76 @@ class V4QueryConsistencyTests(V4TestCase):
             for limit in (0, 101, True):
                 with self.subTest(limit=limit), self.assertRaises(ValueError):
                     store.search_subscription("scope", "logo", limit=limit)
+
+    def test_current_topic_returns_the_named_event_before_later_mentions(self) -> None:
+        with self.create_store() as store:
+            event = partial(change, collection="events")
+            target = event("crossing", name="Juniper Pass", value="Use the south gate.")
+            target["payload"]["source_tier"] = "explicit_user_statement"
+            applied(store, [target], fingerprint="access")
+            mentions = [
+                event(f"log_{i:02}", name=f"Shift {i}", value="Meet after the Juniper Pass tour.")
+                for i in range(80)
+            ]
+            hidden = event("hidden", name="Juniper Pass")
+            hidden["payload"].update(sensitive=True, source_tier="explicit_user_statement")
+            applied(store, [*mentions, hidden], fingerprint="shifts")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"collections": ["events"]}, subscription_id="scope")
+            search = partial(store.search_subscription, "scope", "JUNIPER   pass")
+            page = search(match="auto")["results"]
+            self.assertEqual("crossing", page[0]["record_id"])
+            self.assertEqual("Use the south gate.", page[0]["payload"]["summary"])
+            whole = page + search(offset=10, limit=90)["results"]
+            self.assertEqual(search(limit=100)["results"], whole)
+            self.assertEqual(
+                [m["record_id"] for m in mentions], [r["record_id"] for r in whole[1:]]
+            )
+            self.assertEqual("log_00", search(order="history")["results"][0]["record_id"])
+            self.assertEqual("log_00", search(match="any")["results"][0]["record_id"])
+
+    def test_current_topic_prefers_a_confirmed_name_only_when_unique_in_scope(self) -> None:
+        with self.create_store() as store:
+            site = change("site", name="Mica Library")
+            other = change("elsewhere", name="Mica Library", namespace="client_beta")
+            for record in (site, other):
+                record["payload"]["source_tier"] = "explicit_user_statement"
+            applied(store, [site, other], fingerprint="places")
+            mention = change("visit", collection="events", name="Visit Mica Library")
+            applied(store, [mention], fingerprint="visit")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            store.subscribe("reader", {"record_ids": ["site", "visit"]}, subscription_id="one")
+            store.subscribe("reader", {"all": True}, subscription_id="both")
+            search = partial(store.search_subscription, query="Mica Library", limit=1)
+            self.assertEqual("site", search("one")["results"][0]["record_id"])
+            self.assertEqual("visit", search("both")["results"][0]["record_id"])
+
+    def test_exact_title_does_not_promote_tentative_work_over_accepted_work(self) -> None:
+        with self.create_store() as store:
+            title = "Dock survey"
+            records = []
+            for key, collection, status, authority, tier in (
+                ("draft", "decisions", "proposed", "candidate", "explicit_user_statement"),
+                ("idea", "open_loops", "open", "candidate", "explicit_user_statement"),
+                ("guess", "events", "recorded", None, "assistant_inference"),
+                ("dispute", "events", "disputed", None, "explicit_user_statement"),
+            ):
+                item = change(key, collection=collection, name=title)
+                item["payload"].update(status=status, authority_state=authority, source_tier=tier)
+                records.append(item)
+            applied(store, records, fingerprint="drafts")
+            choice = change("plan", collection="decisions", name="Proceed with dock survey")
+            choice["payload"].update(
+                status="accepted", authority_state="accepted", source_tier="explicit_user_statement"
+            )
+            applied(store, [choice], fingerprint="accepted")
+            store.register_consumer("reader", agent_id="agent", task_id="task")
+            for item in records:
+                key = item["record_id"]
+                with self.subTest(key=key):
+                    store.subscribe("reader", {"record_ids": ["plan", key]}, subscription_id=key)
+                    results = store.search_subscription(key, title)["results"]
+                    self.assertEqual(["plan", key], [row["record_id"] for row in results])
 
     def test_search_makes_room_for_distinct_evidence_and_pages_the_repeats(self) -> None:
         with self.create_store() as store:
