@@ -9,6 +9,9 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Scoped searches can bring a directly named current record onto the first
+  page when newer notes only mention it. Exact IDs and confirmed nicknames
+  keep priority.
 - Start with a [scoped lookup](docs/MEMORY_WORKFLOW.md#ask-about-an-existing-project)
   in an already connected project. The read-only `--intake` option checks
   graph health, the existing session and its inbox before recall. It does

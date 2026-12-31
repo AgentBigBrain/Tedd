@@ -391,6 +391,13 @@ match comes first. A whole nickname confirmed for one permitted entity can
 also surface that entity, even if the nickname arrived after the original
 conversation. This lookup does not expand individual words in a longer query.
 
+In a current search for a whole name or title, one matching record can move
+ahead of newer mentions. The name must identify one confirmed entity in
+scope, or the title must identify a recorded event or accepted work from a
+confirming source. Exact IDs and confirmed nicknames keep priority. A matching
+title alone never confirms a suggestion. Check the record, its source and its
+status before acting.
+
 After a multi-term miss, the default search can try individual terms. It
 sets aside single-character literals and common English function words such
 as `what`, `the` and `before`, keeping explicit prefixes. With no usable terms

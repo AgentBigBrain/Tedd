@@ -1027,6 +1027,16 @@ def _accepted_work(row: sqlite3.Row, info: sqlite3.Row) -> bool:
     )
 
 
+def _can_lead_topic(row: sqlite3.Row, info: sqlite3.Row) -> bool:
+    """A matching label cannot establish authority for a suggestion or disputed item."""
+    return _accepted_work(row, info) or (
+        row["source_tier"] in CONFIRMING_TIERS
+        and row["lifecycle"] in (None, "active")
+        and info["authority"] in (None, "accepted")
+        and (row["collection"], info["status"]) in {("entities", "current"), ("events", "recorded")}
+    )
+
+
 def _surface_work(
     results: list[sqlite3.Row],
     threads: list[tuple[_UpdateSeries, sqlite3.Row, bool]],
@@ -1054,9 +1064,14 @@ def _surface_work(
 
 
 def _rank_matches(
-    connection: sqlite3.Connection, cursor: sqlite3.Cursor, *, partial: bool, order: str
+    connection: sqlite3.Connection,
+    cursor: sqlite3.Cursor,
+    *,
+    partial: bool,
+    order: str,
+    named: Callable[[sqlite3.Row, sqlite3.Row], bool],
 ) -> list[sqlite3.Row]:
-    """Prefer the requested period within a match tier, then diversify recurring updates."""
+    """Order eligible hits within the fixed window before taking any page."""
     groups: defaultdict[tuple[object, ...], _UpdateSeries] = defaultdict(_UpdateSeries)
     repeats: dict[tuple[object, ...], _UpdateSeries] = {}
     distinct = _UpdateSeries()
@@ -1065,6 +1080,7 @@ def _rank_matches(
     )
     threads = []
     decision = None
+    first_named = None
     current_topic = not partial and order == "current"
     preferred = 0
     batch = cursor.fetchmany(_SEARCH_WINDOW)
@@ -1084,6 +1100,9 @@ def _rank_matches(
             group = distinct
             if priority == 0:
                 preferred += 1
+                if current_topic and first_named is None and named(row, info):
+                    # Resolve title ties by the existing order, before checking authority.
+                    first_named = (row, info)
                 key = _update_pattern(row, info)
                 if key:
                     if partial:
@@ -1134,6 +1153,9 @@ def _rank_matches(
             else:
                 results.append(row)
         results.extend(repeated)
+    # Prefer one directly named current hit over mentions, behind exact IDs and aliases.
+    if first_named is not None and not results[0]["exact"] and _can_lead_topic(*first_named):
+        results.insert(0, results.pop(results.index(first_named[0])))
     _surface_work(results, threads, decision)
     return results
 
@@ -1208,6 +1230,19 @@ def search_scoped(
           AND COALESCE(r.lifecycle,'') NOT IN ('redacted','tombstoned')
     """
     observed_damage = False
+    label: str | None = None
+    person: sqlite3.Row | None = None
+
+    def named(row: sqlite3.Row, info: sqlite3.Row) -> bool:
+        if row["collection"] == "entities":
+            return person is not None and row["record_id"] == person["record_id"]
+        title = info["title"]
+        return (
+            label is not None
+            and title is not None
+            and len(title) <= 512
+            and dependencies.normalize_key(title) == label
+        )
 
     def ranked_candidates(
         sql: str, bindings: list[object], window: int, *, partial: bool
@@ -1215,10 +1250,10 @@ def search_scoped(
         """Reselect before LIMIT on damage so a false hit cannot crowd out valid evidence."""
         nonlocal observed_damage
         cursor = connection.execute(sql, [*bindings, False, window])
-        rows = _rank_matches(connection, cursor, partial=partial, order=order)
+        rows = _rank_matches(connection, cursor, partial=partial, order=order, named=named)
         if _mismatched_hits(connection, rows):
             cursor = connection.execute(sql, [*bindings, True, window])
-            rows = _rank_matches(connection, cursor, partial=partial, order=order)
+            rows = _rank_matches(connection, cursor, partial=partial, order=order, named=named)
             # Do not let a warning tell the caller which discarded text matched.
             observed_damage = observed_damage or _mismatched_hits(connection, rows)
         return rows
