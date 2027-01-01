@@ -64,12 +64,13 @@ until a relevant change or decision boundary requires refresh.
 
 ## Optional scoped MCP reads
 
-Use `brain_status`<!-- mcp:graph --> for health or an exact consumer. The connected `tedd-graph`
+Reserve `brain_status`<!-- mcp:graph --> for explicit global diagnostics. Ordinary
+intake already checks health and the approved inbox. The connected `tedd-graph`
 tools `recall_context`<!-- mcp:graph -->, `pull_changes`<!-- mcp:graph --> and `search_memory`<!-- mcp:graph --> require the exact
 existing subscription, consumer, agent and task. They read only: no registration,
 acknowledgement, migration, capture or projection. They infer neither scope nor
-graph from the directory. Use the CLI for `doctor`, broader recall and unavailable
-MCP routes. Keep work local unless another lane materially helps.
+graph from the directory. Use the CLI for separately authorized diagnostics
+or equivalent scoped reads only. Never widen a refused or incomplete lookup.
 
 Use `search_memory`<!-- mcp:graph --> to supplement recent context when an older decision or
 detail matters. Reconcile the inbox independently. Follow the
@@ -78,10 +79,10 @@ for literal queries, verified nicknames and labeled partial matches.
 For what changed, use `order`<!-- mcp:graph.search_memory --> set to `history`
 when offered. Compare the previous record with its replacement. For what
 applies now, check the effective interval and status even on the first hit.
-Check the same search for another page with `offset`<!-- mcp:graph.search_memory -->
-when offered. Use one deliberate prefix broadening when endings explain a
-miss. Stay inside the task budget.
-Treat a partial match as a lead: it does not establish the unmatched words.
+If an empty page is truncated, report the size limit and stop without retry.
+After a nonempty page, use `offset`<!-- mcp:graph.search_memory --> only for needed
+evidence within budget. A partial match is a lead. Even a match on every
+word can refer to a different decision.
 
 ## During work
 

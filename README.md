@@ -243,12 +243,14 @@ The server exposes four read-only tools:
 
 | Tool | What it returns |
 | --- | --- |
-| `brain_status`<!-- mcp:graph --> | Graph health, store ID (`graph.store_id`), and optionally one consumer's coordination state. Record content and private filesystem diagnostics stay out of the response. |
+| `brain_status`<!-- mcp:graph --> | Global health and store ID (`graph.store_id`) for explicit diagnostics, optionally with one consumer's coordination state. No records or private filesystem diagnostics. |
 | `recall_context`<!-- mcp:graph --> | A size-limited set of records selected by an existing subscription. |
 | `search_memory`<!-- mcp:graph --> | Saved memories matching specific words or an exact record ID within an existing subscription, including older records absent from recent context. |
 | `pull_changes`<!-- mcp:graph --> | A size-limited list of changes for an existing subscription. Reading it does not mark those changes as received. |
 
-Memory reads stay within the task's approved subscription. Context, search, and
+Use the [connected workflow](docs/MEMORY_WORKFLOW.md#ask-about-an-existing-project)
+for ordinary project reads. The server still offers global diagnostics on
+the same connection. Context, search, and
 inbox calls require that subscription to be active, with matching consumer,
 agent, and task identifiers. These tools do not create memories, stores, or
 consumer registrations, and they collect no telemetry. The

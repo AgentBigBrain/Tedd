@@ -9,6 +9,10 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- The connected reader instructions for Codex and Claude Code reuse the
+  project health and inbox checks. The first scoped search allows more room
+  for a complete record and explains when the best match could not fit.
+  Server defaults, access checks, store and projection formats are unchanged.
 - Scoped searches can bring a directly named current record onto the first
   page when newer notes only mention it. Exact IDs and confirmed nicknames
   keep priority.

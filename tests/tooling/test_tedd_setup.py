@@ -730,7 +730,8 @@ enabled = false
             "run",
         ]
 
-    def test_connected_read_includes_the_skill_intake_and_both_mcp_forms(self) -> None:
+    def _connected_read(self, *, query: str | None = None) -> list[dict[str, object]]:
+        """Run the shipped examples with the verified identifiers for this fixture."""
         self._approved_consumer()
         before = self.store_path.read_bytes()
         output = io.StringIO()
@@ -741,7 +742,9 @@ enabled = false
         self.assertEqual(session["intake"]["inbox"], "current")
         fields = ("consumer_id", "agent_id", "task_id", "run_id")
         scope = {key: session[key] for key in fields}
-        scope.update(subscription_id="approved", max_items=12, max_chars=2200)
+        scope["subscription_id"] = "approved"
+        skills = ROOT / "plugins/tedd/skills"
+        entry = (skills / "tedd/SKILL.md").read_bytes().decode()
         requests: list[dict[str, object]] = [
             {
                 "id": 1,
@@ -749,14 +752,28 @@ enabled = false
                 "params": {"protocolVersion": "2025-11-25", "clientInfo": {"name": "test"}},
             },
             {"method": "notifications/initialized"},
-            {
-                "id": 2,
-                "method": "tools/call",
-                "params": {"name": "recall_context", "arguments": scope},
-            },
         ]
+        tools = ["recall_context"]
+        if query is not None:
+            tools.append("search_memory")
+        for index, tool in enumerate(tools, start=2):
+            marker = f"<!-- mcp:graph.{tool} -->\n```json\n"
+            sample = entry.replace("\r\n", "\n").partition(marker)[2].partition("```")[0]
+            self.assertTrue(sample, tool)
+            arguments = json.loads(sample)
+            self.assertTrue(scope.keys() <= arguments.keys())
+            arguments.update(scope)
+            if tool == "search_memory":
+                self.assertIn("query", arguments)
+                arguments["query"] = query
+            requests.append(
+                {
+                    "id": index,
+                    "method": "tools/call",
+                    "params": {"name": tool, "arguments": arguments},
+                }
+            )
         stream = "".join(json.dumps(dict(row, jsonrpc="2.0")) + "\n" for row in requests)
-        skills = ROOT / "plugins/tedd/skills"
         server = skills / "obsidian-knowledge-graph/scripts/tedd_graph_mcp.py"
         run = subprocess.run(
             [sys.executable, "-B", str(server), "--config", str(self.config)],
@@ -765,16 +782,69 @@ enabled = false
             check=True,
             timeout=20,
         )
-        _, response = run.stdout.decode().splitlines(keepends=True)
-        result = json.loads(response)["result"]
-        view = result["structuredContent"]
-        self.assertEqual(view, json.loads(result["content"][0]["text"]))
-        self.assertEqual(view["subscription_id"], "approved")
-        self.assertEqual(view["watermark"], session["watermark"])
-        self.assertEqual(view["records"][0]["payload"]["name"], "Alpha project")
-        entry = (skills / "tedd/SKILL.md").read_bytes().decode()
-        self.assertLessEqual(len(entry + output.getvalue() + response), 12_000)
+        wire = run.stdout.decode()
+        self.assertLessEqual(len(entry + output.getvalue() + wire), 12_000)
         self.assertEqual(before, self.store_path.read_bytes())
+        responses = wire.splitlines()[1:]
+        self.assertEqual(len(responses), len(tools))
+        views = []
+        for response in responses:
+            result = json.loads(response)["result"]
+            view = result["structuredContent"]
+            self.assertEqual(view, json.loads(result["content"][0]["text"]))
+            self.assertEqual(view["subscription_id"], "approved")
+            self.assertEqual(view["watermark"], session["watermark"])
+            views.append(view)
+        return views
+
+    def test_connected_read_includes_the_skill_intake_and_both_mcp_forms(self) -> None:
+        (view,) = self._connected_read()
+        records = view["records"]
+        if not isinstance(records, list):
+            self.fail("Expected a context record list")
+        self.assertEqual(records[0]["payload"]["name"], "Alpha project")
+
+    def test_first_scoped_search_delivers_the_named_event_after_crowded_context(self) -> None:
+        summary = (
+            "The south gate will open for deliveries. Drivers should take the gravel road "
+            "past the orchard, turn at the water tower and leave the service lane clear. "
+            "Unload at the visitor shelter. The north gate is reserved for emergency access. "
+            "The coordinator will be at the shelter until noon to accept deliveries."
+        )
+
+        def event(key: str, title: str, text: str) -> dict[str, object]:
+            item = change(key, collection="events", name=title, value=text)
+            item["payload"].update(
+                entity_refs=["entity_alpha"],
+                occurred_at="2026-01-05T10:00:00Z",
+                source_tier="explicit_user_statement",
+            )
+            return item
+
+        with storage.open_store(self.store_path) as store:
+            applied(store, [event("crossing", "Juniper Pass", summary)], fingerprint="access")
+            mentions = [
+                event(f"shift_{i:02}", f"Shift {i}", "Check the Juniper Pass schedule.")
+                for i in range(80)
+            ]
+            applied(store, mentions, fingerprint="shifts")
+
+        context, page = self._connected_read(query="Juniper Pass")
+        records = context["records"]
+        results = page["results"]
+        if not isinstance(records, list) or not isinstance(results, list):
+            self.fail("Expected context and search record lists")
+        self.assertTrue(context["truncated"])
+        self.assertNotIn("crossing", [item["record_id"] for item in records])
+        self.assertTrue(page["truncated"])
+        self.assertGreater(len(json.dumps(results, ensure_ascii=False)), 700)
+        (hit,) = results
+        self.assertEqual(hit["record_id"], "crossing")
+        self.assertEqual(hit["payload"]["summary"], summary)
+        self.assertEqual(hit["payload"]["entity_refs"], ["entity_alpha"])
+        self.assertEqual(hit["payload"]["source_tier"], "explicit_user_statement")
+        self.assertEqual(hit["payload"]["status"], "recorded")
+        self.assertEqual(hit["payload"]["occurred_at"], "2026-01-05T10:00:00Z")
 
     def test_intake_refuses_missing_stale_or_ambiguous_scope_without_disclosure(self) -> None:
         self._approved_consumer()

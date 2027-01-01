@@ -178,7 +178,7 @@ keep their own subjects.
 Codex may discover the packaged local stdio `tedd-graph` MCP server when its
 `python3` launcher is available. It exposes four read-only tools:
 
-- `brain_status`<!-- mcp:graph --> returns graph health and, when requested, the state of one exact named consumer; it never returns records.
+- `brain_status`<!-- mcp:graph --> is for explicit maintenance. It returns global health and store metadata, plus the state of an exact consumer if requested. Skip it during ordinary recall.
 - `recall_context`<!-- mcp:graph --> returns the bounded `context_pack` for one existing exact subscription.
 - `search_memory`<!-- mcp:graph --> finds matching current memories within that subscription without replacing recent context.
 - `pull_changes`<!-- mcp:graph --> returns the bounded inbox for one existing exact subscription and never acknowledges delivery.

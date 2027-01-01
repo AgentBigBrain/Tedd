@@ -53,7 +53,8 @@ Its [operations guide](../plugins/tedd/skills/obsidian-knowledge-graph/reference
 links separate procedures for setup and recovery, recall, capture and
 correction, and projection, keeping each operation's prerequisites with its steps.
 The [scoped search guide](../plugins/tedd/skills/obsidian-knowledge-graph/references/recall.md#request-and-matching)
-explains when a whole name or title can rank ahead of newer mentions.
+explains the compact first request, how to recognize an omitted match
+and when a whole name or title can rank ahead of newer mentions.
 The [capture schema](../plugins/tedd/skills/obsidian-knowledge-graph/references/capture-schema.md)
 includes a [complete packet](../plugins/tedd/skills/obsidian-knowledge-graph/references/capture-schema.md#complete-example)
 and explains how to [correct a fact attributed to the wrong person](../plugins/tedd/skills/obsidian-knowledge-graph/references/capture-schema.md#correct-the-person-on-one-fact).
