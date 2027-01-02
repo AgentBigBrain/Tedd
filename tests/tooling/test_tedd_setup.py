@@ -730,7 +730,9 @@ enabled = false
             "run",
         ]
 
-    def _connected_read(self, *, query: str | None = None) -> list[dict[str, object]]:
+    def _connected_read(
+        self, *, query: str | None = None, discover: bool = False
+    ) -> list[dict[str, object]]:
         """Run the shipped examples with the verified identifiers for this fixture."""
         self._approved_consumer()
         before = self.store_path.read_bytes()
@@ -756,7 +758,9 @@ enabled = false
         tools = ["recall_context"]
         if query is not None:
             tools.append("search_memory")
-        for index, tool in enumerate(tools, start=2):
+        if discover:
+            requests.append({"id": 2, "method": "tools/list"})
+        for index, tool in enumerate(tools, start=len(requests)):
             marker = f"<!-- mcp:graph.{tool} -->\n```json\n"
             sample = entry.replace("\r\n", "\n").partition(marker)[2].partition("```")[0]
             self.assertTrue(sample, tool)
@@ -786,6 +790,9 @@ enabled = false
         self.assertLessEqual(len(entry + output.getvalue() + wire), 12_000)
         self.assertEqual(before, self.store_path.read_bytes())
         responses = wire.splitlines()[1:]
+        if discover:
+            catalog = json.loads(responses.pop(0))["result"]["tools"]
+            self.assertIn("recall_context", [tool["name"] for tool in catalog])
         self.assertEqual(len(responses), len(tools))
         views = []
         for response in responses:
@@ -803,6 +810,25 @@ enabled = false
         if not isinstance(records, list):
             self.fail("Expected a context record list")
         self.assertEqual(records[0]["payload"]["name"], "Alpha project")
+
+    def test_ordinary_commitment_fits_even_with_full_tool_discovery(self) -> None:
+        statement = "Nia reports Cal agreed to deliver the survey. Review March 8. Due March 12."
+        report = change("survey", collection="events", name="Pier survey", value=statement)
+        report["payload"].update(
+            entity_refs=["entity_alpha"],
+            occurred_at="2026-03-01T10:00:00Z",
+            source_tier="explicit_user_statement",
+        )
+        with storage.open_store(self.store_path) as store:
+            applied(store, [report], fingerprint="survey")
+
+        (context,) = self._connected_read(discover=True)
+        records = context["records"]
+        if not isinstance(records, list):
+            self.fail("Expected a context record list")
+        (hit,) = [row for row in records if row["record_id"] == "survey"]
+        self.assertEqual(hit["payload"]["summary"], statement)
+        self.assertEqual(hit["payload"]["source_tier"], "explicit_user_statement")
 
     def test_first_scoped_search_delivers_the_named_event_after_crowded_context(self) -> None:
         summary = (

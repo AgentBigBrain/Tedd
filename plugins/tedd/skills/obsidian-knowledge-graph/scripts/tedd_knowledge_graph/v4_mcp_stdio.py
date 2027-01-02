@@ -83,10 +83,7 @@ def _schema(properties: JsonObject, required: list[str]) -> JsonObject:
 TOOLS: tuple[JsonObject, ...] = (
     {
         "name": "brain_status",
-        "description": (
-            "Global health and store metadata for explicit maintenance. No records. "
-            "Skip for project recall. Verified intake already checks health and inbox."
-        ),
+        "description": "Global health for explicit maintenance only.",
         "inputSchema": _schema(
             {"consumer_id": {"type": "string", "maxLength": 512}},
             [],
@@ -96,13 +93,7 @@ TOOLS: tuple[JsonObject, ...] = (
     {
         "name": "recall_context",
         "description": (
-            "After verified intake and inbox review, start with max_items 12 and max_chars "
-            "2200 for the approved subscription's "
-            "facts dated by evidence or assertion, preferences, "
-            "waiting counts for accepted work, proposals and unfolded notes, overdue details "
-            "and recent records. In a crowded single-subject view up to three successful "
-            "checks can give way to earlier accepted decisions and at most one overdue "
-            "reminder. Look up missing receipts separately. Check omissions. Read-only."
+            "Scoped context after inbox review. Use max_items 12, max_chars 2200. Check omissions."
         ),
         "inputSchema": _schema(
             {
@@ -121,24 +112,9 @@ TOOLS: tuple[JsonObject, ...] = (
     {
         "name": "search_memory",
         "description": (
-            "For missing evidence, use the same verified scope. Start with limit 1, max_chars "
-            "1500 and a whole name, title or precise words. Check what the record says. "
-            "A full match may only mention the topic. An empty truncated page means a match "
-            "did not fit. Report the limit and stop without retry. An empty search cannot "
-            "prove absence. For more pages within budget, offset by total shown (up to 100). "
-            "Stop on watermark or effective date changes. "
-            "Use literal words. A single trailing * on an unquoted ASCII word with at least "
-            "four letters or digits matches prefixes. Exact IDs lead all_terms matches. "
-            "Auto can fall back to any_terms on a multi-term miss, omitting common function "
-            "words and single characters. Set match all for strict search or any to rank "
-            "by distinct terms matched. Partial results support only matched_terms. "
-            "Current order favors current evidence in ties. For past decisions or replaced "
-            "facts use history on a topic search. Both orders can mix periods. Check "
-            "claim_period, status, authority, conflicts and omissions. "
-            "In subject mode use one full current name or nickname. Omit facet to find the "
-            "entity or give an exact fact key for effective facts. Clarify ambiguous or "
-            "unconfirmed identities. Search the name and topic for older mentions. "
-            "Read-only. No source bytes, acknowledgement or scope expansion."
+            "For gaps in the same scope use limit 1, max_chars 1500. Auto may match "
+            "only some words. Check authority, dates and status. If empty and "
+            "truncated, report a size limit. Never retry."
         ),
         "inputSchema": _schema(
             {
@@ -161,7 +137,7 @@ TOOLS: tuple[JsonObject, ...] = (
     },
     {
         "name": "pull_changes",
-        "description": "Review pending changes in the verified subscription without acknowledgement.",
+        "description": "Review scoped changes without acknowledging.",
         "inputSchema": _schema(
             {
                 "subscription_id": {"type": "string", "maxLength": 512},
@@ -349,10 +325,7 @@ class McpServer(McpLifecycle):
     def __init__(self, service: GraphReadOperations) -> None:
         super().__init__(
             name="tedd-graph",
-            instructions=(
-                "For project reads use verified intake, scoped context and search for gaps. "
-                "Global status is for maintenance. Tools are read-only and never acknowledge changes."
-            ),
+            instructions="For read-only scoped recall, reuse verified intake and review changes.",
             tools=TOOLS,
         )
         self._service = service

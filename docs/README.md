@@ -44,7 +44,8 @@ development guidance and historical evidence.
 | [Project recall protocol](../research/project-recall-lab/PROTOCOL.md) | Synthetic evaluation of reads from projects larger than one context, with its [recorded baseline](../research/project-recall-lab/BASELINE.md) |
 
 The [Tedd skill](../plugins/tedd/skills/tedd/SKILL.md) starts with
-[a scoped read](MEMORY_WORKFLOW.md#ask-about-an-existing-project). The
+[a scoped read](MEMORY_WORKFLOW.md#ask-about-an-existing-project) for questions
+about project records and commitments. The
 [operating guide](../plugins/tedd/skills/tedd/references/operating-guide.md)
 links identity, development, provider, browser and communication procedures.
 The [graph skill](../plugins/tedd/skills/obsidian-knowledge-graph/SKILL.md)
