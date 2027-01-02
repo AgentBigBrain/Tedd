@@ -83,7 +83,7 @@ def _schema(properties: JsonObject, required: list[str]) -> JsonObject:
 TOOLS: tuple[JsonObject, ...] = (
     {
         "name": "brain_status",
-        "description": "Global health and store metadata for explicit maintenance only.",
+        "description": "Global health for explicit maintenance only.",
         "inputSchema": _schema(
             {"consumer_id": {"type": "string", "maxLength": 512}},
             [],
@@ -93,9 +93,7 @@ TOOLS: tuple[JsonObject, ...] = (
     {
         "name": "recall_context",
         "description": (
-            "After verified intake and inbox review, get scoped facts, preferences, "
-            "waiting and overdue work and recent records. Start with max_items 12, "
-            "max_chars 2200. Check omissions."
+            "Scoped context after inbox review. Use max_items 12, max_chars 2200. Check omissions."
         ),
         "inputSchema": _schema(
             {
@@ -114,11 +112,9 @@ TOOLS: tuple[JsonObject, ...] = (
     {
         "name": "search_memory",
         "description": (
-            "For missing evidence in the same verified scope, use a whole title, name "
-            "or precise words with limit 1, max_chars 1500. Auto may match only some "
-            "terms. Check identity, dates, status, authority and omissions. A mention "
-            "alone proves no commitment. If empty and truncated, report that a match "
-            "did not fit. Do not retry."
+            "For gaps in the same scope use limit 1, max_chars 1500. Auto may match "
+            "only some words. Check authority, dates and status. If empty and "
+            "truncated, report a size limit. Never retry."
         ),
         "inputSchema": _schema(
             {
@@ -141,7 +137,7 @@ TOOLS: tuple[JsonObject, ...] = (
     },
     {
         "name": "pull_changes",
-        "description": "Review the verified inbox without acknowledging changes.",
+        "description": "Review scoped changes without acknowledging.",
         "inputSchema": _schema(
             {
                 "subscription_id": {"type": "string", "maxLength": 512},
@@ -329,10 +325,7 @@ class McpServer(McpLifecycle):
     def __init__(self, service: GraphReadOperations) -> None:
         super().__init__(
             name="tedd-graph",
-            instructions=(
-                "Read-only. Reuse verified intake and advertised tools. Review pending changes "
-                "before scoped recall. Never acknowledge on read."
-            ),
+            instructions="Read-only. Reuse verified intake. Review changes before scoped recall.",
             tools=TOOLS,
         )
         self._service = service
