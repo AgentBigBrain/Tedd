@@ -325,7 +325,7 @@ class McpServer(McpLifecycle):
     def __init__(self, service: GraphReadOperations) -> None:
         super().__init__(
             name="tedd-graph",
-            instructions="Read-only. Reuse verified intake. Review changes before scoped recall.",
+            instructions="For read-only scoped recall, reuse verified intake and review changes.",
             tools=TOOLS,
         )
         self._service = service
