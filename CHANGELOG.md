@@ -9,6 +9,10 @@ in the maintainers' private archive and are kept as historical references.
 
 ## Unreleased
 
+- Shorter project reading instructions and tool descriptions for Codex and
+  Claude Code explain how to reuse available tools and distinguish a reported
+  commitment, its review date and its deadline. Tool inputs and results are
+  unchanged.
 - The connected reader instructions for Codex and Claude Code reuse the
   project health and inbox checks. The first scoped search allows more room
   for a complete record and explains when the best match could not fit.

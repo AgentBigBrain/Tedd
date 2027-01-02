@@ -29,12 +29,16 @@ You should never have to copy internal identifiers into chat. The new check
 does not authenticate a host, create a registration or expand access.
 With this workflow in Codex or Claude Code, Tedd checks project access,
 health and the change inbox together. It reviews pending changes before
-recall. If recent context leaves a question open, Tedd can request one
-matching record with room for its evidence.
+recall. It can reuse tools the host has already shown. If recent context
+leaves a question open, Tedd can request one matching record. A mention of
+a survey alone cannot tell you who agreed to deliver it. Ask for the
+recorded owner, review date and deadline. Each can be unknown.
 
 This procedure depends on the host and assistant following it. The same
 connection still offers global diagnostics for maintenance. It does not lock
-every call to one project or guarantee a lookup.
+every call to one project or guarantee a lookup. A host that loads every
+tool description and input schema can exceed the reading budget even with
+the shorter instructions.
 
 ## What a task can see
 

@@ -1,11 +1,10 @@
 # Recall scoped graph context
 
-In a connected project start with [the first scoped read](../../tedd/SKILL.md#use-relevant-memory).
-Reuse current intake for health and inbox readiness. Review pending changes
-before recall. Stop on sufficient current evidence. For one missing detail use
-[scoped search](#on-demand-mcp-search) if available. Keep the same subscription,
-consumer, agent, task and run. Preserve exclusions and surface any missing
-evidence. Neither an empty result nor a refusal permits global recall.
+[The first scoped read](../../tedd/SKILL.md#use-relevant-memory) covers an
+ordinary connected question. Reuse verified intake and current evidence.
+Review pending changes first. Keep the same subscription, consumer, agent,
+task and run. Preserve exclusions and report gaps. An empty result or
+refusal never permits global recall.
 
 For a stale or unclear session, leave recall pending and
 [review the connection](setup-and-recovery.md#guided-existing-brain-setup).
@@ -18,6 +17,15 @@ with the configured store and a supported interpreter. On Windows use
 `py -3 -X utf8 -B` or the configured executable with `-X utf8 -B` and native paths.
 
 ## Recall workflow
+
+For a commitment, check the specific task and its accepted owner. If Nia
+reports that Cal agreed to deliver a survey, attribute the report to Nia
+and the commitment to Cal. A review on March 8 and a deadline on March 12
+answer different questions. Leave an unassigned task or an unknown date
+open, even when a similar task has both. Check for a completion receipt
+before saying the work is done. Repeating a report adds no independent
+support. If the visible evidence cannot establish who witnessed the event,
+say so.
 
 For an event of kind `intention`, read the title and summary together.
 `occurred_at` dates the original statement. The proposed date can be
@@ -353,7 +361,8 @@ records. The four MCP tools are unchanged; `loops-review`, `review-queue` and
 
 ## On-demand MCP search
 
-Check that the connected server advertises `search_memory`<!-- mcp:graph --> before calling it.
+Use the advertised `search_memory`<!-- mcp:graph --> directly. If necessary,
+look up just that tool where the host allows. Avoid repeated catalog scans.
 If it is missing, follow the [MCP and CLI fallback procedure](setup-and-recovery.md#optional-mcp-and-cli-fallback).
 Absence does not authorize installing a new build or using global CLI search to
 bypass task scope.
@@ -450,8 +459,11 @@ an older index when a claim was saved. Those words alone cannot identify
 the person.
 
 If a truncated page is empty, a match did not fit. Report the limit and
-stop without retrying or skipping the match. If a nonempty page leaves
-evidence missing and the read budget allows, check that the tool offers
+stop without retrying or skipping the match. End the ordinary connected
+read after one search. A separate investigation can use the following
+paging and prefix options within its approved scope and budget.
+
+If a nonempty page leaves evidence missing, check that the tool offers
 `offset`<!-- mcp:graph.search_memory -->. Repeat the same query, matching mode
 and order, skipping the cumulative number of results actually shown. If four
 records fit and then three more fit, the next offset is seven. Stop on a
